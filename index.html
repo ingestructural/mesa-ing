@@ -61257,7 +61257,7 @@ function arModelo(st, opt) {
 function arCargas(st, mod, f) { // f = {D, L, E, W} factores
   const nod = [], q = [];
   for (let k = 1; k <= st.np; k++) {
-    const p = st.pisos[k - 1], H = (f.E || 0) * p.FE + (f.W || 0) * p.FW;
+    const p = st.pisos[k - 1], H = (f.E || 0) * p.FE + (f.W || 0) * p.FW + (f.A || 0) * (p.FA || 0);
     if (H) {
       if (st.ap === 'izq') nod.push([mod.idx['n0_' + k], H * AR_TF, 0, 0]);
       else for (let j = 0; j <= st.nv; j++) nod.push([mod.idx['n' + j + '_' + k], H * AR_TF / (st.nv + 1), 0, 0]);
@@ -61336,6 +61336,14 @@ function arCalc(st) {
   const rE = hayE ? [arCorrer(st, mod, { E: 1 }), arCorrer(st, mod, { E: -1 })] : null;
   const rW = hayW ? [arCorrer(st, mod, { W: 1 }), arCorrer(st, mod, { W: -1 })] : null;
   const rS = arCorrer(st, mod, { D: 1, L: 1 });
+  // arriostramiento de estabilidad (AISC 360-16 Anexo 6.2.1, panel): Pr = carga axial de columnas del piso con 1,2·D + 1,6·L
+  const usaEst = st.crit !== 'deriva', rPr = usaEst ? arCorrer(st, mod, { D: 1.2, L: 1.6 }) : null;
+  const PrPiso = [];
+  if (rPr && !rPr.singular) {
+    for (let k = 1; k <= st.np; k++) { let sP = 0; mod.info.forEach((inf, e) => { if (inf.tipo === 'col' && inf.k === k) sP += Math.max(0, -rPr.esf[e].N); }); PrPiso[k] = sP; }
+    for (let k = 1; k <= st.np; k++) st.pisos[k - 1].FA = 0.005 * (PrPiso[k] - (k < st.np ? PrPiso[k + 1] : 0)) / AR_TF; // fuerza de nivel que produce Vbr = 0,005·ΣPr en cada piso (A-6-1)
+    [1, -1].forEach(s => R.combos.push({ id: 'A6' + (s > 0 ? '+' : '−'), txt: `1,2·D + 1,6·L ${s > 0 ? '+' : '−'} Vbr (0,005·ΣPr)`, f: { D: 1.2, L: 1.6, A: s }, ref: 'AISC 360-16 Anexo 6.2.1, A-6-1' }));
+  } else st.pisos.forEach(p => { p.FA = 0; });
   const sing = [rE && rE[0], rE && rE[1], rW && rW[0], rW && rW[1], rS].find(r => r && r.singular);
   if (sing) {
     const n = sing.nodo != null ? mod.M.nodos[sing.nodo] : null;
@@ -61373,10 +61381,12 @@ function arCalc(st) {
     if (hayW && st.limW) { P.dAdmW = h / st.limW; P.okDerivaW = P.dWmax <= P.dAdmW + 1e-9; }
     // rigidez requerida
     const kReqE = P.dAdmE ? P.VE / P.dAdmE : 0, kReqW = P.dAdmW ? P.VW / P.dAdmW : 0;
-    P.Kreq = Math.max(kReqE, kReqW); P.KreqPor = kReqE >= kReqW ? 'sismo' : 'viento';
+    P.Kreq = st.crit === 'estab' ? 0 : Math.max(kReqE, kReqW); P.KreqPor = kReqE >= kReqW ? 'sismo' : 'viento';
+    P.Pr = PrPiso[k] || 0; P.Kest = usaEst ? 2 * P.Pr / (0.75 * h) : 0; // A-6-2a, φ = 0,75, Lbr = h del piso (kN/mm)
     const Vref = patron && patron.E ? P.VE : P.VW;
     P.Kcol = R.mecanismoSinDiag || !d00 ? 0 : (Math.abs(d00[k - 1].max) > 0 ? Vref / Math.abs(d00[k - 1].max) : 0);
-    P.Kdiag = Math.max(0, P.Kreq - P.Kcol);
+    P.KdiagDer = Math.max(0, P.Kreq - P.Kcol);
+    P.Kdiag = Math.max(P.KdiagDer, P.Kest); P.KdiagPor = P.Kest > P.KdiagDer ? 'estabilidad' : 'deriva';
     // rigidez unitaria (por mm² de área) de las diagonales del piso, por sentido
     const S = { '+': 0, '-': 0 }; let nb = 0;
     mod.info.forEach((inf, e) => {
@@ -61488,6 +61498,7 @@ function arCalc(st) {
     const ad = (nom, ref, val, lim, est, nota) => ch.push({ k: P.k, nom, ref, val, lim, est, nota });
     if (P.okDeriva != null) ad(`Deriva sísmica ${N2369 ? 'd = d0 + R1·dd' : 'Δ/h (centro de masas ≈ promedio de líneas)'}`, P.refDeriva, P.dCalc, P.dLim, P.okDeriva ? 'OK' : 'NC', 'mm; límite ' + P.limTxt);
     else if (hayE && nave) ad('Deriva sísmica', 'NCh2369 11.2.9', P.dSism, null, 'NV', 'naves livianas: 6.3 no rige; ingrese el límite de proyecto (cañerías, equipos, grúas)');
+    if (P.Kest > 0) { const Ka = P.Kdiag_adop; ad('Rigidez de corte del arriostramiento ≥ βbr = 2·ΣPr/(φ·Lbr)', 'AISC 360-16 Anexo 6.2.1, A-6-2a (φ = 0,75)', Ka / AR_TF * 10, P.Kest / AR_TF * 10, Ka >= P.Kest - 1e-9 ? 'OK' : 'NC', 'tf/cm; ΣPr = ' + (P.Pr / AR_TF).toFixed(1).replace('.', ',') + ' tf (1,2·D + 1,6·L), Lbr = h; rigidez de diagonales Σ(E·A·cos²θ/Ld), sin columnas'); }
     if (P.okDerivaW != null) ad('Deriva por viento (servicio)', 'Límite de proyecto h/' + st.limW, P.dWmax, P.dAdmW, P.okDerivaW ? 'OK' : 'NC', 'mm');
     if (P.pDelta) ad('Efecto P-Δ', 'NCh2369 6.4', P.dSism, 0.015 * P.h, 'NV', 'd > 0,015·h: debe considerarse P-Δ; esta planilla hace análisis de primer orden');
     if (hayE && P.nDiag) {
@@ -61521,6 +61532,7 @@ function arCalc(st) {
     if (st.tipo.some(f => f.some(t => t === 'X'))) adG('Diagonales en X conectadas en el cruce' + (st.KoutX < 1 ? '; punto fijo fuera del plano con una diagonal continua' : ''), 'NCh2369 8.3.4', st.KoutX < 1 && !st.cruce ? 'NC' : 'INFO', st.KoutX < 1 && !st.cruce ? 'K fuera del plano < 1 exige diagonal continua conectada en el cruce' : '');
     adG('Arriostramiento en K', 'NCh2369 8.3.7', 'INFO', 'la planilla no ofrece K (prohibido sin puntal)');
   }
+  if (!SERV && !hayE) adG('Deriva sísmica', N2369 ? 'NCh2369 6.1, 6.3' : 'NCh433 5.9.2', 'NV', 'sin fuerzas sísmicas: el arriostramiento se dimensionó solo por ' + (hayW ? 'viento y ' : '') + 'estabilidad; no es un diseño sísmico');
   if (N433 && hayE) {
     adG(`R = ${String(st.R).replace('.', ',')} ≤ máximo de Tabla 5.1 (${st.sis === 'SCBF' ? '5,5' : '3'})`, 'NCh433 Tabla 5.1', st.R <= (st.sis === 'SCBF' ? 5.5 : 3) ? 'OK' : 'NC', st.sis === 'SCBF' ? 'Anexo B.1: SCBF exige cumplir las Seismic Provisions AISC' : '');
     if (hayVA) adG('V y Λ: viga continua, sin apoyo de las diagonales para D y L; fuerza vertical no equilibrada', 'AISC 341-16 ' + (st.sis === 'SCBF' ? 'F2.3, F2.4b' : 'F1.4a'), 'INFO', 'esfuerzos de diseño por capacidad en la tabla «Diseño por capacidad»; verificar la viga en «Perfiles H»');
@@ -61539,6 +61551,7 @@ function arCalc(st) {
     const t = st.tipo[k - 1][j]; if (t !== 'A' && t !== 'V') continue;
     const kv = t === 'A' ? k : k - 1; if (kv < 1) continue;
     const m1 = arModelo(st, { sinDiagVano: j + '_' + k });
+    for (let kk = 1; kk <= st.np; kk++) { const n = m1.idx['n0_' + kk]; m1.M.apoyos[n] = Object.assign({}, m1.M.apoyos[n] || {}, { ux: true }); } // solo gravedad: apoyo lateral para evitar el mecanismo al quitar las diagonales del vano
     let Mu = 0, Vu = 0;
     [{ D: 1.2, L: 1.6 }, { D: 1.2, L: N2369 ? 1.0 : st.fL }].forEach(f => {
       const r = arCorrer(st, m1, f); if (r.singular) return;
@@ -61759,6 +61772,7 @@ function renderArriostramientos(container) {
       <p class="note">Contenido de AISC 341-16 según antecedentes entregados por ING; pendiente cotejo con el PDF original.</p>
       </div></details></div>
     <div class="panel"><h3>1 · Norma y sistema sismorresistente</h3><div class="field-grid">
+      ${sel('ar_crit', 'Criterio de rigidez de las diagonales', opt([['max', 'La mayor entre deriva y estabilidad (AISC 360-16 Anexo 6)'], ['deriva', 'Por deriva con cargas laterales (sismo / viento)'], ['estab', 'Solo por estabilidad, AISC 360-16 Anexo 6.2.1 (sin cargas laterales)']], 'max'))}
       ${sel('ar_norma', 'Norma sísmica', opt([['N2369', 'NCh2369.Of2003 — estructuras industriales'], ['N433', 'NCh433.Of1996 Mod. 2009 + DS61 — edificios'], ['SERV', 'Sin sismo (solo viento y gravedad)']], 'N2369'))}
       ${sel('ar_sis2369', 'Sistema (NCh2369 Tabla 5.6)', opt([['3.3', '3.3 Marcos arriostrados con anclajes dúctiles (R ≤ 5)'], ['3.4', '3.4 Industrial de un piso con arriostramiento continuo de techo (R ≤ 5)'], ['3.6', '3.6 Nave de acero liviana, 11.2.1 (R ≤ 4)'], ['2', '2 Otras estructuras (R ≤ 2)'], ['1', '1 Diseño elástico (R = 1)']], '3.3'))}
       ${sel('ar_sis433', 'Sistema (NCh433 Tabla 5.1)', opt([['OCBF', 'Marco concéntrico corriente OCBF (R ≤ 3)'], ['SCBF', 'Marco concéntrico especial SCBF (R ≤ 5,5)']], 'OCBF'))}
@@ -61884,8 +61898,10 @@ function renderArriostramientos(container) {
     }
     st.cols = []; for (let j = 1; j <= st.nv + 1; j++) { const c = { prop: secDe($('ar_csec' + j).value), ori: $('ar_cori' + j).value, base: $('ar_cbase' + j).value, kr: num('ar_ckr' + j, 'kr de la base ' + j, { min: 0, def: 0 }) || 0 }; if (c.base === 'semi' && !(c.kr > 0)) errs.push(`Línea ${j}: base semirrígida sin kr`); st.cols.push(c); }
     if (!st.tipo.some(f => f.some(t => t))) errs.push('No hay vanos arriostrados: elija X, Λ, V o diagonal simple en la tabla 4');
-    if (st.norma !== 'SERV' && !st.pisos.some(p => p.FE) && !st.pisos.some(p => p.FW)) errs.push('Ingrese al menos una fuerza lateral (E o W)');
-    if (st.norma === 'SERV' && !st.pisos.some(p => p.FW)) errs.push('Sin sismo: ingrese el viento W de algún nivel');
+    st.crit = $('ar_crit').value;
+    if (st.crit === 'deriva' && !st.pisos.some(p => p.FE) && !st.pisos.some(p => p.FW)) errs.push('Criterio por deriva: ingrese al menos una fuerza lateral (E o W)');
+    if (st.crit === 'estab' && !st.pisos.some(p => p.D || p.L)) errs.push('Criterio por estabilidad: ingrese D o L en las vigas (se necesita la carga axial de las columnas)');
+    if (st.crit === 'max' && !st.pisos.some(p => p.FE || p.FW || p.D || p.L)) errs.push('Ingrese fuerzas laterales o cargas de gravedad');
     if (st.pisos.some(p => p.bfam === 'BR') && st.modo !== 'T') errs.push('Barra redonda: solo puede usarse con diagonales solo tracción');
     if (st.tipo[0] && st.tipo.some((f, k) => f.some((t, j) => (t === 'A' || t === 'V') && st.pisos[k].bfam === 'BR'))) errs.push('Barra redonda no sirve para Λ o V (trabajan a compresión)');
     return st;
@@ -61934,10 +61950,11 @@ function renderArriostramientos(container) {
     }
     // tabla de rigidez
     R.pisos.forEach(P => { $('ar_breq' + P.k).textContent = P.Areq === Infinity ? '∞' : n2(P.Areq / 100, 2) + ' cm²'; });
-    const rigRows = R.pisos.map(P => `<tr><td class="num">${P.k}</td><td class="num">${n2(P.VE / AR_TF, 2)}</td><td class="num">${P.dAdmE != null ? n2(P.dAdmE, 2) : '—'}</td><td class="num">${P.dAdmW != null ? n2(P.dAdmW, 2) : '—'}</td><td class="num">${n2(P.Kreq / AR_TF * 10, 3)}</td><td class="num">${n2(P.Kcol / AR_TF * 10, 3)}</td><td class="num">${n2(P.Kdiag / AR_TF * 10, 3)}</td><td class="num">${P.Areq === Infinity ? '∞' : n2(P.Areq / 100, 2)}</td><td>${esc(st.pisos[P.k - 1].bprop ? st.pisos[P.k - 1].bprop.nom : '—')}</td><td class="num">${P.Aadop != null ? n2(P.Aadop / 100, 2) : '—'}</td><td class="num">${P.HK != null ? n2(P.HK, 2) : '—'}</td><td class="num">${R.hayE ? n2(P.dEmax, 2) : '—'}</td></tr>`).join('');
+    const rigRows = R.pisos.map(P => `<tr><td class="num">${P.k}</td><td class="num">${n2(P.VE / AR_TF, 2)}</td><td class="num">${P.dAdmE != null ? n2(P.dAdmE, 2) : '—'}</td><td class="num">${P.dAdmW != null ? n2(P.dAdmW, 2) : '—'}</td><td class="num">${n2(P.Kreq / AR_TF * 10, 3)}</td><td class="num">${n2(P.Kcol / AR_TF * 10, 3)}</td><td class="num">${P.Kest ? n2(P.Pr / AR_TF, 1) : '—'}</td><td class="num">${P.Kest ? n2(P.Kest / AR_TF * 10, 3) : '—'}</td><td class="num">${n2(P.Kdiag / AR_TF * 10, 3)}<br><span class="note">${P.KdiagPor}</span></td><td class="num">${P.Areq === Infinity ? '∞' : n2(P.Areq / 100, 2)}</td><td>${esc(st.pisos[P.k - 1].bprop ? st.pisos[P.k - 1].bprop.nom : '—')}</td><td class="num">${P.Aadop != null ? n2(P.Aadop / 100, 2) : '—'}</td><td class="num">${P.HK != null ? n2(P.HK, 2) : '—'}</td><td class="num">${R.hayE ? n2(P.dEmax, 2) : '—'}</td></tr>`).join('');
+    const notaEst = st.crit !== 'deriva' ? ' Estabilidad (AISC 360-16 Anexo 6.2.1, arriostramiento de panel): βbr = 2·ΣPr/(φ·Lbr), φ = 0,75, Lbr = h, ΣPr = carga axial de las columnas del piso con 1,2·D + 1,6·L; resistencia Vbr = 0,005·ΣPr (combinaciones A6±). K diagonales = máx(K deriva − K columnas; βbr). Es un mínimo para tratar las columnas como arriostradas; no reemplaza la verificación sísmica.' : '';
     const notaRig = R.mecanismoSinDiag ? 'Sin diagonales el marco es un mecanismo (K columnas = 0): toda la rigidez lateral la aportan las diagonales.' : 'K columnas = rigidez de entrepiso del marco sin diagonales, con las bases y uniones elegidas (modelo matricial).';
-    $('ar_rig').innerHTML = `<table class="results"><tr><th>Piso</th><th class="num">V sismo (tf)</th><th class="num">δadm sismo en el modelo (mm)</th><th class="num">δadm viento (mm)</th><th class="num">K requerida (tf/cm)</th><th class="num">K columnas (tf/cm)</th><th class="num">K diagonales req. (tf/cm)</th><th class="num">A req. por diagonal (cm²)</th><th>Perfil adoptado</th><th class="num">A (cm²)</th><th class="num">δ = H/K (mm)</th><th class="num">δ matriz (mm)</th></tr>${rigRows}</table>
-      <p class="note">${esc(notaRig)} A requerida = K diagonales / Σ(E·cos²θ/Ld) de las diagonales activas en el sentido más débil (un solo perfil por piso). δ = H/K es solo un contraste: vale con un desplazamiento lateral común; el valor de control es el de la matriz.${N2369 && !R.nave ? ` δadm del modelo = (dmáx − d0)/R1, con R1 = ${n2(R.R1, 2)}.` : ''}</p>`;
+    $('ar_rig').innerHTML = `<table class="results"><tr><th>Piso</th><th class="num">V sismo (tf)</th><th class="num">δadm sismo en el modelo (mm)</th><th class="num">δadm viento (mm)</th><th class="num">K requerida (tf/cm)</th><th class="num">K columnas (tf/cm)</th><th class="num">ΣPr columnas (tf)</th><th class="num">βbr estabilidad (tf/cm)</th><th class="num">K diagonales req. (tf/cm)</th><th class="num">A req. por diagonal (cm²)</th><th>Perfil adoptado</th><th class="num">A (cm²)</th><th class="num">δ = H/K (mm)</th><th class="num">δ matriz (mm)</th></tr>${rigRows}</table>
+      <p class="note">${esc(notaRig)}${esc(notaEst)} A requerida = K diagonales / Σ(E·cos²θ/Ld) de las diagonales activas en el sentido más débil (un solo perfil por piso). δ = H/K es solo un contraste: vale con un desplazamiento lateral común; el valor de control es el de la matriz.${N2369 && !R.nave ? ` δadm del modelo = (dmáx − d0)/R1, con R1 = ${n2(R.R1, 2)}.` : ''}</p>`;
     // verificación de diagonales
     const verRows = R.diag.map(D => {
       const c = D.chk.map(x => `<tr><td></td><td>${esc(x.nom)}<br><span class="note">${esc(x.ref)}${x.nota ? ' — ' + esc(x.nota) : ''}</span></td><td class="num">${x.dem == null ? '—' : n2(x.dem, x.id === 'esb' || x.id === 'bt' || x.id === 'esb341' ? 1 : 2)}</td><td class="num">${x.cap == null ? '—' : n2(x.cap, x.id === 'esb' || x.id === 'bt' || x.id === 'esb341' ? 1 : 2)}</td><td class="num">${x.ratio == null ? '—' : fmtPct(x.ratio)}</td><td>${estChip(x.est)}</td></tr>`).join('');
@@ -61988,9 +62005,9 @@ function renderArriostramientos(container) {
     <div class="xlsx-section">Columnas</div><table class="xlsx-table xlsx-calc-table"><tbody><tr class="xlsx-hdr-de"><td class="xv-label">Línea</td><td class="xv-label">Perfil</td><td class="xv-label">Orientación</td><td class="xv-label">Base</td></tr>
       ${st.cols.map((c, j) => `<tr><td class="xv-label">${j + 1}</td><td class="xv-label">${esc(c.prop.nom)}</td><td class="xv-label">${c.ori === 'debil' ? 'eje débil en el plano' : 'eje fuerte en el plano'}</td><td class="xv-label">${({ art: 'articulada', emp: 'empotrada', semi: 'semirrígida kr = ' + xn(c.kr, 0) + ' tf·m/rad' })[c.base]}</td></tr>`).join('')}
     </tbody></table>`;
-    const tRig = `<table class="xlsx-table xlsx-calc-table"><tbody><tr class="xlsx-hdr-de"><td class="xv-label">Piso</td><td class="xv-num">V (tf)</td><td class="xv-num">δadm (mm)</td><td class="xv-num">K req. (tf/cm)</td><td class="xv-num">K col. (tf/cm)</td><td class="xv-num">K diag. req. (tf/cm)</td><td class="xv-num">A req. (cm²)</td><td class="xv-label">Perfil</td><td class="xv-num">A (cm²)</td><td class="xv-num">δ matriz (mm)</td></tr>
-      ${R.pisos.map(P => `<tr><td class="xv-label">${P.k}</td><td class="xv-num">${xn(P.VE / AR_TF, 2)}</td><td class="xv-num">${xn(P.dAdmE != null ? P.dAdmE : P.dAdmW, 2)}</td><td class="xv-num">${xn(P.Kreq / AR_TF * 10, 3)}</td><td class="xv-num">${xn(P.Kcol / AR_TF * 10, 3)}</td><td class="xv-num">${xn(P.Kdiag / AR_TF * 10, 3)}</td><td class="xv-num">${P.Areq === Infinity ? '∞' : xn(P.Areq / 100, 2)}</td><td class="xv-label">${esc(st.pisos[P.k - 1].bprop.nom)}</td><td class="xv-num">${xn(P.Aadop / 100, 2)}</td><td class="xv-num">${R.hayE ? xn(P.dEmax, 2) : '—'}</td></tr>`).join('')}</tbody></table>
-      <table class="xlsx-table"><tbody><tr class="xlsx-desc-row"><td colspan="5">K requerida = V/δadm; K diagonales = K requerida − K columnas (marco sin diagonales); A = K diagonales / Σ(E·cos²θ/Ld).${st.norma === 'N2369' && !st.nave ? ' δadm del modelo = (dmáx − d0)/R1.' : ''}${st.norma === 'N433' ? ' δadm = 0,002·h / factor torsional.' : ''}</td></tr></tbody></table>`;
+    const tRig = `<table class="xlsx-table xlsx-calc-table"><tbody><tr class="xlsx-hdr-de"><td class="xv-label">Piso</td><td class="xv-num">V (tf)</td><td class="xv-num">δadm (mm)</td><td class="xv-num">K req. (tf/cm)</td><td class="xv-num">K col. (tf/cm)</td><td class="xv-num">βbr estab. (tf/cm)</td><td class="xv-num">K diag. req. (tf/cm)</td><td class="xv-num">A req. (cm²)</td><td class="xv-label">Perfil</td><td class="xv-num">A (cm²)</td><td class="xv-num">δ matriz (mm)</td></tr>
+      ${R.pisos.map(P => `<tr><td class="xv-label">${P.k}</td><td class="xv-num">${xn(P.VE / AR_TF, 2)}</td><td class="xv-num">${xn(P.dAdmE != null ? P.dAdmE : P.dAdmW, 2)}</td><td class="xv-num">${xn(P.Kreq / AR_TF * 10, 3)}</td><td class="xv-num">${xn(P.Kcol / AR_TF * 10, 3)}</td><td class="xv-num">${P.Kest ? xn(P.Kest / AR_TF * 10, 3) : '—'}</td><td class="xv-num">${xn(P.Kdiag / AR_TF * 10, 3)}</td><td class="xv-num">${P.Areq === Infinity ? '∞' : xn(P.Areq / 100, 2)}</td><td class="xv-label">${esc(st.pisos[P.k - 1].bprop.nom)}</td><td class="xv-num">${xn(P.Aadop / 100, 2)}</td><td class="xv-num">${R.hayE ? xn(P.dEmax, 2) : '—'}</td></tr>`).join('')}</tbody></table>
+      <table class="xlsx-table"><tbody><tr class="xlsx-desc-row"><td colspan="5">K requerida = V/δadm; K diagonales = K requerida − K columnas (marco sin diagonales); A = K diagonales / Σ(E·cos²θ/Ld).${st.crit !== 'deriva' ? ' Estabilidad (AISC 360-16 Anexo 6.2.1): βbr = 2·ΣPr/(0,75·h), Vbr = 0,005·ΣPr; K diagonales = máx(K deriva − K columnas; βbr).' : ''}${st.norma === 'N2369' && !st.nave ? ' δadm del modelo = (dmáx − d0)/R1.' : ''}${st.norma === 'N433' ? ' δadm = 0,002·h / factor torsional.' : ''}</td></tr></tbody></table>`;
     const chkTab = (lista, conPiso) => `<table class="xlsx-table xlsx-calc-table"><tbody><tr class="xlsx-hdr-de">${conPiso ? '<td class="xv-label">Piso</td>' : ''}<td class="xv-label">Verificación</td><td class="xv-label">Cláusula</td><td class="xv-num">Valor</td><td class="xv-num">Límite</td><td class="xv-label">Estado</td></tr>${lista.join('')}</tbody></table>`;
     const filasD = R.diag.flatMap(D => [`<tr><td class="xv-label" colspan="6"><b>Piso ${D.k}, vano ${D.j + 1}, ${confTxt(D.conf)} — diagonal ${esc(D.lado)} · ${esc(D.p.nom)} · Ld ${xn(D.Ld / 1000, 2)} m · Tu ${xn(D.Tu / AR_TF, 2)} tf · Cu ${D.soloT ? 'inactiva' : xn(D.Cu / AR_TF, 2) + ' tf'}${D.conex ? ' · conexión ' + (D.conex.F != null ? xn(D.conex.F / AR_TF, 2) + ' tf' : 'pendiente') + ' (' + esc(D.conex.ref) + ')' : ''}</b></td></tr>`].concat(D.chk.map(x => `<tr><td class="xv-label">${esc(x.nom)}${x.nota ? ' — ' + esc(x.nota) : ''}</td><td class="xv-label">${esc(x.ref)}</td><td class="xv-num">${xn(x.dem, 2)}</td><td class="xv-num">${xn(x.cap, 2)}</td><td class="xv-label">${estTxt(x.est)}</td></tr>`)));
     const filasP = R.chkPiso.map(c => `<tr><td class="xv-label">${c.k}</td><td class="xv-label">${esc(c.nom)}${c.nota ? ' — ' + esc(c.nota) : ''}</td><td class="xv-label">${esc(c.ref)}</td><td class="xv-num">${/Corte/.test(c.nom) ? xn(c.val * 100, 1) + ' %' : xn(c.val, 2)}</td><td class="xv-num">${c.lim == null ? '—' : /Corte/.test(c.nom) ? xn(c.lim * 100, 0) + ' %' : xn(c.lim, 2)}</td><td class="xv-label">${estTxt(c.est)}</td></tr>`)
