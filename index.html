@@ -624,7 +624,7 @@
     border-radius:5px; border:1px solid var(--line); background:var(--surface); color:var(--ink); cursor:pointer;
   }
   .calc-save-bar button:hover{background:var(--surface-alt);}
-  .calc-save-bar .fs-active-path{font-weight:700; color:var(--ink);}
+  .calc-save-bar .fs-active-path, .calc-save-bar .fs-archivo{font-weight:700; color:var(--ink);}
   .calc-save-bar .nuevo-calc-btn{color:#9a3412; border-color:color-mix(in srgb, #c2410c 45%, var(--line));}
   .fs-toast{
     position:fixed; bottom:1.1rem; right:1.1rem; background:var(--accent); color:var(--accent-ink);
@@ -2022,6 +2022,92 @@ function fsCurrentTool(){
   return TOOLS.find(function(t){ return t.id === id && t.calc && CALC_RENDERERS[t.calc]; });
 }
 
+/* ---------- archivo vinculado a cada planilla: «Guardar» lo sobrescribe, nunca crea copias (2026-12-02) ----------
+   FS_ARCHIVO[toolId] = {fh, nombre, ruta}. fh = FileSystemFileHandle cuando el cálculo se abrió desde el panel de carpetas
+   o con «Abrir archivo…» (selector de Chrome), o se guardó antes con «Guardar cálculo»: «Guardar» escribe en ese mismo
+   archivo, sin diálogo. fh null = el archivo se abrió o se guardó por descarga (Chrome 157 no deja escribir en Dropbox):
+   solo se conoce el nombre y «Guardar» lo descarga con el MISMO nombre, para reemplazarlo en el diálogo de Windows.
+   Solo «Guardar como…» crea un archivo nuevo. */
+var FS_ARCHIVO = {};
+function fsVincular(toolId, fh, nombre, ruta){
+  if (!toolId) return;
+  if (!nombre) delete FS_ARCHIVO[toolId];
+  else FS_ARCHIVO[toolId] = { fh: fh || null, nombre: nombre, ruta: ruta ? ruta.slice() : null };
+  fsUpdateSaveBarLabel();
+}
+async function fsPermisoArchivo(fh){
+  try {
+    if (typeof fh.queryPermission !== 'function') return true;
+    if ((await fh.queryPermission({mode:'readwrite'})) === 'granted') return true;
+    return (await fh.requestPermission({mode:'readwrite'})) === 'granted';
+  } catch(e){ return false; }
+}
+async function fsEscribirArchivo(fh, data){
+  if (!(await fsPermisoArchivo(fh))) return false;
+  var w = await fh.createWritable();
+  await w.write(data);
+  await w.close();
+  return true;
+}
+function fsNombreSugerido(tool){
+  return (fsSlug(PROYECTO_META.proyecto) ? fsSlug(PROYECTO_META.proyecto) + '_' : '') +
+         (fsSlug(PROYECTO_META.calculo) || fsSlug(tool.name) || 'calculo') + '.json';
+}
+// Descarga el archivo (visor de claude.ai: capacidad «downloads»; navegador: <a download>). Devuelve true si se entregó.
+async function fsDescargarTexto(nombre, texto, mime){
+  var dl = null;
+  try { dl = (window.claude && typeof window.claude.use === 'function') ? await window.claude.use('downloads') : null; } catch(e) { dl = null; }
+  if (dl) {
+    try { await dl.save({filename: nombre, data: texto}); return true; }
+    catch(e) {
+      var c = e && e.code;
+      if (c === 'declined') fsToast('Guardado cancelado.');
+      else if (c === 'rate_limited') fsToast('Ya hay una descarga pendiente de confirmar — inténtalo en un momento.');
+      else fsToast('No se pudo guardar el archivo en esta vista.');
+      return false;
+    }
+  }
+  var blob = texto instanceof Blob ? texto : new Blob([texto], {type: mime || 'application/json'});
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = nombre;
+  document.body.appendChild(a); a.click();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  return true;
+}
+// Ya existe un archivo con ese nombre en la carpeta y no es el vinculado: Reemplazar / Otro nombre / Cancelar.
+// Resuelve 'reemplazar', {nombre:'…'} u null.
+function fsPreguntarReemplazo(nombre, carpeta){
+  return new Promise(function(resolve){
+    var v = document.createElement('div');
+    v.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:200;display:flex;align-items:center;justify-content:center;padding:16px';
+    v.innerHTML =
+      '<div role="dialog" aria-label="El archivo ya existe" style="background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:1.1rem 1.2rem;width:100%;max-width:480px;font-family:\'IBM Plex Sans\',sans-serif">' +
+        '<div style="font-weight:700;font-size:1.05rem;margin-bottom:.5rem">El archivo ya existe</div>' +
+        '<div style="font-size:.86rem;line-height:1.45;margin-bottom:.7rem">En <b>' + escapeHtmlAttr(carpeta) + '</b> ya hay un archivo <b>' + escapeHtmlAttr(nombre) + '</b>.</div>' +
+        '<label style="font-size:.8rem;color:var(--ink-muted)">Otro nombre (opcional)</label>' +
+        '<input type="text" style="width:100%;box-sizing:border-box;margin:.3rem 0 .9rem;padding:.45rem .55rem;font-family:\'IBM Plex Mono\',monospace;font-size:.9rem;border:1px solid var(--input-border);border-radius:4px;background:var(--input-bg);color:var(--ink)">' +
+        '<div style="display:flex;gap:.5rem;justify-content:flex-end;flex-wrap:wrap">' +
+          '<button type="button" class="print-btn alt" data-r="no">Cancelar</button>' +
+          '<button type="button" class="print-btn alt" data-r="otro">Guardar con otro nombre</button>' +
+          '<button type="button" class="print-btn" data-r="si">Reemplazar</button>' +
+        '</div></div>';
+    document.body.appendChild(v);
+    var inp = v.querySelector('input');
+    inp.value = nombre.replace(/\.json$/i, '') + '-2.json';
+    function fin(r){ v.remove(); document.removeEventListener('keydown', tecla, true); resolve(r); }
+    function tecla(e){ if (e.key === 'Escape') { e.preventDefault(); fin(null); } }
+    document.addEventListener('keydown', tecla, true);
+    v.addEventListener('click', function(e){
+      var b = e.target.closest('[data-r]'); if (!b) { if (e.target === v) fin(null); return; }
+      if (b.dataset.r === 'si') fin('reemplazar');
+      else if (b.dataset.r === 'otro') { var n = inp.value.trim(); if (!n) { inp.focus(); return; } if (!/\.json$/i.test(n)) n += '.json'; fin({nombre: n}); }
+      else fin(null);
+    });
+    v.querySelector('[data-r="no"]').focus();
+  });
+}
+
 // 2026-11-18: Chrome/Edge 157 (actualización del 11-11-2026) cancelan showSaveFilePicker (AbortError) en carpetas de Dropbox.
 // Probado en DELLMAN: una descarga normal con «Preguntar dónde guardar cada archivo» abre el «Guardar como» clásico de
 // Windows y SÍ guarda en Dropbox. Por eso todos los guardados de archivos van por descarga.
@@ -2033,8 +2119,7 @@ async function fsSaveAsCurrentCalc(){
   var tool = fsCurrentTool();
   if (!tool) { fsToast('Elige primero una calculadora con formulario.'); return; }
   var record = fsBuildRecord(tool);
-  var sugerido = (fsSlug(PROYECTO_META.proyecto) ? fsSlug(PROYECTO_META.proyecto) + '_' : '') +
-                 (fsSlug(PROYECTO_META.calculo) || fsSlug(tool.name) || 'calculo') + '.json';
+  var sugerido = fsNombreSugerido(tool);
   var texto = JSON.stringify(record, null, 1);
   if (!window.ING_GUARDAR_DESCARGA && typeof window.showSaveFilePicker === 'function') {
     try {
@@ -2044,6 +2129,7 @@ async function fsSaveAsCurrentCalc(){
       var w = await fh.createWritable();
       await w.write(texto);
       await w.close();
+      fsVincular(tool.id, fh, fh.name, null);
       fsToast('Cálculo guardado como: ' + fh.name);
       if (fsPanelIsOpen()) fsRenderTree();
       return;
@@ -2055,27 +2141,10 @@ async function fsSaveAsCurrentCalc(){
   var nombre = window.ING_GUARDAR_DESCARGA ? sugerido : await fsAskFilename(sugerido);
   if (!nombre) return;
   if (!/\.json$/i.test(nombre)) nombre += '.json';
-  // 1) Visor de claude.ai: la descarga pasa por la capacidad "downloads" (el visor pide confirmación).
-  var dl = null;
-  try { dl = (window.claude && typeof window.claude.use === 'function') ? await window.claude.use('downloads') : null; } catch(e) { dl = null; }
-  if (dl) {
-    try { await dl.save({filename: nombre, data: texto}); fsToast('Cálculo guardado como: ' + nombre); }
-    catch(e) {
-      var c = e && e.code;
-      if (c === 'declined') fsToast('Guardado cancelado.');
-      else if (c === 'rate_limited') fsToast('Ya hay una descarga pendiente de confirmar — inténtalo en un momento.');
-      else fsToast('No se pudo guardar el archivo en esta vista.');
-    }
-    return;
-  }
-  // 2) Archivo abierto directamente en el navegador: descarga normal.
-  var blob = new Blob([texto], {type:'application/json'});
-  var a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = nombre;
-  document.body.appendChild(a); a.click();
-  setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-  fsToast('Cálculo descargado como: ' + nombre);
+  if (!(await fsDescargarTexto(nombre, texto, 'application/json'))) return;
+  // desde ahora la planilla queda unida a ESTE archivo nuevo (por nombre: una descarga no deja reescribirlo directamente)
+  fsVincular(tool.id, null, nombre, null);
+  fsToast('Cálculo guardado como: ' + nombre + '. Los próximos «Guardar» lo reemplazarán (confirme «Sí» si Windows pregunta si desea reemplazarlo).');
 }
 
 // Pequeño diálogo propio para el nombre del archivo (no usa prompt(), que puede estar bloqueado).
@@ -2111,7 +2180,7 @@ async function fsOpenFromDisk(){
       var o = { types: [{ description: 'Cálculo de la Mesa de Cálculo (.json)', accept: {'application/json': ['.json']} }] };
       var si = await fsStartIn(); if (si) o.startIn = si;
       var hs = await window.showOpenFilePicker(o);
-      await fsAbrirRegistro(await hs[0].getFile());
+      await fsAbrirRegistro(await hs[0].getFile(), hs[0]);
       return;
     } catch(e) { if (e && e.name === 'AbortError') return; }
   }
@@ -2120,7 +2189,7 @@ async function fsOpenFromDisk(){
   inp.addEventListener('change', function(){ var f = inp.files && inp.files[0]; if (f) fsAbrirRegistro(f); });
   inp.click();
 }
-async function fsAbrirRegistro(f){
+async function fsAbrirRegistro(f, fh){
   {
     var record;
     try { record = JSON.parse(await f.text()); } catch(e) { fsToast('No se pudo leer ese archivo.'); return; }
@@ -2128,15 +2197,31 @@ async function fsAbrirRegistro(f){
     var tool = TOOLS.find(function(t){ return t.id === record.toolId; });
     if (!tool || !CALC_RENDERERS[tool.calc]) { fsToast('Esa calculadora ya no existe en esta versión de la mesa de cálculo.'); return; }
     await fsAbrirConAviso(record, f.name);
-    fsToast('Cálculo abierto: ' + f.name);
+    fsVincular(record.toolId, fh || null, f.name, null);
+    fsToast('Cálculo abierto: ' + f.name + (fh ? '' : ' — «Guardar» lo descargará con el mismo nombre para reemplazarlo.'));
   }
 }
 
 async function fsSaveCurrentCalc(){
-  var main = document.getElementById('mainView');
-  var id = location.hash.replace('#','');
-  var tool = TOOLS.find(function(t){ return t.id === id && t.calc && CALC_RENDERERS[t.calc]; });
+  var tool = fsCurrentTool();
   if (!tool) { fsToast('Elige primero una calculadora con formulario.'); return; }
+  var texto = JSON.stringify(fsBuildRecord(tool), null, 1);
+  var v = FS_ARCHIVO[tool.id];
+  // 1) archivo abierto o guardado antes con acceso directo: se sobrescribe ese mismo archivo
+  if (v && v.fh) {
+    var ok1 = false;
+    try { ok1 = await fsEscribirArchivo(v.fh, texto); } catch(e) { ok1 = false; }
+    if (ok1) { fsToast('Guardado en ' + v.nombre + (v.ruta ? ' (' + fsRutaTexto(v.ruta) + ')' : '') + '.'); if (fsPanelIsOpen()) fsRenderTree(); return; }
+    fsToast('Chrome no dio permiso para escribir en «' + v.nombre + '». Presione de nuevo «Guardar cálculo» y elija «Guardar cambios» / «Permitir». No se creó ninguna copia.');
+    return;
+  }
+  // 2) archivo conocido solo por su nombre (abierto o guardado por descarga): se descarga con el mismo nombre
+  if (v && !v.fh) {
+    if (await fsDescargarTexto(v.nombre, texto, 'application/json'))
+      fsToast('Guardando «' + v.nombre + '»: en el diálogo de Windows elija la carpeta del archivo y confirme «Sí» para reemplazarlo.');
+    return;
+  }
+  // 3) cálculo nuevo: se crea UNA vez en la carpeta activa y desde ahí «Guardar» lo sobrescribe
   if (!FS_ROOT) {
     var ok = await fsTryReconnect();
     if (!ok) ok = await fsReconnectWithGesture();
@@ -2146,24 +2231,21 @@ async function fsSaveCurrentCalc(){
   if (!(await fsAsegurarEscritura())) { fsToast('Chrome no dio permiso para guardar en «' + FS_ROOT.name + '». Presione de nuevo «Guardar cálculo» y elija «Editar archivos» / «Permitir».'); return; }
   var dir = await fsResolveDir(FS_ACTIVE_PATH, true);
   if (!dir) { fsToast('No se pudo abrir la carpeta activa — ábrela de nuevo desde el panel.'); fsOpenPanel(); return; }
-  var snap = fsCaptureMain(main);
-  var record = {
-    app: 'mesa_calculo_26', version: 1,
-    toolId: tool.id, calc: tool.calc, toolName: tool.name,
-    proyecto: PROYECTO_META.proyecto, calculo: PROYECTO_META.calculo,
-    power: (typeof PROYECTO_POWER !== 'undefined' && PROYECTO_POWER) ? PROYECTO_POWER : undefined,
-    savedAt: new Date().toISOString(),
-    fields: snap.fields, order: snap.order, rowCounts: snap.rowCounts, extra: snap.extra || undefined
-  };
-  var base = fsTimestamp() + '_' + (fsSlug(PROYECTO_META.calculo) || fsSlug(tool.name) || 'calculo');
-  var filename = base + '.json', i = 1;
-  while (await fsFileExists(dir, filename)) { filename = base + '-' + (++i) + '.json'; }
+  var filename = fsNombreSugerido(tool), guard = 5;
+  while (await fsFileExists(dir, filename) && guard-- > 0) {
+    var r = await fsPreguntarReemplazo(filename, fsRutaTexto(FS_ACTIVE_PATH));
+    if (!r) return;
+    if (r === 'reemplazar') break;
+    filename = r.nombre;
+  }
   var fh = await dir.getFileHandle(filename, {create:true});
-  var writable = await fh.createWritable();
-  await writable.write(JSON.stringify(record, null, 1));
-  await writable.close();
-  fsToast('Cálculo guardado en: ' + (FS_ACTIVE_PATH.length ? FS_ACTIVE_PATH.join(' / ') : ((FS_ROOT && FS_ROOT.name) || 'carpeta base')));
+  if (!(await fsEscribirArchivo(fh, texto))) { fsToast('No se pudo escribir «' + filename + '».'); return; }
+  fsVincular(tool.id, fh, filename, FS_ACTIVE_PATH);
+  fsToast('Cálculo guardado en ' + fsRutaTexto(FS_ACTIVE_PATH) + ': ' + filename + '. Los próximos «Guardar» sobrescriben este archivo.');
   if (fsPanelIsOpen()) fsRenderTree();
+}
+function fsRutaTexto(ruta){
+  return [(FS_ROOT && FS_ROOT.name) || FS_STORED_NAME || 'carpeta base'].concat(ruta || []).join(' / ');
 }
 async function fsOpenSavedFile(path, filename){
   var dir = await fsResolveDir(path, false);
@@ -2182,6 +2264,7 @@ async function fsOpenSavedFile(path, filename){
   fsSaveActivePath();
   fsClosePanel();
   await fsAbrirConAviso(record, filename);
+  fsVincular(record.toolId, fh, filename, path);
 }
 
 /* ---------- panel: árbol de carpetas ---------- */
@@ -2194,6 +2277,12 @@ function fsUpdateSaveBarLabel(){
   var el = document.querySelector('.calc-save-bar .fs-active-path');
   var base = FS_ROOT ? (FS_ROOT.name || 'carpeta base') : (FS_STORED_NAME || '');
   if (el) el.textContent = base ? [base].concat(FS_ACTIVE_PATH).join(' / ') : 'ninguna — elige una carpeta';
+  var ea = document.querySelector('.calc-save-bar .fs-archivo');
+  if (ea) {
+    var tid = location.hash.replace('#',''), v = (typeof FS_ARCHIVO !== 'undefined') ? FS_ARCHIVO[tid] : null;
+    ea.textContent = v ? v.nombre : 'nuevo (se crea al guardar)';
+    ea.parentNode.title = v ? (v.fh ? '«Guardar cálculo» sobrescribe este archivo.' : '«Guardar cálculo» lo descarga con el mismo nombre: confirme «Sí» para reemplazarlo en el diálogo de Windows.') : 'El primer «Guardar cálculo» crea el archivo en la carpeta activa; los siguientes lo sobrescriben.';
+  }
 }
 async function fsFileLabel(path, fname){
   try {
@@ -2484,8 +2573,9 @@ function injectSaveBar(main){
   }
   bar.innerHTML =
     '<span>Carpeta activa: <span class="fs-active-path"></span></span>' +
-    '<button type="button" id="fsSaveBtn" title="Guardar en la carpeta activa con nombre automático (fecha + título del cálculo)">💾 Guardar cálculo</button>' +
-    '<button type="button" id="fsSaveAsBtn" title="Elegir nombre y ubicación del archivo">💾 Guardar como…</button>' +
+    '<span>Archivo: <span class="fs-archivo"></span></span>' +
+    '<button type="button" id="fsSaveBtn" title="Guardar en el mismo archivo abierto o guardado (lo sobrescribe, sin crear copias). Si el cálculo es nuevo, lo crea en la carpeta activa.">💾 Guardar cálculo</button>' +
+    '<button type="button" id="fsSaveAsBtn" title="Guardar en un archivo nuevo, eligiendo nombre y ubicación">💾 Guardar como…</button>' +
     '<button type="button" id="fsOpenFileBtn" title="Abrir un cálculo .json guardado en cualquier ubicación">📂 Abrir archivo…</button>';
   head.appendChild(bar);
   bar.querySelector('#fsSaveBtn').addEventListener('click', function(){ fsSaveCurrentCalc(); });
@@ -2557,6 +2647,7 @@ function nuevoEjecutar(tool){
   var hk = NUEVO_HOOKS[tool.id];
   if (hk) { try { resp.hook = hk.guardar(); hk.reiniciar(); } catch (e) {} }
   delete TOOL_STATE_CACHE[tool.id];
+  resp.archivo = FS_ARCHIVO[tool.id] || null; delete FS_ARCHIVO[tool.id];   // el cálculo nuevo no sobrescribe el archivo anterior
   PENDING_RESTORE = null;
   PROYECTO_META.calculo = '';   // el título del cálculo es de esta planilla; el del proyecto se conserva
   route();                       // misma id: vuelve a dibujar la planilla desde cero (sin caché) y reaplica POWER
@@ -2587,6 +2678,7 @@ function nuevoDeshacer(){
   PROYECTO_META.calculo = r.calculo || '';
   if (r.hook != null && NUEVO_HOOKS[r.id]) { try { NUEVO_HOOKS[r.id].reponer(r.hook); } catch (e) {} }
   if (r.snap) TOOL_STATE_CACHE[r.id] = r.snap;
+  if (r.archivo) FS_ARCHIVO[r.id] = r.archivo;
   if (location.hash.replace('#','') === r.id) route(); else location.hash = r.id;
   fsToast('Datos repuestos.');
 }
@@ -51645,21 +51737,36 @@ async function mcmDocx(S, Bx, R) {
   return Packer.toBlob(doc);
 }
 // Guardar en el mismo archivo (si se abrió o guardó antes con el selector de archivos) o pedir nombre ("Guardar como")
+// «Guardar»: escribe en el mismo archivo abierto o guardado antes (fh = handle) sin crear copias; si ese archivo se abrió
+// o guardó por descarga (fh = {nombre}), lo descarga con el MISMO nombre para reemplazarlo en el diálogo de Windows.
+// Sin archivo previo: lo crea una vez en la carpeta activa de la Mesa. «Guardar como»: siempre un archivo nuevo.
 async function mcmGuardarEn(fh, nombre, data, mime, desc, ext, como) {
-  if (fh && !como) { try { const w = await fh.createWritable(); await w.write(data); await w.close(); fsToast('Guardado: ' + fh.name); return fh; } catch (e) { /* sin permiso: se pide nombre */ } }
-  // «Guardar» (no «Guardar como») sin archivo abierto: se guarda en la carpeta activa de la Mesa, como «Guardar cálculo»
-  // de las planillas (escritura directa, sin diálogo). Si no hay carpeta base o no hay permiso, se pide nombre por descarga.
+  const esH = !!(fh && typeof fh.createWritable === 'function');
+  if (esH && !como) {
+    let ok = false; try { ok = await fsEscribirArchivo(fh, data); } catch (e) { ok = false; }
+    if (ok) { fsToast('Guardado en ' + fh.name + '.'); return fh; }
+    fsToast('Chrome no dio permiso para escribir en «' + fh.name + '». Presione de nuevo «Guardar» y elija «Guardar cambios» / «Permitir». No se creó ninguna copia.'); return fh;
+  }
+  if (fh && !esH && fh.nombre && !como) {
+    if (await fsDescargarTexto(fh.nombre, data, mime)) fsToast('Guardando «' + fh.nombre + '»: en el diálogo de Windows elija la carpeta del archivo y confirme «Sí» para reemplazarlo.');
+    return fh;
+  }
   if (!como && typeof FS_ROOT !== 'undefined' && FS_ROOT && typeof fsResolveDir === 'function') {
     try { if (typeof fsAsegurarEscritura !== 'function' || await fsAsegurarEscritura()) { const dir = await fsResolveDir(FS_ACTIVE_PATH, true);
-      if (dir) { const h = await dir.getFileHandle(nombre, {create:true}); const w = await h.createWritable(); await w.write(data); await w.close();
-        fsToast('Guardado en ' + ((FS_ACTIVE_PATH && FS_ACTIVE_PATH.length) ? FS_ACTIVE_PATH.join(' / ') : FS_ROOT.name) + ': ' + nombre); return h; } } } catch (e) { /* se sigue con el diálogo */ }
+      if (dir) {
+        let nom = nombre, guard = 5;
+        while (await fsFileExists(dir, nom) && guard-- > 0) { const r = await fsPreguntarReemplazo(nom, fsRutaTexto(FS_ACTIVE_PATH)); if (!r) return fh; if (r === 'reemplazar') break; nom = r.nombre; }
+        const h = await dir.getFileHandle(nom, {create:true}); const w = await h.createWritable(); await w.write(data); await w.close();
+        fsToast('Guardado en ' + fsRutaTexto(FS_ACTIVE_PATH) + ': ' + nom + '. Los próximos «Guardar» sobrescriben este archivo.'); return h; } } } catch (e) { /* se sigue con la descarga */ }
   }
   if (!window.ING_GUARDAR_DESCARGA && typeof window.showSaveFilePicker === 'function') {
-    try { const o = {suggestedName: fh ? fh.name : nombre, types:[{description:desc, accept:{[mime]:[ext]}}]}; { const si0 = typeof fsStartIn === 'function' ? await fsStartIn() : null; if (si0) o.startIn = si0; }
+    try { const o = {suggestedName: esH ? fh.name : nombre, types:[{description:desc, accept:{[mime]:[ext]}}]}; { const si0 = typeof fsStartIn === 'function' ? await fsStartIn() : null; if (si0) o.startIn = si0; }
       const h = await window.showSaveFilePicker(o); const w = await h.createWritable(); await w.write(data); await w.close(); fsToast('Guardado: ' + h.name); return h; }
     catch (e) { if (e && e.name === 'AbortError') return fh; }
   }
-  await mcmGuardarArchivo(nombre, data, mime, desc, ext); return null;
+  if (!(await fsDescargarTexto(nombre, data, mime))) return fh;
+  fsToast('Guardado como: ' + nombre + '. Los próximos «Guardar» lo reemplazarán (confirme «Sí» si Windows pregunta si desea reemplazarlo).');
+  return {nombre};
 }
 async function mcmAbrirJson(desc, inputEl) {
   if (typeof window.showOpenFilePicker === 'function') {
@@ -53912,7 +54019,7 @@ function renderMemorias(container) {
     else if (a === 'combosReset') { S.combos = MCM_COMBOS0; }
     else if (a === 'normReset') { S.normSel = {}; MCM_NORMAS.forEach(n => S.normSel[n.id] = !!n.c(S)); fsToast(`Normas sugeridas: ${MCM_NORMAS.filter(n => n.c(S)).length} según estructura, materiales y cargas.`); }
     else if (a === 'nueva') { if (!confirmMem()) return; S = mcmDef(); mcmFH = null; }
-    else if (a === 'abrir') { const r = await mcmAbrirJson('Memoria de cálculo (.json)', root.querySelector('#mcmFile')); if (!r) return; try { const o = JSON.parse(r.text); if (!o || o.v !== 1 || !o.proy) throw 0; S = mcmMerge(o); mcmFH = r.fh; mcmSave(S); draw(); fsToast('Memoria abierta: ' + r.name); } catch (err) { fsToast('Ese archivo no es una memoria guardada.'); } return; }
+    else if (a === 'abrir') { const r = await mcmAbrirJson('Memoria de cálculo (.json)', root.querySelector('#mcmFile')); if (!r) return; try { const o = JSON.parse(r.text); if (!o || o.v !== 1 || !o.proy) throw 0; S = mcmMerge(o); mcmFH = r.fh || {nombre:r.name}; mcmSave(S); draw(); fsToast('Memoria abierta: ' + r.name); } catch (err) { fsToast('Ese archivo no es una memoria guardada.'); } return; }
     else if (a === 'guardar' || a === 'guardarComo') { mcmFH = await mcmGuardarEn(mcmFH, `Memoria_${mcmSlug(S.proy.codigo || S.proy.proyecto) || 'calculo'}_Rev${mcmSlug(S.proy.rev)}.json`, JSON.stringify(S), 'application/json', 'Memoria de cálculo (.json)', '.json', a === 'guardarComo'); draw(); return; }
     else if (a === 'verpdf') { b.disabled = true; const t0 = b.textContent; b.textContent = '⏳ Generando…';
       try { const Rv = await mpgPaginar(mcmDoc(S), mcmBuild(S)); mcmVerPdf(await mpgAPdf(Rv.html), `Memoria_${mcmSlug(S.proy.codigo || S.proy.proyecto) || 'calculo'}_Rev${mcmSlug(S.proy.rev)}.pdf`); }
@@ -54505,7 +54612,7 @@ function renderEETT(container) {
     const a = b.dataset.act;
     if (a === 'doc') ettDocumento(traer);
     else if (a === 'desdeArchivo') root.querySelector('#ettMemFile').click();
-    else if (a === 'abrir') { const r = await mcmAbrirJson('Especificaciones técnicas (.json)', root.querySelector('#ettFile')); if (!r) return; try { const o = JSON.parse(r.text); if (!o || !o.proy || !o.mats) throw 0; E = Object.assign(ettDef(), o); ['elaboro', 'reviso'].forEach(k => E.proy[k] = MCM_ING_FIX(E.proy[k])); ettFH = r.fh; ettSave(E); draw(); fsToast('EETT abiertas: ' + r.name); } catch (err) { fsToast('Ese archivo no son EETT guardadas.'); } }
+    else if (a === 'abrir') { const r = await mcmAbrirJson('Especificaciones técnicas (.json)', root.querySelector('#ettFile')); if (!r) return; try { const o = JSON.parse(r.text); if (!o || !o.proy || !o.mats) throw 0; E = Object.assign(ettDef(), o); ['elaboro', 'reviso'].forEach(k => E.proy[k] = MCM_ING_FIX(E.proy[k])); ettFH = r.fh || {nombre:r.name}; ettSave(E); draw(); fsToast('EETT abiertas: ' + r.name); } catch (err) { fsToast('Ese archivo no son EETT guardadas.'); } }
     else if (a === 'guardar' || a === 'guardarComo') { ettFH = await mcmGuardarEn(ettFH, `EETT_${mcmSlug(E.proy.proyecto) || 'proyecto'}_${mcmSlug(E.proy.rev)}.json`, JSON.stringify(E), 'application/json', 'Especificaciones técnicas (.json)', '.json', a === 'guardarComo'); draw(); }
     else if (a === 'nueva') { if (Date.now() - armado > 4000) { armado = Date.now(); fsToast('Vuelve a pulsar «Nueva EETT» para empezar unas en blanco (guarda antes las actuales si las necesitas).'); return; } armado = 0; E = ettDef(); ettFH = null; ettSave(E); draw(); fsToast('EETT nuevas en blanco.'); }
   });
