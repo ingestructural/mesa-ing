@@ -51997,6 +51997,40 @@ async function infAsegurarArchivoIng(raiz, docs, I, ACT) {
   if (n) fsToast(n === 1 ? 'El PDF del informe se dejó en la Bandeja: sube solo a Archivo ING.' : n + ' PDF del informe se dejaron en la Bandeja: suben solos a Archivo ING.');
   return n;
 }
+/* Firmar el PDF del informe (ING, 2026-12-02): la misma firma del Cotizador (POWER cotizador_config/firma) se estampa
+   sobre el nombre «J. Germán Aguilera Hafner» del pie de firma que ya trae el PDF (último que aparece), con la geometría
+   del pie de la Mesa (alto 4,7 cm, 3,05 cm sobre el nombre). No agrega hojas: la firma queda donde el documento puso su
+   pie (regla: nunca sola en la última hoja). El PDF firmado lleva la marca /FirmaING en su ficha. */
+const INF_FIRMA_MARCA = '/FirmaING';
+async function infPdfFirmado(blob) { try { const u = new Uint8Array(await blob.arrayBuffer()), m = [...INF_FIRMA_MARCA].map(c => c.charCodeAt(0));
+  outer: for (let i = u.length - m.length; i >= 0; i--) { for (let j = 0; j < m.length; j++) if (u[i + j] !== m[j]) continue outer; return true; } } catch (e) {} return false; }
+async function infFirmarPdf(blob) {
+  if (await infPdfFirmado(blob)) return {ya:true};
+  const buf = await blob.arrayBuffer();
+  const lib = await firmaIngScript('archivo/pdfjs.min.js', 'pdfjsLib'); lib.GlobalWorkerOptions.workerSrc = 'archivo/pdfjs.worker.min.js';
+  const pdf = await lib.getDocument({data:buf.slice(0)}).promise; let pos = null;
+  // línea que contiene SOLO el nombre (pie de firma); no sirve «Elaborado por: J. Germán Aguilera Hafner, …» de la portada
+  const RX = /^(j\.?\s*)?germ[aá]n\s+aguilera(\s+hafner)?$/i;
+  for (let p = pdf.numPages; p >= (pdf.numPages > 1 ? 2 : 1) && !pos; p--) {
+    const tc = await (await pdf.getPage(p)).getTextContent(), L = [];
+    tc.items.forEach(it => { if (!String(it.str || '').trim()) return; const t = it.transform, fs = Math.hypot(t[2], t[3]) || 11;
+      let l = L.find(x => Math.abs(x.y - t[5]) < fs * 0.4);
+      if (!l) { l = {y:t[5], fs, its:[]}; L.push(l); } l.its.push(it); });
+    L.forEach(l => { l.its.sort((a, b) => a.transform[4] - b.transform[4]); l.txt = l.its.map(x => x.str).join(' ').replace(/\s+/g, ' ').trim();
+      l.x0 = Math.min(...l.its.map(x => x.transform[4])); l.x1 = Math.max(...l.its.map(x => x.transform[4] + (x.width || 0))); });
+    const c = L.filter(l => RX.test(l.txt)).sort((a, b) => a.y - b.y)[0];   // el más bajo de la hoja
+    if (c) pos = {p:p - 1, cx:(c.x0 + c.x1) / 2, top:c.y + c.fs * 0.8};
+  }
+  if (!pos) return {motivo:'El PDF no tiene el pie de firma con el nombre «J. Germán Aguilera Hafner»: no se firmó.'};
+  const PL = await firmaIngScript('archivo/pdf-lib.min.js', 'PDFLib');
+  const doc = await PL.PDFDocument.load(buf), pg = doc.getPage(pos.p);
+  const png = await doc.embedPng(FIRMA_ING_IMG.png), CM = 72 / 2.54, q = firmaIngPos(), z = firmaIngCm(q);
+  const w = z.w * CM, h = z.h * CM, top = pos.top - (FIRMA_ING_GEO.top + q.dy) * CM;
+  pg.drawImage(png, {x:pos.cx - w / 2, y:top - h, width:w, height:h});
+  doc.getInfoDict().set(PL.PDFName.of(INF_FIRMA_MARCA.slice(1)), PL.PDFName.of('Mesa'));
+  doc.setModificationDate(new Date());
+  return {blob:new Blob([await doc.save({useObjectStreams:false})], {type:'application/pdf'})};
+}
 const INF_EMB_MAX = 60 * 1024 * 1024;
 function infEmbSet(L) { INF_DOCS_EMB = L && L.length ? L : null; try { fsDbSet('infDocsEmb', INF_DOCS_EMB).catch(() => {}); } catch (e) {} }
 async function infEmbCargar() { if (INF_DOCS_EMB) return INF_DOCS_EMB; try { INF_DOCS_EMB = (await fsDbGet('infDocsEmb')) || null; } catch (e) {} return INF_DOCS_EMB; }
@@ -52265,27 +52299,64 @@ function renderInformes(container, interno) {
     const exts = INF_ORDEN_EXT.filter(x => d.archivos[x]);
     return `<div style="display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;padding:.3rem 0;border-bottom:1px solid var(--line, #e3e7ee)">
       <span style="flex:1 1 16rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(d.base)}">📄 ${esc(d.base)}</span>
+      ${d.archivos.pdf ? `<button type="button" class="btn-add inf-firmar" style="margin-top:0" data-doc="${i}" data-acc="firmar" title="Poner su firma (la del Cotizador) sobre el nombre del pie de firma del PDF; después Ver PDF y ⬇ PDF entregan el PDF firmado">✍ Firmar PDF</button>` : ''}
       ${d.archivos.pdf ? `<button type="button" class="btn-add" style="margin-top:0" data-doc="${i}" data-acc="ver" title="Ver el PDF aquí en la Mesa">👁 Ver PDF</button>` : ''}
       ${exts.map(x => `<button type="button" class="btn-add" style="margin-top:0" data-doc="${i}" data-acc="${x}" title="Guardar ${esc(d.archivos[x].nombre)} en la carpeta que elija">⬇ ${x === 'docx' ? 'Word' : x.toUpperCase()}</button>`).join('')}
     </div>`;
   };
-  const docEventos = (box, docs) => box.querySelectorAll('[data-doc]').forEach(btn => btn.onclick = async () => {
-    const d = docs[+btn.dataset.doc], acc = btn.dataset.acc, a = d.archivos[acc === 'ver' ? 'pdf' : acc];
+  let DOCS_CTX = {raiz:null, h:null};   // carpeta Archivo ING y carpeta del encargo de los documentos mostrados
+  const marcarFirmado = btn => { btn.textContent = '✓ Firmado'; btn.disabled = true; btn.title = 'El PDF ya lleva su firma'; btn.style.color = '#15803d'; };
+  const firmarDoc = async (d, a, btn) => {
+    if (!(FIRMA_ING_IMG && FIRMA_ING_IMG.png)) { let ok = false; try { ok = await firmaIngTraer(); } catch (e) {}
+      if (!ok) { firmaIngPanel(btn); fsToast('Primero traiga su firma de POWER (o cárguela) y vuelva a presionar «Firmar PDF».'); return; } }
+    const t0 = btn.textContent; btn.disabled = true; btn.textContent = '⏳ Firmando…';
+    try {
+      const f = await a.fh.getFile(), r = await infFirmarPdf(f);
+      if (r.ya) { marcarFirmado(btn); fsToast('Este PDF ya estaba firmado.'); return; }
+      if (!r.blob) { fsToast(r.motivo); btn.disabled = false; btn.textContent = t0; return; }
+      const nom = a.nombre, firmado = new File([r.blob], nom, {type:'application/pdf'});
+      const h = DOCS_CTX.h; let raiz = DOCS_CTX.raiz; if (!raiz) { try { raiz = await infCarpetaArchivo(false); } catch (e) {} }
+      if (h) {   // el original sin firma queda en sin_firma\ del encargo (no sube a Archivo ING); el firmado reemplaza al PDF del encargo
+        try { const sf = await h.getDirectoryHandle('sin_firma', {create:true}); try { await sf.getFileHandle(nom); } catch (e) { await infEscribir(sf, nom, f); } } catch (e) {}
+        await infEscribir(h, nom, firmado);
+        a.fh = await h.getFileHandle(nom); a.origen = 'encargo';
+      } else if (INF_DOCS_EMB) {   // documentos guardados dentro del .json del informe
+        const x = INF_DOCS_EMB.find(e => e.nombre === nom); if (x) { x.blob = firmado; infEmbSet(INF_DOCS_EMB); }
+        a.fh = {getFile:async () => firmado};
+      }
+      let band = false;
+      if (raiz) { try { const b = await raiz.getDirectoryHandle('Bandeja', {create:true});   // mismo nombre: Archivo ING reemplaza la versión sin firma (una sola versión)
+        await infEscribir(b, nom, firmado);
+        await infEscribir(b, nom + '.txt', infFicha(Object.assign({}, I, {titulo:(ACT && ACT.titulo) || I.titulo || d.base.replace(/_/g, ' ')})).replace(/\n/g, '\r\n'));
+        INF_BANDEJA_HECHO.add(nom); band = true; } catch (e) {} }
+      if (!h && FS_ARCHIVO.informes) { try { await infAutoGuardar(); } catch (e) {} }
+      marcarFirmado(btn);
+      fsToast('PDF firmado.' + (band ? ' Quedó en la Bandeja y reemplaza en Archivo ING a la versión sin firma.' : '') + ' «Ver PDF» y «⬇ PDF» ya entregan el firmado.');
+    } catch (e) { fsToast('No se pudo firmar: ' + ((e && e.message) || e)); btn.disabled = false; btn.textContent = t0; }
+  };
+  const docEventos = (box, docs) => box.querySelectorAll('[data-doc]').forEach(btn => {
+    const d0 = docs[+btn.dataset.doc];
+    if (btn.dataset.acc === 'firmar') d0.archivos.pdf.fh.getFile().then(infPdfFirmado).then(y => { if (y) marcarFirmado(btn); }).catch(() => {});
+    btn.onclick = async () => {
+    const d = d0, acc = btn.dataset.acc, a = d.archivos[acc === 'ver' || acc === 'firmar' ? 'pdf' : acc];
+    if (acc === 'firmar') { await firmarDoc(d, a, btn); return; }
     let f; try { f = await a.fh.getFile(); } catch (e) { fsToast('No se pudo leer ' + a.nombre + ' (¿se movió o se borró?).'); return; }
     if (acc === 'ver') { mcmVerPdf(f, a.nombre); return; }
     try { await mcmGuardarArchivo(a.nombre, f, INF_MIME[acc] || 'application/octet-stream', INF_DESC[acc] || 'Archivo', '.' + acc); } catch (e) { fsToast('No se pudo guardar: ' + ((e && e.message) || e)); }
-  });
+  }; });
   // panel «Informe elaborado» del informe abierto en la planilla
   async function pintarDocs() {
     const P = $q('#inf_docsPanel'), B = $q('#inf_docs');
     const emb = infDocsDeLista(await infEmbCargar());
     if (!document.body.contains(B)) return;
+    DOCS_CTX = {raiz:null, h:null};
     const verEmb = nota => { P.style.display = ''; B.innerHTML = `<div style="margin-bottom:.4rem">${nota}</div>` + emb.map(docHtml).join(''); docEventos(B, emb); };
     const notaEmb = 'Documentos guardados dentro del archivo del informe' + (FS_ARCHIVO.informes ? ' (<b>' + esc(FS_ARCHIVO.informes.nombre) + '</b>)' : '') + '.';
     if (!ACT || !ACT.carpeta) { if (emb.length) verEmb(notaEmb); else P.style.display = 'none'; return; }
     P.style.display = '';
     const cab = `<div style="margin-bottom:.4rem">Encargo <b>${esc(ACT.carpeta)}</b> (Documentos\\Archivo ING\\Encargos).</div>`;
     let raiz = null; try { raiz = await infCarpetaArchivo(false); } catch (e) {}
+    DOCS_CTX.raiz = raiz;
     if (!raiz && emb.length) { verEmb(notaEmb); return; }
     if (!raiz) { B.innerHTML = cab + '<button type="button" class="btn-add" id="inf_docsCon" style="margin-top:0">📂 Mostrar los documentos del informe</button> <span style="color:var(--ink-muted)">(Chrome pide permiso para la carpeta Archivo ING)</span>';
       $q('#inf_docsCon').onclick = async () => { try { if (await infCarpetaArchivo(true)) { pintarDocs(); pintarEncargos(false); } } catch (e) {} }; return; }
@@ -52294,6 +52365,7 @@ function renderInformes(container, interno) {
     B.innerHTML = cab + '<span style="color:var(--ink-muted)">Buscando documentos…</span>';
     const docs = await infDocsEncargo(raiz, h);
     if (!ACT || !document.body.contains(B)) return;
+    DOCS_CTX = {raiz, h};
     infAsegurarArchivoIng(raiz, docs, I, ACT);
     B.innerHTML = cab + (docs.length ? docs.map(docHtml).join('')
       : '<span style="color:#b54708;font-weight:600">⏳ Claude aún no entrega el informe de este encargo.</span> Cuando esté listo, sus archivos aparecen aquí para verlos y guardarlos donde quiera.');
