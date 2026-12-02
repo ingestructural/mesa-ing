@@ -51955,6 +51955,50 @@ function infNombreArchivo(I, ACT) {
   const n0 = infNomInf(I, ACT) || I.tipo, cod = String(I.codigo || '').trim();
   return (sl((cod && sl(n0).indexOf(sl(cod)) < 0 ? cod + '_' : '') + n0).slice(0, 90) || 'Informe') + '.json';
 }
+/* Word, PDF y Excel del informe DENTRO del mismo .json (ING, 2026-12-02): «Guardar», «Guardar como» y el guardado
+   automático en el archivo vinculado incluyen los documentos (base64) en documentos:[{nombre, mime, b64}]. Así un solo
+   archivo, guardado donde ING quiera (Dropbox incluido, por descarga), se reabre con «Abrir informe…» y muestra
+   «Ver PDF» y «⬇ Word» aunque no esté la carpeta del encargo. Los documentos vienen de la carpeta del encargo si está
+   accesible; si no, de los que traía el archivo abierto (INF_DOCS_EMB, también en IndexedDB para sobrevivir a recargas).
+   informe_mesa.json (carpeta del encargo) no los lleva: ya están al lado. Tope 60 MB: se dejan los más recientes. */
+let INF_DOCS_EMB = null;   // [{nombre, blob}]
+const INF_EMB_MAX = 60 * 1024 * 1024;
+function infEmbSet(L) { INF_DOCS_EMB = L && L.length ? L : null; try { fsDbSet('infDocsEmb', INF_DOCS_EMB).catch(() => {}); } catch (e) {} }
+async function infEmbCargar() { if (INF_DOCS_EMB) return INF_DOCS_EMB; try { INF_DOCS_EMB = (await fsDbGet('infDocsEmb')) || null; } catch (e) {} return INF_DOCS_EMB; }
+function infMimeDe(n) { return INF_MIME[String(n).split('.').pop().toLowerCase()] || 'application/octet-stream'; }
+function infB64DeBlob(blob) { return new Promise((ok, ko) => { const r = new FileReader(); r.onerror = () => ko(r.error); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.readAsDataURL(blob); }); }
+function infBlobDeB64(b64, mime) { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], {type:mime}); }
+function infEmbDeRegistro(R) {
+  const L = [];
+  (R && Array.isArray(R.documentos) ? R.documentos : []).forEach(d => { try { if (d && d.nombre && d.b64) L.push({nombre:String(d.nombre), blob:infBlobDeB64(d.b64, d.mime || infMimeDe(d.nombre))}); } catch (e) {} });
+  return L;
+}
+// misma forma que infDocsEncargo, a partir de [{nombre, blob}]
+function infDocsDeLista(L) {
+  const docs = new Map();
+  (L || []).forEach(f => { const m = f.nombre.match(/^(.*)\.([^.]+)$/); if (!m) return; const k = m[1].toLowerCase(), ext = m[2].toLowerCase();
+    let d = docs.get(k); if (!d) { d = {base:m[1], archivos:{}, mtime:0}; docs.set(k, d); }
+    d.archivos[ext] = {nombre:f.nombre, origen:'archivo', fh:{getFile:async () => new File([f.blob], f.nombre, {type:f.blob.type || infMimeDe(f.nombre)})}}; });
+  return [...docs.values()];
+}
+async function infDocsParaGuardar(ACT) {
+  if (ACT && ACT.carpeta) {
+    try { const raiz = await infCarpetaArchivo(false);
+      if (raiz) { const docs = await infDocsEncargo(raiz, await (await raiz.getDirectoryHandle('Encargos')).getDirectoryHandle(ACT.carpeta));
+        const L = []; let tot = 0;
+        for (const d of docs) {   // más recientes primero; un documento entra completo (PDF + Word) o no entra
+          const g = []; for (const x of ['pdf', 'docx', 'xlsx']) if (d.archivos[x]) { try { g.push({nombre:d.archivos[x].nombre, blob:await d.archivos[x].fh.getFile()}); } catch (e) {} }
+          const t = g.reduce((a, f) => a + f.blob.size, 0); if (L.length && tot + t > INF_EMB_MAX) continue; tot += t; L.push(...g);
+        }
+        if (L.length) { INF_DOCS_EMB = L; try { fsDbSet('infDocsEmb', L).catch(() => {}); } catch (e) {} return L; } } } catch (e) {}
+  }
+  return (await infEmbCargar()) || [];
+}
+async function infRegistroCompleto(I, ACT) {
+  const R = infRegistro(I, ACT), L = await infDocsParaGuardar(ACT);
+  if (L.length) R.documentos = await Promise.all(L.map(async f => ({nombre:f.nombre, mime:f.blob.type || infMimeDe(f.nombre), b64:await infB64DeBlob(f.blob)})));
+  return R;
+}
 /* Guardado automático al cerrar un informe (ING, 2026-12-02): al limpiar con «Nuevo informe», al abrir otro informe
    o encargo y al salir de la planilla. Sin copias (regla PR #193), en este orden:
    1) el archivo .json vinculado (abierto o guardado antes con acceso directo) se sobrescribe;
@@ -51967,9 +52011,10 @@ async function infAutoGuardar0() {
   const I = infLoad(), ACT = infActLoad();
   if (!infTieneDatos(I, ACT)) return [];
   const txt = JSON.stringify(infRegistro(I, ACT), null, 1), donde = [];
+  let txtC = null; const completo = async () => txtC || (txtC = JSON.stringify(await infRegistroCompleto(I, ACT), null, 1));   // con Word y PDF
   const permiso = async h => { try { return typeof h.queryPermission !== 'function' || (await h.queryPermission({mode:'readwrite'})) === 'granted'; } catch (e) { return false; } };
   const v = FS_ARCHIVO.informes;
-  if (v && v.fh) { try { if (await permiso(v.fh)) { const w = await v.fh.createWritable(); await w.write(txt); await w.close(); donde.push(v.nombre); } } catch (e) {} }
+  if (v && v.fh) { try { if (await permiso(v.fh)) { const t = await completo(); const w = await v.fh.createWritable(); await w.write(t); await w.close(); donde.push(v.nombre); } } catch (e) {} }
   if (ACT && ACT.carpeta) {
     try { const raiz = await infCarpetaArchivo(false);
       if (raiz) { const h = await (await raiz.getDirectoryHandle('Encargos')).getDirectoryHandle(ACT.carpeta); await infEscribir(h, 'informe_mesa.json', txt); donde.push('la carpeta del encargo'); } } catch (e) {}
@@ -51977,7 +52022,7 @@ async function infAutoGuardar0() {
   if (!v && !(ACT && ACT.carpeta) && typeof FS_ROOT !== 'undefined' && FS_ROOT) {
     try { if (await permiso(FS_ROOT)) { const dir = await fsResolveDir(FS_ACTIVE_PATH, true);
       if (dir) { const nom = infNombreArchivo(I, ACT); let n = nom, k = 2; while (await fsFileExists(dir, n) && k < 50) n = nom.replace(/\.json$/i, '-' + (k++) + '.json');
-        const fh = await dir.getFileHandle(n, {create:true}); const w = await fh.createWritable(); await w.write(txt); await w.close();
+        const t = await completo(); const fh = await dir.getFileHandle(n, {create:true}); const w = await fh.createWritable(); await w.write(t); await w.close();
         fsVincular('informes', fh, n, FS_ACTIVE_PATH); donde.push(fsRutaTexto(FS_ACTIVE_PATH) + ' / ' + n); } } } catch (e) {}
   }
   const nom = infNomInf(I, ACT) || I.tipo;
@@ -52031,7 +52076,7 @@ function renderInformes(container, interno) {
   INF_ADJ_PEND = null;
   { // informe .json abierto con «Abrir archivo…» o desde el panel de carpetas de la Mesa
     const R = typeof PENDING_RESTORE !== 'undefined' ? PENDING_RESTORE : null;
-    if (R && R.toolId === 'informes' && R.informe) { I = Object.assign(infDef(), R.informe); infSave(I); ACT = R.encargo ? {carpeta:R.encargo, titulo:R.calculo || I.titulo || I.tipo} : null; infActSave(ACT); interno = true; }
+    if (R && R.toolId === 'informes' && R.informe) { I = Object.assign(infDef(), R.informe); infSave(I); ACT = R.encargo ? {carpeta:R.encargo, titulo:R.calculo || I.titulo || I.tipo} : null; infActSave(ACT); infEmbSet(infEmbDeRegistro(R)); interno = true; }
   }
   const avisoPrevio = !interno && infTieneDatos(I, ACT);   // al entrar a la planilla con datos de un informe anterior
   const nomInf = () => infNomInf(I, ACT);
@@ -52193,14 +52238,19 @@ function renderInformes(container, interno) {
   // panel «Informe elaborado» del informe abierto en la planilla
   async function pintarDocs() {
     const P = $q('#inf_docsPanel'), B = $q('#inf_docs');
-    if (!ACT || !ACT.carpeta) { P.style.display = 'none'; return; }
+    const emb = infDocsDeLista(await infEmbCargar());
+    if (!document.body.contains(B)) return;
+    const verEmb = nota => { P.style.display = ''; B.innerHTML = `<div style="margin-bottom:.4rem">${nota}</div>` + emb.map(docHtml).join(''); docEventos(B, emb); };
+    const notaEmb = 'Documentos guardados dentro del archivo del informe' + (FS_ARCHIVO.informes ? ' (<b>' + esc(FS_ARCHIVO.informes.nombre) + '</b>)' : '') + '.';
+    if (!ACT || !ACT.carpeta) { if (emb.length) verEmb(notaEmb); else P.style.display = 'none'; return; }
     P.style.display = '';
     const cab = `<div style="margin-bottom:.4rem">Encargo <b>${esc(ACT.carpeta)}</b> (Documentos\\Archivo ING\\Encargos).</div>`;
     let raiz = null; try { raiz = await infCarpetaArchivo(false); } catch (e) {}
+    if (!raiz && emb.length) { verEmb(notaEmb); return; }
     if (!raiz) { B.innerHTML = cab + '<button type="button" class="btn-add" id="inf_docsCon" style="margin-top:0">📂 Mostrar los documentos del informe</button> <span style="color:var(--ink-muted)">(Chrome pide permiso para la carpeta Archivo ING)</span>';
       $q('#inf_docsCon').onclick = async () => { try { if (await infCarpetaArchivo(true)) { pintarDocs(); pintarEncargos(false); } } catch (e) {} }; return; }
     let h = null; try { h = await (await raiz.getDirectoryHandle('Encargos')).getDirectoryHandle(ACT.carpeta); } catch (e) {}
-    if (!h) { B.innerHTML = cab + '<span style="color:#b42318">La carpeta de este encargo ya no está en el PC.</span>'; return; }
+    if (!h) { if (emb.length) verEmb(notaEmb + ' La carpeta del encargo ya no está en este PC.'); else B.innerHTML = cab + '<span style="color:#b42318">La carpeta de este encargo ya no está en el PC.</span>'; return; }
     B.innerHTML = cab + '<span style="color:var(--ink-muted)">Buscando documentos…</span>';
     const docs = await infDocsEncargo(raiz, h);
     if (!ACT || !document.body.contains(B)) return;
@@ -52216,7 +52266,7 @@ function renderInformes(container, interno) {
     let j = e.j || {}; const D = infDef();
     try { const R = JSON.parse(await infLeerTexto(e.h, 'informe_mesa.json')); if (R && R.informe) j = Object.assign({}, j, R.informe); } catch (er) {}   // lo trabajado en la Mesa manda sobre el encargo original
     I = Object.assign(D, Object.fromEntries(Object.keys(D).filter(k => j[k] != null).map(k => [k, String(j[k])]))); infSave(I);
-    ACT = {carpeta:e.nom, titulo:infNombreInforme(j, docs, e.nom, e.th)}; infActSave(ACT);
+    ACT = {carpeta:e.nom, titulo:infNombreInforme(j, docs, e.nom, e.th)}; infActSave(ACT); infEmbSet(null);
     INF_ADJ_PEND = await infAntecedentesDe(e.h);
     fsVincular('informes', null, null);   // otro informe: «Guardar» ya no apunta al archivo del anterior
     renderInformes(container, true);
@@ -52286,7 +52336,7 @@ function renderInformes(container, interno) {
       const copiado = await infCopiar(frase);
       st.innerHTML = `✓ Encargo guardado en <b>Documentos\\Archivo ING\\Encargos\\${esc(nom)}</b> (${listaAdj.length} antecedente${listaAdj.length === 1 ? '' : 's'}). Ahora escriba a Claude: <b>«elabora informe»</b>${copiado ? ' (la frase con el nombre de la carpeta quedó copiada)' : ''}.`;
       fsToast('Encargo guardado: escriba a Claude «elabora informe».');
-      ACT = {carpeta:nom, titulo:String(I.titulo || '').trim() || I.tipo}; infActSave(ACT);
+      ACT = {carpeta:nom, titulo:String(I.titulo || '').trim() || I.tipo}; infActSave(ACT); infEmbSet(null);
       pintarCab(); pintarDocs(); pintarEncargos(false);
     } catch (e) { if (!(e && e.name === 'AbortError')) { st.textContent = 'No se pudo guardar el encargo: ' + ((e && e.message) || e); } }
     finally { b.disabled = false; b.textContent = t0; }
@@ -52294,11 +52344,11 @@ function renderInformes(container, interno) {
   async function nuevoInf() {
     const n = nomInf() || (infTieneDatos(I, ACT) ? I.tipo : '');
     if (infTieneDatos(I, ACT) || String(I.codigo || '').trim()) { if (!(await infConfirmarNuevo(infTieneDatos(I, ACT) ? n : ''))) return; await infAutoGuardar(); }
-    const antes = {I:Object.assign({}, I), ACT, arch:FS_ARCHIVO.informes || null, adj:ADJ.slice()};
-    I = infDef(); infSave(I); infActSave(null); fsVincular('informes', null, null);
+    const antes = {I:Object.assign({}, I), ACT, arch:FS_ARCHIVO.informes || null, adj:ADJ.slice(), emb:INF_DOCS_EMB};
+    I = infDef(); infSave(I); infActSave(null); fsVincular('informes', null, null); infEmbSet(null);
     if (typeof TOOL_STATE_CACHE !== 'undefined') delete TOOL_STATE_CACHE.informes;
     renderInformes(container, true); window.scrollTo(0, 0);
-    infAvisoDeshacer(() => { infSave(antes.I); infActSave(antes.ACT); if (antes.arch) FS_ARCHIVO.informes = antes.arch; INF_ADJ_PEND = antes.adj;
+    infAvisoDeshacer(() => { infSave(antes.I); infActSave(antes.ACT); infEmbSet(antes.emb); if (antes.arch) FS_ARCHIVO.informes = antes.arch; INF_ADJ_PEND = antes.adj;
       if (location.hash.replace('#', '') === 'informes') renderInformes(document.getElementById('mainView'), true); fsUpdateSaveBarLabel(); fsToast('Datos repuestos.'); });
   }
   container.querySelectorAll('.inf-nuevoBtn').forEach(b => b.onclick = nuevoInf);
@@ -52315,7 +52365,10 @@ function renderInformes(container, interno) {
   async function guardarInf(como) {
     const v = FS_ARCHIVO.informes, prev = v ? (v.fh || {nombre:v.nombre}) : null;
     const nombre = infNombreArchivo(I, ACT);
-    const r = await mcmGuardarEn(como ? null : prev, nombre, JSON.stringify(registroInf(), null, 1), 'application/json', 'Informe de la Mesa de Cálculo (.json)', '.json', como);
+    const bs = [$q('#inf_guardar'), $q('#inf_guardarComo')], t0 = bs.map(b => b.textContent); bs.forEach(b => { b.disabled = true; }); (como ? bs[1] : bs[0]).textContent = '⏳ Preparando…';
+    let txt; try { txt = JSON.stringify(await infRegistroCompleto(I, ACT), null, 1); } finally { bs.forEach((b, i) => { b.disabled = false; b.textContent = t0[i]; }); }
+    const r = await mcmGuardarEn(como ? null : prev, nombre, txt, 'application/json', 'Informe de la Mesa de Cálculo (.json)', '.json', como);
+    const nd = (INF_DOCS_EMB || []).length; if (nd) setTimeout(() => fsToast('El archivo del informe incluye ' + nd + ' documento' + (nd === 1 ? '' : 's') + ' (Word/PDF): al abrirlo con «Abrir informe…» aparecen en «Informe elaborado».'), 4800);
     if (r && r !== prev) fsVincular('informes', typeof r.createWritable === 'function' ? r : null, r.name || r.nombre, null);
     pintarCab();
   }
@@ -52328,6 +52381,7 @@ function renderInformes(container, interno) {
     await infAutoGuardar();   // el informe que estaba abierto queda guardado
     I = Object.assign(infDef(), R.informe); infSave(I);
     ACT = R.encargo ? {carpeta:R.encargo, titulo:R.calculo || I.titulo || I.tipo} : null; infActSave(ACT);
+    infEmbSet(infEmbDeRegistro(R));   // Word y PDF que trae el archivo
     fsVincular('informes', r.fh || null, r.name, null);
     renderInformes(container, true);
     fsToast('Informe abierto: ' + r.name);
