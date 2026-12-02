@@ -51965,6 +51965,7 @@ function infPrompt(I, ADJ, nom) {
   return ['Elabora el encargo ' + nom + ' (skill elaborar-encargo).',
     'Carpeta del encargo: ' + INF_RAIZ_PC + '\\Encargos\\' + nom + ' (antecedentes en la subcarpeta antecedentes\\).',
     'Al terminar, deja el Word y el PDF del informe también en esa misma carpeta del encargo (además de la Bandeja con su ficha), para que la Mesa de Cálculo los cargue.',
+    'Si después te pido correcciones en este mismo chat, deja el Word y el PDF corregidos otra vez en esa carpeta del encargo y en la Bandeja, con el MISMO nombre (sobrescribe; no crees otra versión ni otro archivo), salvo que te pida una nueva revisión. La Mesa recarga sola la versión corregida.',
     '', infEncargo(I, ADJ)].join('\n');
 }
 function infTieneDatos(I, ACT) { return !!((ACT && ACT.carpeta) || ['pedido', 'titulo', 'antecedentes'].some(k => String(I[k] || '').trim())); }
@@ -51994,13 +51995,15 @@ const INF_BANDEJA_HECHO = new Set();
 async function infAsegurarArchivoIng(raiz, docs, I, ACT) {
   let band; try { band = await raiz.getDirectoryHandle('Bandeja', {create:true}); } catch (e) { return 0; }
   let sub = null; try { sub = await band.getDirectoryHandle('Subidos'); } catch (e) {}
-  const existe = async (dir, n) => { if (!dir) return false; try { await dir.getFileHandle(n); return true; } catch (e) { return false; } };
+  const fecha = async (dir, n) => { if (!dir) return -1; try { return (await (await dir.getFileHandle(n)).getFile()).lastModified; } catch (e) { return -1; } };
   let n = 0;
   for (const d of docs) {
-    const a = d.archivos.pdf; if (!a || a.origen !== 'encargo' || INF_BANDEJA_HECHO.has(a.nombre)) continue;
-    INF_BANDEJA_HECHO.add(a.nombre);
-    if (await existe(band, a.nombre) || await existe(sub, a.nombre)) continue;
-    try { const f = await a.fh.getFile();
+    const a = d.archivos.pdf; if (!a || a.origen !== 'encargo') continue;
+    let f; try { f = await a.fh.getFile(); } catch (e) { continue; }
+    const k = a.nombre + '|' + f.lastModified; if (INF_BANDEJA_HECHO.has(k)) continue; INF_BANDEJA_HECHO.add(k);
+    // ya está en la Bandeja o en Subidos y no es más antiguo que el del encargo: nada que hacer (una corrección de Claude, más nueva, se vuelve a dejar con el mismo nombre)
+    if (Math.max(await fecha(band, a.nombre), await fecha(sub, a.nombre)) >= f.lastModified) continue;
+    try {
       await infEscribir(band, a.nombre, f);
       await infEscribir(band, a.nombre + '.txt', infFicha(Object.assign({}, I, {titulo:(ACT && ACT.titulo) || I.titulo || d.base.replace(/_/g, ' ')})).replace(/\n/g, '\r\n'));
       n++; } catch (e) {}
@@ -52013,6 +52016,7 @@ async function infAsegurarArchivoIng(raiz, docs, I, ACT) {
    del pie de la Mesa (alto 4,7 cm, 3,05 cm sobre el nombre). No agrega hojas: la firma queda donde el documento puso su
    pie (regla: nunca sola en la última hoja). El PDF firmado lleva la marca /FirmaING en su ficha. */
 const INF_FIRMA_MARCA = '/FirmaING';
+let INF_VIG_SILENCIO = 0;
 async function infPdfFirmado(blob) { try { const u = new Uint8Array(await blob.arrayBuffer()), m = [...INF_FIRMA_MARCA].map(c => c.charCodeAt(0));
   outer: for (let i = u.length - m.length; i >= 0; i--) { for (let j = 0; j < m.length; j++) if (u[i + j] !== m[j]) continue outer; return true; } } catch (e) {} return false; }
 async function infFirmarPdf(blob) {
@@ -52382,7 +52386,8 @@ function renderInformes(container, interno) {
       if (raiz) { try { const b = await raiz.getDirectoryHandle('Bandeja', {create:true});   // mismo nombre: Archivo ING reemplaza la versión sin firma (una sola versión)
         await infEscribir(b, nom, firmado);
         await infEscribir(b, nom + '.txt', infFicha(Object.assign({}, I, {titulo:(ACT && ACT.titulo) || I.titulo || d.base.replace(/_/g, ' ')})).replace(/\n/g, '\r\n'));
-        INF_BANDEJA_HECHO.add(nom); band = true; } catch (e) {} }
+        band = true; } catch (e) {} }
+      INF_VIG_SILENCIO = Date.now();   // el cambio de fecha del PDF lo hizo la firma, no una corrección de Claude
       if (!h && FS_ARCHIVO.informes) { try { await infAutoGuardar(); } catch (e) {} }
       marcarFirmado(btn);
       fsToast('PDF firmado.' + (band ? ' Quedó en la Bandeja y reemplaza en Archivo ING a la versión sin firma.' : '') + ' «Ver PDF» y «⬇ PDF» ya entregan el firmado.');
@@ -52533,10 +52538,10 @@ function renderInformes(container, interno) {
   const linkClaude = () => { const L = $q('#inf_claude'); if (infClaudeModo() === 'web') { L.href = infClaudeUrl(); L.target = '_blank'; } else { L.href = infClaudeApp(); L.removeAttribute('target'); } };
   linkClaude();
   { const m = $q('#inf_claudeModo'); m.value = infClaudeModo();
-    m.addEventListener('change', () => { try { localStorage.setItem(INF_CLAUDE_MODO, m.value); } catch (e) {} linkClaude();
-      fsToast(m.value === 'web' ? 'Claude se abrirá en el navegador.' : 'Claude se abrirá en la aplicación de escritorio.'); }); }
+    m.addEventListener('change', ev => { try { localStorage.setItem(INF_CLAUDE_MODO, m.value); } catch (e) {} linkClaude();
+      if (ev.isTrusted) fsToast(m.value === 'web' ? 'Claude se abrirá en el navegador.' : 'Claude se abrirá en la aplicación de escritorio.'); }); }
   { const u = $q('#inf_claudeUrl'); try { u.value = localStorage.getItem(INF_CLAUDE_LS) || ''; } catch (e) {}
-    u.addEventListener('change', () => { const v = u.value.trim();
+    u.addEventListener('change', ev => { if (!ev.isTrusted) return; const v = u.value.trim();
       if (v && !/^https:\/\/claude\.ai\//.test(v)) { fsToast('El enlace debe empezar con https://claude.ai/'); return; }
       try { if (v) localStorage.setItem(INF_CLAUDE_LS, v); else localStorage.removeItem(INF_CLAUDE_LS); } catch (e) {}
       linkClaude(); fsToast(v ? 'Enlace de informes-mc guardado.' : 'Sin enlace propio: se abrirá el proyecto INFORMES_MC.'); }); }
@@ -52559,11 +52564,14 @@ function renderInformes(container, interno) {
             ACT = {carpeta:e.nom, titulo:infNombreInforme(e.j, d2, e.nom, e.th)}; infActSave(ACT); pintarCab(); docs = d2; break;
           } } catch (e) {}
       }
-      const k = ACT.carpeta + '|' + docs.map(d => Object.keys(d.archivos).sort().join('+') + ':' + d.base).join(',');
+      const k = ACT.carpeta + '|' + docs.map(d => Object.keys(d.archivos).sort().join('+') + ':' + d.base + ':' + d.mtime).join(',');
       if (k === clave) return;
       const antes = clave === null || clave.split('|')[0] !== ACT.carpeta ? null : (clave.split('|')[1] || ''); clave = k;
       if (antes === null) { if (docs.length) pintarDocs(); return; }   // primera revisión de este encargo: solo se refresca el panel
+      if (Date.now() - INF_VIG_SILENCIO < 60000) return;   // cambio hecho por «Firmar PDF»
       await pintarDocs();
+      const sinFechas = t => t.replace(/:\d+(?=,|$)/g, '');
+      if (docs.length && antes && sinFechas(antes) === sinFechas(k.split('|')[1] || '')) { fsToast('Llegó la versión corregida del informe: «Informe elaborado» ya muestra la nueva (si estaba firmado, vuelva a firmarlo).'); return; }
       if (docs.length) { fsToast('Llegó el informe de Claude: está en «Informe elaborado», listo para Guardar o Guardar como.'); if (!antes) { const st = $q('#inf_encEstado'); if (st) st.innerHTML = '✓ Informe recibido de Claude.'; $q('#inf_docsPanel').scrollIntoView({block:'start', behavior:'smooth'}); } }
     };
     container.__infVig = setInterval(revisar, 15000); revisar(); }
