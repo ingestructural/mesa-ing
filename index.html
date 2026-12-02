@@ -2274,6 +2274,8 @@ function fsUpdateRootLabel(){
   if (el) el.textContent = FS_ROOT ? ('Carpeta base: ' + (FS_ROOT.name || '(elegida)')) : (FS_STORED_NAME ? ('Carpeta base: ' + FS_STORED_NAME + ' (se reconecta al primer clic)') : 'Sin carpeta base elegida');
 }
 function fsUpdateSaveBarLabel(){
+  var ia = document.querySelector('.inf-save-bar .inf-archivo');   // planilla Informes (barra propia)
+  if (ia) { var vi = FS_ARCHIVO.informes; ia.textContent = vi ? vi.nombre : 'sin guardar'; }
   var el = document.querySelector('.calc-save-bar .fs-active-path');
   var base = FS_ROOT ? (FS_ROOT.name || 'carpeta base') : (FS_STORED_NAME || '');
   if (el) el.textContent = base ? [base].concat(FS_ACTIVE_PATH).join(' / ') : 'ninguna — elige una carpeta';
@@ -51883,21 +51885,90 @@ async function infListarEncargos(raiz) {
   for await (const [nom, h] of enc.entries()) {
     if (h.kind !== 'directory') continue;
     let hecho = false, j = null;
-    try { await h.getFileHandle('HECHO.txt'); hecho = true; } catch (e) {}
-    try { j = JSON.parse(await (await (await h.getFileHandle('encargo.json')).getFile()).text()); } catch (e) {}
-    out.push({nom, hecho, j});
+    for await (const [n, x] of h.entries()) if (x.kind === 'file' && /^HECHO.*\.txt$/i.test(n)) { hecho = true; break; }
+    try { j = JSON.parse(await infLeerTexto(h, 'encargo.json')); } catch (e) {}
+    out.push({nom, hecho, j, h});
   }
   return out.sort((a, b) => b.nom.localeCompare(a.nom));
 }
+/* Informe elaborado = archivos que Claude deja para ese encargo. Se buscan (2026-12-02):
+   1) en la carpeta del encargo y en su subcarpeta informe\ (Word, PDF, Excel, DXF, CSV);
+   2) en la Bandeja y en Bandeja\Subidos (la Bandeja mueve ahí lo que sube a Archivo ING): los nombres citados en
+      HECHO*.txt y el PDF/Word del mismo nombre de cada archivo de la carpeta.
+   Se agrupan por nombre sin extensión: un documento = {base, archivos:{pdf, docx, …}, mtime}. */
+const INF_EXT_DOC = /\.(pdf|docx|xlsx|dxf|csv)$/i;
+async function infLeerTexto(dir, nom) { try { return await (await (await dir.getFileHandle(nom)).getFile()).text(); } catch (e) { return ''; } }
+async function infDocsEncargo(raiz, h) {
+  const docs = new Map();
+  const add = (nombre, fh, lm, origen) => {
+    const m = nombre.match(/^(.*)\.([^.]+)$/); if (!m) return;
+    const k = m[1].toLowerCase(), ext = m[2].toLowerCase();
+    let d = docs.get(k); if (!d) { d = {base:m[1], archivos:{}, mtime:0}; docs.set(k, d); }
+    if (!d.archivos[ext]) d.archivos[ext] = {nombre, fh, origen};
+    d.mtime = Math.max(d.mtime, lm || 0);
+  };
+  const lm = async fh => { try { return (await fh.getFile()).lastModified; } catch (e) { return 0; } };
+  const escanear = async (dir, origen) => { for await (const [n, x] of dir.entries()) if (x.kind === 'file' && INF_EXT_DOC.test(n)) add(n, x, await lm(x), origen); };
+  try { await escanear(h, 'encargo'); } catch (e) {}
+  try { await escanear(await h.getDirectoryHandle('informe'), 'encargo'); } catch (e) {}
+  const buscados = new Set();
+  try { for await (const [n, x] of h.entries()) if (x.kind === 'file' && /^HECHO.*\.txt$/i.test(n)) {
+    ((await infLeerTexto(h, n)).match(/[A-Za-z0-9][\w.\-]*\.(pdf|docx|xlsx)\b/gi) || []).forEach(t => buscados.add(t)); } } catch (e) {}
+  docs.forEach(d => { if (d.archivos.docx || d.archivos.pdf) { buscados.add(d.base + '.pdf'); buscados.add(d.base + '.docx'); } });
+  const dirs = [];
+  try { const b = await raiz.getDirectoryHandle('Bandeja'); dirs.push(b); try { dirs.push(await b.getDirectoryHandle('Subidos')); } catch (e) {} } catch (e) {}
+  for (const nom of buscados) {
+    const d0 = docs.get(nom.replace(/\.[^.]+$/, '').toLowerCase()), ext = nom.split('.').pop().toLowerCase();
+    if (d0 && d0.archivos[ext]) continue;
+    for (const dir of dirs) { try { const fh = await dir.getFileHandle(nom); add(nom, fh, await lm(fh), 'bandeja'); break; } catch (e) {} }
+  }
+  return [...docs.values()].sort((a, b) => b.mtime - a.mtime || a.base.localeCompare(b.base));
+}
+async function infAntecedentesDe(h) {
+  const out = [];
+  try { const ad = await h.getDirectoryHandle('antecedentes'); for await (const [n, x] of ad.entries()) if (x.kind === 'file') out.push(await x.getFile()); } catch (e) {}
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+// nombre del informe: título del encargo; si quedó vacío (lo propone Claude), el del documento entregado
+function infNombreInforme(j, docs, nom) {
+  const t = j && String(j.titulo || '').trim(); if (t) return t;
+  const d = (docs || []).find(x => x.archivos.pdf || x.archivos.docx); if (d) return d.base.replace(/_/g, ' ');
+  return (j && j.tipo) || nom;
+}
+// informe abierto en la planilla: {carpeta (encargo), titulo}
+const INF_ACT_LS = 'mesaInformeActual.v1';
+function infActLoad() { try { return JSON.parse(localStorage.getItem(INF_ACT_LS) || 'null'); } catch (e) { return null; } }
+function infActSave(a) { try { if (a) localStorage.setItem(INF_ACT_LS, JSON.stringify(a)); else localStorage.removeItem(INF_ACT_LS); } catch (e) {} }
+let INF_ADJ_PEND = null;   // antecedentes leídos del encargo, para la planilla que se dibuja a continuación
+const INF_MIME = {pdf:'application/pdf', docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', dxf:'application/dxf', csv:'text/csv'};
+const INF_DESC = {pdf:'Documento PDF', docx:'Documento Word', xlsx:'Planilla Excel', dxf:'Dibujo DXF', csv:'Tabla CSV'};
+const INF_ORDEN_EXT = ['pdf', 'docx', 'xlsx', 'dxf', 'csv'];
 
 function renderInformes(container) {
-  let I = infLoad(), PROY = null, A = null, archivo = null;
-  const ADJ = [];   // antecedentes (archivos) del encargo: quedan en memoria mientras la página esté abierta
+  let I = infLoad(), PROY = null, A = null, archivo = null, ACT = infActLoad();
+  const ADJ = INF_ADJ_PEND || [];   // antecedentes (archivos) del encargo: quedan en memoria mientras la página esté abierta
+  INF_ADJ_PEND = null;
+  { // informe .json abierto con «Abrir archivo…» o desde el panel de carpetas de la Mesa
+    const R = typeof PENDING_RESTORE !== 'undefined' ? PENDING_RESTORE : null;
+    if (R && R.toolId === 'informes' && R.informe) { I = Object.assign(infDef(), R.informe); infSave(I); ACT = R.encargo ? {carpeta:R.encargo, titulo:R.calculo || I.titulo || I.tipo} : null; infActSave(ACT); }
+  }
+  const nomInf = () => ACT ? ACT.titulo : String(I.titulo || '').trim();
   const campo = (lbl, k, ph, ancho) => `<div class="field"${ancho ? ' style="grid-column:1/-1"' : ''}><label>${lbl}</label><input type="text" data-inf="${k}" data-noupper value="${esc(I[k] || '')}" placeholder="${esc(ph || '')}" style="${ancho ? 'width:100%;max-width:620px' : 'width:14rem;max-width:100%'};text-align:left"></div>`;
   container.innerHTML = `
     <div style="margin-bottom:1rem">
-      <h1>Informes</h1>
-      <div class="sub" style="color:var(--ink-muted);font-size:.88rem;max-width:62ch;line-height:1.5">Encargue a Claude un informe, carta o documento general en formato ING Estructural, vinculado a un proyecto de POWER. «Copiar encargo» deja el texto listo para pegar en Claude; el informe terminado entra a Archivo ING como Informe con el código del proyecto.</div>
+      <h1 id="inf_h1"></h1>
+      <div class="sub" style="color:var(--ink-muted);font-size:.88rem;max-width:62ch;line-height:1.5">Encargue a Claude un informe, carta o documento general en formato ING Estructural, vinculado a un proyecto de POWER. «Copiar encargo» deja el texto listo para pegar en Claude; el informe terminado entra a Archivo ING como Informe con el código del proyecto y queda también aquí, en «Informes encargados», para abrirlo con su nombre y guardarlo donde quiera.</div>
+      <div class="inf-save-bar" style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin-top:.7rem;font-size:.85rem;background:color-mix(in srgb, var(--logo2, #0060c1) 8%, var(--surface, #fff));border:1px dashed color-mix(in srgb, var(--logo2, #0060c1) 45%, transparent);border-radius:5px;padding:.45rem .6rem">
+        <span title="«Guardar» sobrescribe este archivo; «Guardar como…» crea uno nuevo donde usted elija.">Archivo: <b class="inf-archivo"></b></span>
+        <button type="button" class="btn-add" id="inf_guardar" style="margin-top:0" title="Guardar el informe (datos, proyecto y vínculo a sus documentos) en el mismo archivo, sin crear copias">💾 Guardar</button>
+        <button type="button" class="btn-add" id="inf_guardarComo" style="margin-top:0" title="Guardar el informe en un archivo nuevo, eligiendo nombre y carpeta">💾 Guardar como…</button>
+        <button type="button" class="btn-add" id="inf_abrirArch" style="margin-top:0" title="Abrir un informe guardado (.json)">📂 Abrir informe…</button>
+        <input type="file" id="inf_abrirIn" accept=".json,application/json" hidden>
+      </div>
+    </div>
+    <div class="panel" id="inf_docsPanel" style="display:none">
+      <h3>Informe elaborado</h3>
+      <div id="inf_docs" style="max-width:720px;font-size:.86rem"></div>
     </div>
     <div class="panel">
       <h3>1 · Proyecto de POWER</h3>
@@ -51924,7 +51995,7 @@ function renderInformes(container) {
       <h3>3 · Encargo para Claude</h3>
       <div class="note"><b>«Elaborar informe»</b> guarda el encargo y todos los antecedentes en su PC, en Documentos\\Archivo ING\\Encargos (la primera vez Chrome pide elegir la carpeta Archivo ING). Después basta con escribirle a Claude <b>«elabora informe»</b>: Claude lo lee de esa carpeta, redacta el informe en formato ING y lo deja en la Bandeja con su ficha, de donde sube a Archivo ING con el código del proyecto.</div>
       <div id="inf_encEstado" class="note" style="margin-top:.4rem"></div>
-      <div id="inf_encLista" style="max-width:620px;font-size:.85rem;margin-top:.3rem"></div>
+      <div id="inf_encLista" style="max-width:720px;font-size:.85rem;margin-top:.3rem"></div>
       <div class="note" style="margin-top:.6rem">Otras formas: «Copiar encargo», abra Claude, péguelo y arrastre al chat los mismos archivos de antecedentes. o «Descargar paquete .zip» (encargo + todos los antecedentes en un solo archivo) y arrastre ese .zip al chat de Claude. Claude entrega el informe en Word y PDF y lo deja en la Bandeja con su ficha; la Bandeja lo sube a Archivo ING.</div>
       <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin:.6rem 0">
         <button type="button" class="btn-add" id="inf_elaborar" style="background:var(--accent, #0060C1);color:#fff;border-style:solid;font-weight:700">🚀 Elaborar informe</button>
@@ -51949,7 +52020,11 @@ function renderInformes(container) {
       <div id="inf_estado" class="note" style="margin-top:.5rem"></div>
     </div>`;
   const $q = s => container.querySelector(s);
-  const pintar = () => { $q('#inf_texto').textContent = infEncargo(I, ADJ); infSave(I); };
+  const pintarCab = () => {
+    const n = nomInf(); $q('#inf_h1').textContent = n ? 'Informe: ' + n : 'Informes';
+    const v = FS_ARCHIVO.informes; $q('.inf-archivo').textContent = v ? v.nombre : 'sin guardar';
+  };
+  const pintar = () => { $q('#inf_texto').textContent = infEncargo(I, ADJ); infSave(I); pintarCab(); };
   const kB = n => Math.max(1, Math.round(n / 1024)).toLocaleString('es-CL') + ' kB';
   const pintarAdj = () => {
     const tot = ADJ.reduce((a, f) => a + f.size, 0);
@@ -52016,12 +52091,78 @@ function renderInformes(container) {
     finally { b.disabled = false; b.textContent = t0; }
   };
   const slugI = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  // botones de un documento entregado: ver el PDF dentro de la Mesa y guardar cada archivo donde ING quiera
+  const docHtml = (d, i) => {
+    const exts = INF_ORDEN_EXT.filter(x => d.archivos[x]);
+    return `<div style="display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;padding:.3rem 0;border-bottom:1px solid var(--line, #e3e7ee)">
+      <span style="flex:1 1 16rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(d.base)}">📄 ${esc(d.base)}</span>
+      ${d.archivos.pdf ? `<button type="button" class="btn-add" style="margin-top:0" data-doc="${i}" data-acc="ver" title="Ver el PDF aquí en la Mesa">👁 Ver PDF</button>` : ''}
+      ${exts.map(x => `<button type="button" class="btn-add" style="margin-top:0" data-doc="${i}" data-acc="${x}" title="Guardar ${esc(d.archivos[x].nombre)} en la carpeta que elija">⬇ ${x === 'docx' ? 'Word' : x.toUpperCase()}</button>`).join('')}
+    </div>`;
+  };
+  const docEventos = (box, docs) => box.querySelectorAll('[data-doc]').forEach(btn => btn.onclick = async () => {
+    const d = docs[+btn.dataset.doc], acc = btn.dataset.acc, a = d.archivos[acc === 'ver' ? 'pdf' : acc];
+    let f; try { f = await a.fh.getFile(); } catch (e) { fsToast('No se pudo leer ' + a.nombre + ' (¿se movió o se borró?).'); return; }
+    if (acc === 'ver') { mcmVerPdf(f, a.nombre); return; }
+    try { await mcmGuardarArchivo(a.nombre, f, INF_MIME[acc] || 'application/octet-stream', INF_DESC[acc] || 'Archivo', '.' + acc); } catch (e) { fsToast('No se pudo guardar: ' + ((e && e.message) || e)); }
+  });
+  // panel «Informe elaborado» del informe abierto en la planilla
+  async function pintarDocs() {
+    const P = $q('#inf_docsPanel'), B = $q('#inf_docs');
+    if (!ACT || !ACT.carpeta) { P.style.display = 'none'; return; }
+    P.style.display = '';
+    const cab = `<div style="margin-bottom:.4rem">Encargo <b>${esc(ACT.carpeta)}</b> (Documentos\\Archivo ING\\Encargos).</div>`;
+    let raiz = null; try { raiz = await infCarpetaArchivo(false); } catch (e) {}
+    if (!raiz) { B.innerHTML = cab + '<button type="button" class="btn-add" id="inf_docsCon" style="margin-top:0">📂 Mostrar los documentos del informe</button> <span style="color:var(--ink-muted)">(Chrome pide permiso para la carpeta Archivo ING)</span>';
+      $q('#inf_docsCon').onclick = async () => { try { if (await infCarpetaArchivo(true)) { pintarDocs(); pintarEncargos(false); } } catch (e) {} }; return; }
+    let h = null; try { h = await (await raiz.getDirectoryHandle('Encargos')).getDirectoryHandle(ACT.carpeta); } catch (e) {}
+    if (!h) { B.innerHTML = cab + '<span style="color:#b42318">La carpeta de este encargo ya no está en el PC.</span>'; return; }
+    B.innerHTML = cab + '<span style="color:var(--ink-muted)">Buscando documentos…</span>';
+    const docs = await infDocsEncargo(raiz, h);
+    if (!ACT || !document.body.contains(B)) return;
+    B.innerHTML = cab + (docs.length ? docs.map(docHtml).join('')
+      : '<span style="color:#b54708;font-weight:600">⏳ Claude aún no entrega el informe de este encargo.</span> Cuando esté listo, sus archivos aparecen aquí para verlos y guardarlos donde quiera.');
+    docEventos(B, docs);
+  }
+  // abre un encargo en la planilla: sus datos, sus antecedentes y el nombre del informe
+  async function abrirEncargo(raiz, e) {
+    const docs = await infDocsEncargo(raiz, e.h);
+    const j = e.j || {}, D = infDef();
+    I = Object.assign(D, Object.fromEntries(Object.keys(D).filter(k => j[k] != null).map(k => [k, String(j[k])]))); infSave(I);
+    ACT = {carpeta:e.nom, titulo:infNombreInforme(j, docs, e.nom)}; infActSave(ACT);
+    INF_ADJ_PEND = await infAntecedentesDe(e.h);
+    fsVincular('informes', null, null);   // otro informe: «Guardar» ya no apunta al archivo del anterior
+    renderInformes(container);
+    try { container.scrollIntoView({block:'start'}); } catch (e) { window.scrollTo(0, 0); }   // a la vista: nombre del informe y sus documentos
+    fsToast('Informe abierto: ' + ACT.titulo);
+  }
   async function pintarEncargos(pedir) {
     const L = $q('#inf_encLista');
     let raiz = null; try { raiz = await infCarpetaArchivo(pedir); } catch (e) { return; }
-    if (!raiz) { L.innerHTML = ''; return; }
-    const E = await infListarEncargos(raiz);
-    L.innerHTML = E.length ? '<div style="font-weight:600;margin-bottom:.2rem">Encargos en el PC</div>' + E.slice(0, 12).map(e => `<div style="display:flex;gap:.5rem;padding:.15rem 0;border-bottom:1px solid var(--line, #e3e7ee)"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.nom)}">${esc(e.nom)}</span><span style="font-weight:600;color:${e.hecho ? '#067647' : '#b54708'}">${e.hecho ? '✓ elaborado' : '⏳ pendiente'}</span><button type="button" class="inf-encDel" data-nom="${esc(e.nom)}" title="Eliminar este encargo" style="border:none;background:none;color:#b42318;cursor:pointer;font-size:.95rem;padding:0 .2rem;line-height:1">✕</button></div>`).join('') : '';
+    if (!raiz) {
+      L.innerHTML = '<button type="button" class="btn-add" id="inf_encVer" style="margin-top:0">📂 Ver informes encargados</button> <span style="color:var(--ink-muted)">(Chrome pide permiso para la carpeta Archivo ING)</span>';
+      $q('#inf_encVer').onclick = () => pintarEncargos(true); return;
+    }
+    const E = (await infListarEncargos(raiz)).slice(0, 15);
+    if (!document.body.contains(L)) return;
+    if (!E.length) { L.innerHTML = ''; return; }
+    for (const e of E) { e.docs = await infDocsEncargo(raiz, e.h); e.titulo = infNombreInforme(e.j, e.docs, e.nom); }
+    if (!document.body.contains(L)) return;
+    const fechaDe = n => { const m = n.match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})/); return m ? `${m[3]}-${m[2]}-${m[1]} ${m[4]}:${m[5]}` : ''; };
+    L.innerHTML = '<div style="font-weight:600;margin-bottom:.2rem">Informes encargados</div>' + E.map((e, i) => {
+      const j = e.j || {}, sub = [j.codigo, j.mandante, j.proyecto].filter(Boolean).join(' · '), abierto = ACT && ACT.carpeta === e.nom;
+      const nd = e.docs.filter(d => d.archivos.pdf || d.archivos.docx).length;
+      return `<div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;padding:.35rem .3rem;border-bottom:1px solid var(--line, #e3e7ee)${abierto ? ';background:color-mix(in srgb, var(--logo2, #0060c1) 8%, transparent)' : ''}">
+        <div style="flex:1 1 18rem;min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.titulo)}">${esc(e.titulo)}</div>
+          <div style="color:var(--ink-muted);font-size:.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(e.nom)}">${esc([sub, fechaDe(e.nom)].filter(Boolean).join(' · ') || e.nom)}${nd ? ' · ' + nd + ' documento' + (nd === 1 ? '' : 's') : ''}</div></div>
+        <span style="font-weight:600;color:${e.hecho || nd ? '#067647' : '#b54708'}">${e.hecho || nd ? '✓ elaborado' : '⏳ pendiente'}</span>
+        <button type="button" class="btn-add" data-enc="${i}" style="margin-top:0" title="Abrir este informe en la planilla, con sus datos, antecedentes y documentos">${abierto ? '✓ Abierto' : '📂 Abrir'}</button>
+        <button type="button" class="inf-encDel" data-nom="${esc(e.nom)}" title="Eliminar este encargo" style="border:none;background:none;color:#b42318;cursor:pointer;font-size:.95rem;padding:0 .2rem;line-height:1">✕</button></div>`;
+    }).join('');
+    L.querySelectorAll('[data-enc]').forEach(btn => btn.onclick = async () => {
+      const t0 = btn.textContent; btn.disabled = true; btn.textContent = '⏳ Abriendo…';
+      try { await abrirEncargo(raiz, E[+btn.dataset.enc]); } catch (e) { fsToast('No se pudo abrir el encargo: ' + ((e && e.message) || e)); btn.disabled = false; btn.textContent = t0; }
+    });
     L.querySelectorAll('.inf-encDel').forEach(btn => btn.onclick = async () => {
       const nom = btn.dataset.nom;
       if (!confirm('¿Eliminar el encargo «' + nom + '»?\n\nSe borra su carpeta en Documentos\\Archivo ING\\Encargos, con sus antecedentes, y deja de figurar como pendiente.')) return;
@@ -52029,6 +52170,7 @@ function renderInformes(container) {
         const enc = await raiz.getDirectoryHandle('Encargos');
         await enc.removeEntry(nom, {recursive:true});
         fsToast('Encargo eliminado.');
+        if (ACT && ACT.carpeta === nom) { ACT = null; infActSave(null); pintarCab(); pintarDocs(); }
       } catch (e) { fsToast('No se pudo eliminar el encargo: ' + ((e && e.message) || e)); }
       pintarEncargos(false);
     });
@@ -52057,11 +52199,37 @@ function renderInformes(container) {
       const copiado = await infCopiar(frase);
       st.innerHTML = `✓ Encargo guardado en <b>Documentos\\Archivo ING\\Encargos\\${esc(nom)}</b> (${listaAdj.length} antecedente${listaAdj.length === 1 ? '' : 's'}). Ahora escriba a Claude: <b>«elabora informe»</b>${copiado ? ' (la frase con el nombre de la carpeta quedó copiada)' : ''}.`;
       fsToast('Encargo guardado: escriba a Claude «elabora informe».');
-      pintarEncargos(false);
+      ACT = {carpeta:nom, titulo:String(I.titulo || '').trim() || I.tipo}; infActSave(ACT);
+      pintarCab(); pintarDocs(); pintarEncargos(false);
     } catch (e) { if (!(e && e.name === 'AbortError')) { st.textContent = 'No se pudo guardar el encargo: ' + ((e && e.message) || e); } }
     finally { b.disabled = false; b.textContent = t0; }
   };
-  $q('#inf_nuevo').onclick = () => { I = infDef(); infSave(I); renderInformes(container); };
+  $q('#inf_nuevo').onclick = () => { I = infDef(); infSave(I); infActSave(null); fsVincular('informes', null, null); renderInformes(container); };
+  // «Guardar» / «Guardar como…» / «Abrir informe…»: el informe (datos, proyecto y vínculo al encargo) en un .json,
+  // con la misma regla de toda la Mesa: «Guardar» sobrescribe el archivo abierto o guardado, solo «Guardar como» crea otro.
+  const registroInf = () => ({app:'mesa_calculo_26', version:1, toolId:'informes', calc:'informes', toolName:'Informes',
+    proyecto:[I.codigo, I.proyecto].filter(Boolean).join(' — '), calculo:nomInf() || I.tipo, savedAt:new Date().toISOString(),
+    fields:{}, order:[], rowCounts:{}, informe:Object.assign({}, I), encargo:ACT ? ACT.carpeta : null});
+  async function guardarInf(como) {
+    const v = FS_ARCHIVO.informes, prev = v ? (v.fh || {nombre:v.nombre}) : null;
+    const n0 = nomInf() || I.tipo, cod = String(I.codigo || '').trim();
+    const nombre = (slugI((cod && slugI(n0).indexOf(slugI(cod)) < 0 ? cod + '_' : '') + n0).slice(0, 90) || 'Informe') + '.json';
+    const r = await mcmGuardarEn(como ? null : prev, nombre, JSON.stringify(registroInf(), null, 1), 'application/json', 'Informe de la Mesa de Cálculo (.json)', '.json', como);
+    if (r && r !== prev) fsVincular('informes', typeof r.createWritable === 'function' ? r : null, r.name || r.nombre, null);
+    pintarCab();
+  }
+  $q('#inf_guardar').onclick = () => guardarInf(false);
+  $q('#inf_guardarComo').onclick = () => guardarInf(true);
+  $q('#inf_abrirArch').onclick = async () => {
+    const r = await mcmAbrirJson('Informe de la Mesa de Cálculo (.json)', $q('#inf_abrirIn')); if (!r) return;
+    let R = null; try { R = JSON.parse(r.text); } catch (e) {}
+    if (!R || R.toolId !== 'informes' || !R.informe) { fsToast('Ese archivo no es un informe guardado desde esta planilla.'); return; }
+    I = Object.assign(infDef(), R.informe); infSave(I);
+    ACT = R.encargo ? {carpeta:R.encargo, titulo:R.calculo || I.titulo || I.tipo} : null; infActSave(ACT);
+    fsVincular('informes', r.fh || null, r.name, null);
+    renderInformes(container);
+    fsToast('Informe abierto: ' + r.name);
+  };
   $q('#inf_ficha').onclick = () => {
     const base = archivo ? archivo.name : ([I.codigo, (I.titulo || I.tipo)].filter(Boolean).join('_').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_Rev' + (I.rev || '0') + '.pdf');
     mcmGuardarArchivo(base + '.txt', new Blob([infFicha(I)], {type:'text/plain;charset=utf-8'}), 'text/plain', 'Ficha de la Bandeja', '.txt');
@@ -52079,7 +52247,7 @@ function renderInformes(container) {
         : 'Quedó pendiente en este equipo: abra Archivo ING e inicie sesión con su cuenta de POWER para subirlo.'; }
     catch (e) { st.textContent = 'No se pudo subir: ' + e.message; }
   };
-  pintarAdj(); cargarProy(); pintarEncargos(false);
+  pintarAdj(); cargarProy(); pintarDocs(); pintarEncargos(false);
 }
 function mcmImg(file) {
   return new Promise((ok, fail) => { const r = new FileReader(); r.onerror = fail; r.onload = () => { const im = new Image(); im.onerror = fail; im.onload = () => {
