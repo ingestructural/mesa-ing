@@ -51943,6 +51943,18 @@ const INF_ACT_LS = 'mesaInformeActual.v1';
 function infActLoad() { try { return JSON.parse(localStorage.getItem(INF_ACT_LS) || 'null'); } catch (e) { return null; } }
 function infActSave(a) { try { if (a) localStorage.setItem(INF_ACT_LS, JSON.stringify(a)); else localStorage.removeItem(INF_ACT_LS); } catch (e) {} }
 let INF_ADJ_PEND = null;   // antecedentes leídos del encargo, para la planilla que se dibuja a continuación
+// Proyecto «informes-mc» de Claude (ING, 2026-12-02): la Mesa no tiene clave de API, así que «Elaborar informe» copia la
+// instrucción y abre el proyecto en claude.ai; ING pega (Ctrl+V) y envía. Claude, con el PC conectado, deja el Word y el
+// PDF en la carpeta del encargo y la Mesa los detecta sola (revisa cada 15 s mientras la planilla está abierta).
+const INF_CLAUDE_LS = 'mesaInfClaudeUrl';
+function infClaudeUrl() { let u = ''; try { u = localStorage.getItem(INF_CLAUDE_LS) || ''; } catch (e) {} return /^https:\/\/claude\.ai\//.test(u) ? u : 'https://claude.ai/new'; }
+const INF_RAIZ_PC = 'C:\\Users\\German\\Documents\\Archivo ING';
+function infPrompt(I, ADJ, nom) {
+  return ['Elabora el encargo ' + nom + ' (skill elaborar-encargo).',
+    'Carpeta del encargo: ' + INF_RAIZ_PC + '\\Encargos\\' + nom + ' (antecedentes en la subcarpeta antecedentes\\).',
+    'Al terminar, deja el Word y el PDF del informe también en esa misma carpeta del encargo (además de la Bandeja con su ficha), para que la Mesa de Cálculo los cargue.',
+    '', infEncargo(I, ADJ)].join('\n');
+}
 function infTieneDatos(I, ACT) { return !!((ACT && ACT.carpeta) || ['pedido', 'titulo', 'antecedentes'].some(k => String(I[k] || '').trim())); }
 function infNomInf(I, ACT) { return ACT ? ACT.titulo : String(I.titulo || '').trim(); }
 function infRegistro(I, ACT) {
@@ -51962,6 +51974,28 @@ function infNombreArchivo(I, ACT) {
    accesible; si no, de los que traía el archivo abierto (INF_DOCS_EMB, también en IndexedDB para sobrevivir a recargas).
    informe_mesa.json (carpeta del encargo) no los lleva: ya están al lado. Tope 60 MB: se dejan los más recientes. */
 let INF_DOCS_EMB = null;   // [{nombre, blob}]
+let INF_PROMPT = '';   // instrucción del último «Elaborar informe»
+/* PDF siempre en Archivo ING (ING, 2026-12-02): si el PDF de un informe está en la carpeta del encargo pero no en la Bandeja
+   ni en Bandeja\Subidos, se copia a la Bandeja con su ficha .txt. ING_ARCHIVO.ps1 lo sube y deja una sola versión por
+   documento (las anteriores van a «Respaldo versiones»). */
+const INF_BANDEJA_HECHO = new Set();
+async function infAsegurarArchivoIng(raiz, docs, I, ACT) {
+  let band; try { band = await raiz.getDirectoryHandle('Bandeja', {create:true}); } catch (e) { return 0; }
+  let sub = null; try { sub = await band.getDirectoryHandle('Subidos'); } catch (e) {}
+  const existe = async (dir, n) => { if (!dir) return false; try { await dir.getFileHandle(n); return true; } catch (e) { return false; } };
+  let n = 0;
+  for (const d of docs) {
+    const a = d.archivos.pdf; if (!a || a.origen !== 'encargo' || INF_BANDEJA_HECHO.has(a.nombre)) continue;
+    INF_BANDEJA_HECHO.add(a.nombre);
+    if (await existe(band, a.nombre) || await existe(sub, a.nombre)) continue;
+    try { const f = await a.fh.getFile();
+      await infEscribir(band, a.nombre, f);
+      await infEscribir(band, a.nombre + '.txt', infFicha(Object.assign({}, I, {titulo:(ACT && ACT.titulo) || I.titulo || d.base.replace(/_/g, ' ')})).replace(/\n/g, '\r\n'));
+      n++; } catch (e) {}
+  }
+  if (n) fsToast(n === 1 ? 'El PDF del informe se dejó en la Bandeja: sube solo a Archivo ING.' : n + ' PDF del informe se dejaron en la Bandeja: suben solos a Archivo ING.');
+  return n;
+}
 const INF_EMB_MAX = 60 * 1024 * 1024;
 function infEmbSet(L) { INF_DOCS_EMB = L && L.length ? L : null; try { fsDbSet('infDocsEmb', INF_DOCS_EMB).catch(() => {}); } catch (e) {} }
 async function infEmbCargar() { if (INF_DOCS_EMB) return INF_DOCS_EMB; try { INF_DOCS_EMB = (await fsDbGet('infDocsEmb')) || null; } catch (e) {} return INF_DOCS_EMB; }
@@ -52121,32 +52155,37 @@ function renderInformes(container, interno) {
       </div>
     </div>
     <div class="panel">
-      <h3>3 · Encargo para Claude</h3>
-      <div class="note"><b>«Elaborar informe»</b> guarda el encargo y todos los antecedentes en su PC, en Documentos\\Archivo ING\\Encargos (la primera vez Chrome pide elegir la carpeta Archivo ING). Después basta con escribirle a Claude <b>«elabora informe»</b>: Claude lo lee de esa carpeta, redacta el informe en formato ING y lo deja en la Bandeja con su ficha, de donde sube a Archivo ING con el código del proyecto.</div>
-      <div id="inf_encEstado" class="note" style="margin-top:.4rem"></div>
-      <div id="inf_encLista" style="max-width:720px;font-size:.85rem;margin-top:.3rem"></div>
-      <div class="note" style="margin-top:.6rem">Otras formas: «Copiar encargo», abra Claude, péguelo y arrastre al chat los mismos archivos de antecedentes. o «Descargar paquete .zip» (encargo + todos los antecedentes en un solo archivo) y arrastre ese .zip al chat de Claude. Claude entrega el informe en Word y PDF y lo deja en la Bandeja con su ficha; la Bandeja lo sube a Archivo ING.</div>
-      <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin:.6rem 0">
+      <h3>3 · Elaborar con Claude</h3>
+      <div class="note"><b>«🚀 Elaborar informe»</b> guarda el encargo y los antecedentes en su PC (Documentos\\Archivo ING\\Encargos), copia la instrucción para Claude y abre su proyecto <b>informes-mc</b>. Allí pegue con <b>Ctrl+V</b> y envíe. Cuando Claude termina, el Word y el PDF aparecen solos arriba, en «Informe elaborado», listos para «💾 Guardar» o «Guardar como…».</div>
+      <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.6rem 0">
         <button type="button" class="btn-add" id="inf_elaborar" style="background:var(--accent, #0060C1);color:#fff;border-style:solid;font-weight:700">🚀 Elaborar informe</button>
-        <button type="button" class="btn-add" id="inf_copiar">📋 Copiar encargo</button>
-        <button type="button" class="btn-add" id="inf_zip">⬇ Descargar paquete .zip</button>
-        <a class="btn-add" id="inf_claude" href="https://claude.ai/new" target="_blank" rel="noopener" style="text-decoration:none;display:inline-block">Abrir Claude ↗</a>
-        <button type="button" class="btn-add inf-nuevoBtn" style="color:#9a3412;border-color:#c2410c">🗋 Nuevo informe</button>
+        <a class="btn-add" id="inf_claude" target="_blank" rel="noopener" style="text-decoration:none;display:inline-block" title="Abrir el proyecto informes-mc en Claude">Abrir Claude (informes-mc) ↗</a>
+        <button type="button" class="btn-add" id="inf_copiarPrompt" style="display:none" title="Volver a copiar la instrucción del último encargo">📋 Copiar instrucción</button>
       </div>
-      <pre id="inf_texto" style="white-space:pre-wrap;font-size:.8rem;background:var(--panel-2, rgba(0,0,0,.03));border:1px solid var(--line, #ddd);border-radius:6px;padding:.6rem;max-height:22rem;overflow:auto"></pre>
-    </div>
-    <div class="panel">
-      <h3>4 · Informe terminado</h3>
-      <div class="note">Si ya tiene el archivo final (por ejemplo, uno hecho fuera de Claude), súbalo aquí: queda en Archivo ING como Informe, con el código, mandante, proyecto, revisión y fecha de arriba. También puede descargar la ficha .txt para dejarlo en Documentos\\Archivo ING\\Bandeja.</div>
-      <div class="field-grid">
-        <div class="field" style="grid-column:1/-1"><label>Archivo (PDF, Word o Excel)</label><input type="file" id="inf_file" accept=".pdf,.docx,.xlsx" style="width:100%;max-width:100%;min-width:0;box-sizing:border-box;font-size:.85rem"></div>
-      </div>
-      <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.4rem">
-        <button type="button" class="btn-add" id="inf_subir">⬆ Subir a Archivo ING</button>
-        <button type="button" class="btn-add" id="inf_ficha">⬇ Descargar ficha .txt</button>
-        <a class="btn-add" href="archivo/" target="_blank" rel="noopener" style="text-decoration:none;display:inline-block">🗂 Abrir Archivo ING ↗</a>
-      </div>
-      <div id="inf_estado" class="note" style="margin-top:.5rem"></div>
+      <div id="inf_encEstado" class="note" style="margin-top:.4rem"></div>
+      <details id="inf_otras" style="margin-top:.8rem;font-size:.88rem">
+        <summary style="cursor:pointer;color:var(--ink-muted)">Otras opciones</summary>
+        <div class="field" style="margin-top:.6rem;display:block"><label>Enlace del proyecto informes-mc en Claude</label>
+          <input type="text" id="inf_claudeUrl" data-noupper placeholder="https://claude.ai/project/…" style="width:100%;max-width:620px;text-align:left">
+          <div class="note" style="margin-top:.2rem">Abra el proyecto informes-mc en Claude, copie la dirección de la barra del navegador y péguela aquí (solo una vez). Sin enlace se abre un chat nuevo de Claude.</div></div>
+        <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin:.6rem 0">
+          <button type="button" class="btn-add" id="inf_copiar">📋 Copiar encargo</button>
+          <button type="button" class="btn-add" id="inf_zip">⬇ Descargar paquete .zip</button>
+        </div>
+        <pre id="inf_texto" style="white-space:pre-wrap;font-size:.8rem;background:var(--panel-2, rgba(0,0,0,.03));border:1px solid var(--line, #ddd);border-radius:6px;padding:.6rem;max-height:22rem;overflow:auto"></pre>
+        <div id="inf_encLista" style="max-width:720px;font-size:.85rem;margin-top:.6rem"></div>
+        <div style="font-weight:600;margin-top:.9rem">Informe hecho fuera de Claude</div>
+        <div class="note">Súbalo aquí: queda en Archivo ING como Informe, con el código, mandante, proyecto, revisión y fecha de arriba. También puede descargar la ficha .txt para dejarlo en Documentos\\Archivo ING\\Bandeja.</div>
+        <div class="field-grid">
+          <div class="field" style="grid-column:1/-1"><label>Archivo (PDF, Word o Excel)</label><input type="file" id="inf_file" accept=".pdf,.docx,.xlsx" style="width:100%;max-width:100%;min-width:0;box-sizing:border-box;font-size:.85rem"></div>
+        </div>
+        <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.4rem">
+          <button type="button" class="btn-add" id="inf_subir">⬆ Subir a Archivo ING</button>
+          <button type="button" class="btn-add" id="inf_ficha">⬇ Descargar ficha .txt</button>
+          <a class="btn-add" href="archivo/" target="_blank" rel="noopener" style="text-decoration:none;display:inline-block">🗂 Abrir Archivo ING ↗</a>
+        </div>
+        <div id="inf_estado" class="note" style="margin-top:.5rem"></div>
+      </details>
     </div>`;
   const $q = s => container.querySelector(s);
   const pintarCab = () => {
@@ -52254,6 +52293,7 @@ function renderInformes(container, interno) {
     B.innerHTML = cab + '<span style="color:var(--ink-muted)">Buscando documentos…</span>';
     const docs = await infDocsEncargo(raiz, h);
     if (!ACT || !document.body.contains(B)) return;
+    infAsegurarArchivoIng(raiz, docs, I, ACT);
     B.innerHTML = cab + (docs.length ? docs.map(docHtml).join('')
       : '<span style="color:#b54708;font-weight:600">⏳ Claude aún no entrega el informe de este encargo.</span> Cuando esté listo, sus archivos aparecen aquí para verlos y guardarlos donde quiera.');
     docEventos(B, docs);
@@ -52332,15 +52372,45 @@ function renderInformes(container, interno) {
           b.textContent = `⏳ Copiando ${listaAdj.length + 1} de ${ADJ.length}…`; await infEscribir(ad, n, f); listaAdj.push({archivo:n, kb:Math.max(1, Math.round(f.size / 1024))}); }
       }
       await infEscribir(dir, 'encargo.json', JSON.stringify(Object.assign({}, I, {carpeta:nom, creado:d.toISOString(), antecedentesArchivos:listaAdj, ficha:infFicha(I), estado:'pendiente'}), null, 2));
-      const frase = 'Elabora informe ' + nom;
-      const copiado = await infCopiar(frase);
-      st.innerHTML = `✓ Encargo guardado en <b>Documentos\\Archivo ING\\Encargos\\${esc(nom)}</b> (${listaAdj.length} antecedente${listaAdj.length === 1 ? '' : 's'}). Ahora escriba a Claude: <b>«elabora informe»</b>${copiado ? ' (la frase con el nombre de la carpeta quedó copiada)' : ''}.`;
-      fsToast('Encargo guardado: escriba a Claude «elabora informe».');
+      const prompt = infPrompt(I, ADJ, nom); INF_PROMPT = prompt;
+      const copiado = await infCopiar(prompt);
+      let w = null; try { w = window.open(infClaudeUrl(), '_blank'); } catch (e) {}
+      $q('#inf_copiarPrompt').style.display = '';
+      st.innerHTML = `✓ Encargo guardado en <b>Documentos\\Archivo ING\\Encargos\\${esc(nom)}</b> (${listaAdj.length} antecedente${listaAdj.length === 1 ? '' : 's'}). `
+        + (copiado ? 'La instrucción quedó copiada: en Claude pegue con <b>Ctrl+V</b> y envíe.' : 'No se pudo copiar la instrucción: use «📋 Copiar instrucción».')
+        + (w ? '' : ' Chrome no abrió Claude: presione «Abrir Claude (informes-mc) ↗».')
+        + ' <b>⏳ Esperando el informe de Claude…</b> (aparece arriba, en «Informe elaborado»).';
+      fsToast(copiado ? 'Instrucción copiada: en Claude pegue con Ctrl+V y envíe.' : 'Encargo guardado.');
       ACT = {carpeta:nom, titulo:String(I.titulo || '').trim() || I.tipo}; infActSave(ACT); infEmbSet(null);
       pintarCab(); pintarDocs(); pintarEncargos(false);
     } catch (e) { if (!(e && e.name === 'AbortError')) { st.textContent = 'No se pudo guardar el encargo: ' + ((e && e.message) || e); } }
     finally { b.disabled = false; b.textContent = t0; }
   };
+  $q('#inf_claude').href = infClaudeUrl();
+  { const u = $q('#inf_claudeUrl'); try { u.value = localStorage.getItem(INF_CLAUDE_LS) || ''; } catch (e) {}
+    u.addEventListener('change', () => { const v = u.value.trim();
+      if (v && !/^https:\/\/claude\.ai\//.test(v)) { fsToast('El enlace debe empezar con https://claude.ai/'); return; }
+      try { if (v) localStorage.setItem(INF_CLAUDE_LS, v); else localStorage.removeItem(INF_CLAUDE_LS); } catch (e) {}
+      $q('#inf_claude').href = infClaudeUrl(); fsToast(v ? 'Enlace de informes-mc guardado.' : 'Sin enlace: se abrirá un chat nuevo de Claude.'); }); }
+  if (INF_PROMPT && ACT && ACT.carpeta && INF_PROMPT.indexOf(ACT.carpeta) >= 0) $q('#inf_copiarPrompt').style.display = '';
+  $q('#inf_copiarPrompt').onclick = async () => { const t = INF_PROMPT || (ACT && ACT.carpeta ? infPrompt(I, ADJ, ACT.carpeta) : ''); if (!t) return;
+    fsToast(await infCopiar(t) ? 'Instrucción copiada: en Claude pegue con Ctrl+V y envíe.' : 'No se pudo copiar.'); };
+  // vigilancia: cuando Claude deja el informe en la carpeta del encargo, se muestra solo en «Informe elaborado»
+  clearInterval(container.__infVig);
+  { let clave = null;
+    const revisar = async () => {
+      if (!document.body.contains($q('#inf_docs')) || location.hash.replace('#', '') !== 'informes') { clearInterval(container.__infVig); return; }
+      if (!ACT || !ACT.carpeta || document.hidden) return;
+      let raiz = null; try { raiz = await infCarpetaArchivo(false); } catch (e) {} if (!raiz) return;
+      let docs; try { docs = await infDocsEncargo(raiz, await (await raiz.getDirectoryHandle('Encargos')).getDirectoryHandle(ACT.carpeta)); } catch (e) { return; }
+      const k = ACT.carpeta + '|' + docs.map(d => Object.keys(d.archivos).sort().join('+') + ':' + d.base).join(',');
+      if (k === clave) return;
+      const antes = clave === null || clave.split('|')[0] !== ACT.carpeta ? null : (clave.split('|')[1] || ''); clave = k;
+      if (antes === null) { if (docs.length) pintarDocs(); return; }   // primera revisión de este encargo: solo se refresca el panel
+      await pintarDocs();
+      if (docs.length) { fsToast('Llegó el informe de Claude: está en «Informe elaborado», listo para Guardar o Guardar como.'); if (!antes) { const st = $q('#inf_encEstado'); if (st) st.innerHTML = '✓ Informe recibido de Claude.'; $q('#inf_docsPanel').scrollIntoView({block:'start', behavior:'smooth'}); } }
+    };
+    container.__infVig = setInterval(revisar, 15000); revisar(); }
   async function nuevoInf() {
     const n = nomInf() || (infTieneDatos(I, ACT) ? I.tipo : '');
     if (infTieneDatos(I, ACT) || String(I.codigo || '').trim()) { if (!(await infConfirmarNuevo(infTieneDatos(I, ACT) ? n : ''))) return; await infAutoGuardar(); }
