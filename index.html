@@ -51887,7 +51887,7 @@ async function infListarEncargos(raiz) {
     if (h.kind !== 'directory') continue;
     let hecho = false, j = null, th = '';
     for await (const [n, x] of h.entries()) if (x.kind === 'file' && /^HECHO.*\.txt$/i.test(n)) {
-      hecho = true; const m = (await infLeerTexto(h, n)).match(/^\uFEFF?titulo=(.+)$/m); if (m && (!th || n === 'HECHO.txt')) th = m[1].trim(); }   // título final que deja Claude
+      hecho = true; const m = (await infLeerTexto(h, n)).match(/^\uFEFF?t[ií]tulo\s*[=:]\s*(.+)$/im); if (m && (!th || n === 'HECHO.txt')) th = m[1].trim(); }   // título final que deja Claude
     try { j = JSON.parse(await infLeerTexto(h, 'encargo.json')); } catch (e) {}
     out.push({nom, hecho, j, h, th});
   }
@@ -51947,7 +51947,8 @@ let INF_ADJ_PEND = null;   // antecedentes leídos del encargo, para la planilla
 // instrucción y abre el proyecto en claude.ai; ING pega (Ctrl+V) y envía. Claude, con el PC conectado, deja el Word y el
 // PDF en la carpeta del encargo y la Mesa los detecta sola (revisa cada 15 s mientras la planilla está abierta).
 const INF_CLAUDE_LS = 'mesaInfClaudeUrl';
-function infClaudeUrl() { let u = ''; try { u = localStorage.getItem(INF_CLAUDE_LS) || ''; } catch (e) {} return /^https:\/\/claude\.ai\//.test(u) ? u : 'https://claude.ai/new'; }
+const INF_CLAUDE_DEF = 'https://claude.ai/code/project/chan_012uQZGYku2MniZwQ454MY3k';   // proyecto INFORMES_MC de ING (2026-12-02)
+function infClaudeUrl() { let u = ''; try { u = localStorage.getItem(INF_CLAUDE_LS) || ''; } catch (e) {} return /^https:\/\/claude\.ai\//.test(u) ? u : INF_CLAUDE_DEF; }
 const INF_RAIZ_PC = 'C:\\Users\\German\\Documents\\Archivo ING';
 function infPrompt(I, ADJ, nom) {
   return ['Elabora el encargo ' + nom + ' (skill elaborar-encargo).',
@@ -52167,7 +52168,7 @@ function renderInformes(container, interno) {
         <summary style="cursor:pointer;color:var(--ink-muted)">Otras opciones</summary>
         <div class="field" style="margin-top:.6rem;display:block"><label>Enlace del proyecto informes-mc en Claude</label>
           <input type="text" id="inf_claudeUrl" data-noupper placeholder="https://claude.ai/project/…" style="width:100%;max-width:620px;text-align:left">
-          <div class="note" style="margin-top:.2rem">Abra el proyecto informes-mc en Claude, copie la dirección de la barra del navegador y péguela aquí (solo una vez). Sin enlace se abre un chat nuevo de Claude.</div></div>
+          <div class="note" style="margin-top:.2rem">Abra el proyecto informes-mc en Claude, copie la dirección de la barra del navegador y péguela aquí (solo una vez). Sin enlace propio se abre el proyecto INFORMES_MC.</div></div>
         <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin:.6rem 0">
           <button type="button" class="btn-add" id="inf_copiar">📋 Copiar encargo</button>
           <button type="button" class="btn-add" id="inf_zip">⬇ Descargar paquete .zip</button>
@@ -52359,6 +52360,23 @@ function renderInformes(container, interno) {
     try {
       const raiz = await infCarpetaArchivo(true);
       const enc = await raiz.getDirectoryHandle('Encargos', {create:true});
+      { // mismo encargo pendiente y sin cambios: no se crea otra carpeta (se vuelve a copiar la instrucción y a abrir Claude)
+        let previo = null;
+        if (ACT && ACT.carpeta) { try { const h0 = await enc.getDirectoryHandle(ACT.carpeta); let hecho = false;
+          for await (const [n0, x0] of h0.entries()) if (x0.kind === 'file' && /^HECHO.*\.txt$/i.test(n0)) hecho = true;
+          const j0 = JSON.parse(await infLeerTexto(h0, 'encargo.json'));
+          if (!hecho && ['pedido', 'titulo', 'tipo', 'codigo', 'antecedentes'].every(k => String(j0[k] || '').trim() === String(I[k] || '').trim())
+            && (j0.antecedentesArchivos || []).length === ADJ.length) previo = ACT.carpeta; } catch (e) {} }
+        if (previo) {
+          const prompt = infPrompt(I, ADJ, previo); INF_PROMPT = prompt;
+          const copiado = await infCopiar(prompt); let w = null; try { w = window.open(infClaudeUrl(), '_blank'); } catch (e) {}
+          $q('#inf_copiarPrompt').style.display = '';
+          st.innerHTML = `Este encargo ya estaba guardado (<b>${esc(previo)}</b>) y no ha cambiado: no se creó otro. `
+            + (copiado ? 'La instrucción quedó copiada: en Claude pegue con <b>Ctrl+V</b> y envíe.' : 'Use «📋 Copiar instrucción».')
+            + (w ? '' : ' Presione «Abrir Claude (informes-mc) ↗».') + ' <b>⏳ Esperando el informe de Claude…</b>';
+          return;
+        }
+      }
       const d = new Date(), p2 = n => String(n).padStart(2, '0');
       const base = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}_${slugI(I.codigo) || 'sin_codigo'}_${slugI(I.titulo || I.tipo).slice(0, 40)}`;
       let nom = base, k = 2; for (;;) { try { await enc.getDirectoryHandle(nom); nom = base + '_' + (k++); } catch (e) { break; } }
@@ -52391,7 +52409,7 @@ function renderInformes(container, interno) {
     u.addEventListener('change', () => { const v = u.value.trim();
       if (v && !/^https:\/\/claude\.ai\//.test(v)) { fsToast('El enlace debe empezar con https://claude.ai/'); return; }
       try { if (v) localStorage.setItem(INF_CLAUDE_LS, v); else localStorage.removeItem(INF_CLAUDE_LS); } catch (e) {}
-      $q('#inf_claude').href = infClaudeUrl(); fsToast(v ? 'Enlace de informes-mc guardado.' : 'Sin enlace: se abrirá un chat nuevo de Claude.'); }); }
+      $q('#inf_claude').href = infClaudeUrl(); fsToast(v ? 'Enlace de informes-mc guardado.' : 'Sin enlace propio: se abrirá el proyecto INFORMES_MC.'); }); }
   if (INF_PROMPT && ACT && ACT.carpeta && INF_PROMPT.indexOf(ACT.carpeta) >= 0) $q('#inf_copiarPrompt').style.display = '';
   $q('#inf_copiarPrompt').onclick = async () => { const t = INF_PROMPT || (ACT && ACT.carpeta ? infPrompt(I, ADJ, ACT.carpeta) : ''); if (!t) return;
     fsToast(await infCopiar(t) ? 'Instrucción copiada: en Claude pegue con Ctrl+V y envíe.' : 'No se pudo copiar.'); };
@@ -52403,6 +52421,14 @@ function renderInformes(container, interno) {
       if (!ACT || !ACT.carpeta || document.hidden) return;
       let raiz = null; try { raiz = await infCarpetaArchivo(false); } catch (e) {} if (!raiz) return;
       let docs; try { docs = await infDocsEncargo(raiz, await (await raiz.getDirectoryHandle('Encargos')).getDirectoryHandle(ACT.carpeta)); } catch (e) { return; }
+      if (!docs.length) {   // el informe pudo quedar en un encargo gemelo (mismo pedido, «Elaborar» presionado más de una vez)
+        try { const ped = String(I.pedido || '').trim();
+          for (const e of await infListarEncargos(raiz)) {
+            if (e.nom === ACT.carpeta || !e.hecho || !e.j || String(e.j.pedido || '').trim() !== ped || !ped) continue;
+            const d2 = await infDocsEncargo(raiz, e.h); if (!d2.length) continue;
+            ACT = {carpeta:e.nom, titulo:infNombreInforme(e.j, d2, e.nom, e.th)}; infActSave(ACT); pintarCab(); docs = d2; break;
+          } } catch (e) {}
+      }
       const k = ACT.carpeta + '|' + docs.map(d => Object.keys(d.archivos).sort().join('+') + ':' + d.base).join(',');
       if (k === clave) return;
       const antes = clave === null || clave.split('|')[0] !== ACT.carpeta ? null : (clave.split('|')[1] || ''); clave = k;
