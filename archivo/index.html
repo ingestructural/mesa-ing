@@ -94,6 +94,7 @@ td.tit small{display:block;font-weight:400;color:var(--sub);font-size:12px;word-
 .fh{font-size:13px;line-height:1.25}.fh small{display:block;font-size:11.5px;color:var(--sub)}
 .tag{display:inline-block;font-size:11px;font-weight:700;color:#fff;border-radius:4px;padding:2px 6px;white-space:nowrap}
 .tag.planos_pdf{background:var(--plano)}.tag.memorias_pdf{background:var(--memoria)}.tag.informes_pdf{background:var(--informe)}.tag.cotizaciones_pdf{background:var(--cot)}
+.ver{font-size:11px;color:#fff;background:var(--sub);border-radius:4px;padding:1px 5px;margin-left:4px;font-weight:600}
 .ext{font-size:11px;color:var(--sub);border:1px solid var(--borde);border-radius:4px;padding:1px 4px;margin-left:4px}
 .num{white-space:nowrap}
 .vacio{padding:30px;text-align:center;color:var(--sub)}
@@ -303,7 +304,16 @@ function grupos(L) {
   S.forEach(v => { const k = key(v); if (!out.length || out[out.length - 1].k !== k) out.push({k, t: tit(v), L: []}); out[out.length - 1].L.push(v); });
   return out;
 }
+/* versiones: documentos con el mismo número de cotización (o mismo título, formato y proyecto) se numeran v1, v2… por fecha de archivado */
+function numerar() {
+  const m = new Map();
+  DOCS.forEach(v => { v.ver = '';
+    const k = v.d.col + '|' + (v.d.col === 'cotizaciones_pdf' ? norm(v.d.numero || v.d.codigo || v.titulo) : norm(v.titulo) + '|' + ext(v.archivo) + '|' + (v.p.codigo || v.d.codigo || ''));
+    if (!m.has(k)) m.set(k, []); m.get(k).push(v); });
+  m.forEach(L => { if (L.length < 2) return; L.sort((a, b) => a.guard.localeCompare(b.guard)); L.forEach((v, i) => { v.ver = 'v' + (i + 1); v.verN = L.length; }); });
+}
 function render() {
+  numerar();
   carpetas();
   const base = filtrados(true), cnt = c => base.filter(v => v.d.col === c).length;
   $('chips').innerHTML = [['', 'Todos', base.length], ...Object.keys(A.COLS).map(c => [c, PLURAL[c] || A.COLS[c], cnt(c)])]
@@ -326,8 +336,8 @@ function render() {
     const key = v.d.col + '|' + v.d.id, pr = [v.p.codigo, v.p.mandante, v.p.proyecto].filter(Boolean).join(' · ');
     const gr = G.find(g => g.L[0] === v), g = gr ? `<tr class="grp"><td colspan="7">${esc(gr.t)} (${gr.L.length})</td></tr>` : '';
     return g + `<tr class="doc${sel === key ? ' sel' : ''}" data-k="${esc(key)}"><td><span class="tag ${v.d.col}">${esc(A.COLS[v.d.col].split(' ')[0])}</span></td>
-      <td class="tit">${esc(v.titulo)}<span class="ext">${esc(ext(v.archivo) || 'PDF')}</span>${v.det ? `<small>${esc(v.det)}</small>` : ''}<span class="mov">${esc(pr)}</span></td>
-      <td class="c-proy">${esc(pr) || '<span style="color:var(--sub)">—</span>'}</td><td class="num">${esc(v.rev)}</td><td class="num fh">${esc(dmy(v.fe))}${v.hora ? `<small>${esc(v.hora)}</small>` : ''}</td><td class="num c-kb">${v.d.kb != null ? esc(v.d.kb.toLocaleString('es-CL')) + ' kB' : ''}</td><td class="c-del"><button type="button" class="x" data-del="${esc(key)}" title="Eliminar del archivo">✕</button></td></tr>`;
+      <td class="tit">${esc(v.titulo)}${v.ver ? `<span class="ver" title="Versión ${v.ver.slice(1)} de ${v.verN}, según fecha de archivado">${v.ver}</span>` : ''}<span class="ext">${esc(ext(v.archivo) || 'PDF')}</span>${v.det ? `<small>${esc(v.det)}</small>` : ''}<span class="mov">${esc(pr)}</span></td>
+      <td class="c-proy">${esc(pr) || '<span style="color:var(--sub)">—</span>'}</td><td class="num">${esc(v.rev)}</td><td class="num fh">${esc(dmy(v.fe))}${v.hora ? `<small>${esc(v.hora)}</small>` : ''}</td><td class="num c-kb">${v.d.kb != null ? esc(v.d.kb.toLocaleString('es-CL')) + ' kB' : ''}</td><td class="c-del"><button type="button" class="x" data-del="${esc(key)}" title="Eliminar del archivo">🗑</button></td></tr>`;
   }).join('')}</tbody></table>${F.length > 600 ? '<p class="estado">Se muestran los 600 más recientes: afine la búsqueda.</p>' : ''}`;
 }
 $('chips').addEventListener('click', e => { const b = e.target.closest('[data-tipo]'); if (!b) return; tipo = b.dataset.tipo; render(); });
@@ -373,8 +383,8 @@ $('lcar').addEventListener('click', e => { const b = e.target.closest('[data-p]'
 $('lista').addEventListener('click', async e => {
   const x = e.target.closest('[data-del]');
   if (x) {   // primer clic: pide confirmar; segundo clic: elimina
-    if (!x.classList.contains('ok')) { document.querySelectorAll('.x.ok').forEach(b => { b.classList.remove('ok'); b.textContent = '✕'; });
-      x.classList.add('ok'); x.textContent = '¿Eliminar?'; setTimeout(() => { if (x.isConnected && x.classList.contains('ok')) { x.classList.remove('ok'); x.textContent = '✕'; } }, 4000); return; }
+    if (!x.classList.contains('ok')) { document.querySelectorAll('.x.ok').forEach(b => { b.classList.remove('ok'); b.textContent = '🗑'; });
+      x.classList.add('ok'); x.textContent = '¿Eliminar?'; setTimeout(() => { if (x.isConnected && x.classList.contains('ok')) { x.classList.remove('ok'); x.textContent = '🗑'; } }, 4000); return; }
     const v = buscar(x.dataset.del); if (!v) return; x.disabled = true;
     try { await A.borrar(v.d.col, v.d.id); DOCS = DOCS.filter(d => d !== v); if (sel === x.dataset.del) cerrarVisor(); else render();
       toast(v.d.col === 'cotizaciones_pdf' ? 'PDF eliminado del archivo (la cotización sigue en el Cotizador).' : 'Documento eliminado del archivo.'); }
@@ -395,11 +405,20 @@ async function ver(k) {
   const vis = $('visor'); vis.hidden = false; $('lay').classList.add('ver');
   const pr = [v.p.codigo, v.p.mandante, v.p.proyecto].filter(Boolean).join(' · ');
   const editable = v.d.col !== 'cotizaciones_pdf' || v.d.origen === 'manual';   // las del Cotizador se administran allá
-  vis.innerHTML = `<div class="vh"><b>${esc(v.titulo)}</b><button class="btn" type="button" id="vAbrir" disabled>⤢ Ampliar</button><button class="btn pri" type="button" id="vBajar" disabled>Descargar</button>${editable ? '<button class="btn" type="button" id="vEdit">Editar datos</button>' : ''}<button class="btn" type="button" id="vCerrar">✕</button></div>
+  vis.innerHTML = `<div class="vh"><b>${esc(v.titulo)}${v.ver ? ' · ' + v.ver + ' de ' + v.verN : ''}</b><button class="btn" type="button" id="vAbrir" disabled>⤢ Ampliar</button><button class="btn pri" type="button" id="vBajar" disabled>Descargar</button>${editable ? '<button class="btn" type="button" id="vEdit">Editar datos</button>' : ''}<button class="btn x" type="button" id="vDel" title="Eliminar este documento del archivo">🗑 Eliminar</button><button class="btn" type="button" id="vCerrar">✕</button></div>
     <div class="meta">${esc(A.COLS[v.d.col])}${pr ? ' · ' + esc(pr) : ''}${v.rev ? ' · Rev. ' + esc(v.rev) : ''}${v.fe ? ' · emitido ' + esc(dmy(v.fe)) : ''} · archivado ${esc(new Date(v.guard).toLocaleString('es-CL', {dateStyle: 'short', timeStyle: 'short'}))}${v.d.carpeta ? '<br>Carpeta: ' + esc(v.d.carpeta) : ''}${v.d.equipo ? ' · equipo ' + esc(v.d.equipo) : ''}</div>
     <div class="noprev" id="vCuerpo">Descargando…</div>`;
   $('vCerrar').onclick = cerrarVisor;
   if (editable) $('vEdit').onclick = () => editar(v);
+  $('vDel').onclick = async () => {   // primer clic: pide confirmar; segundo clic: elimina
+    const b = $('vDel');
+    if (!b.dataset.ok) { b.dataset.ok = '1'; b.textContent = 'Confirmar: eliminar definitivamente';
+      setTimeout(() => { if (b.isConnected && b.dataset.ok) { delete b.dataset.ok; b.textContent = '🗑 Eliminar'; } }, 5000); return; }
+    b.disabled = true;
+    try { await A.borrar(v.d.col, v.d.id); DOCS = DOCS.filter(d => d !== v); cerrarVisor();
+      toast(v.d.col === 'cotizaciones_pdf' ? 'PDF eliminado del archivo (la cotización sigue en el Cotizador).' : 'Documento eliminado del archivo.'); }
+    catch (er) { b.disabled = false; toast('No se pudo eliminar: ' + er.message); }
+  };
   try {
     const mime = v.d.mime || A.mimeDe(v.archivo);
     const blob = await A.obtener(v.d.col, v.d.id, mime);
