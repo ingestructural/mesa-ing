@@ -51949,6 +51949,17 @@ let INF_ADJ_PEND = null;   // antecedentes leídos del encargo, para la planilla
 const INF_CLAUDE_LS = 'mesaInfClaudeUrl';
 const INF_CLAUDE_DEF = 'https://claude.ai/code/project/chan_012uQZGYku2MniZwQ454MY3k';   // proyecto INFORMES_MC de ING (2026-12-02)
 function infClaudeUrl() { let u = ''; try { u = localStorage.getItem(INF_CLAUDE_LS) || ''; } catch (e) {} return /^https:\/\/claude\.ai\//.test(u) ? u : INF_CLAUDE_DEF; }
+/* Claude en la aplicación de escritorio (ING, 2026-12-02): el protocolo claude:// lo registra Claude Desktop en Windows
+   (verificado en su PC: HKCU\Software\Classes\claude). Abre y trae al frente la aplicación; puede que no salte sola al
+   proyecto, y entonces se elige INFORMES_MC en «Fijados». «web» abre claude.ai en el navegador. */
+const INF_CLAUDE_MODO = 'mesaInfClaudeModo';
+function infClaudeModo() { try { return localStorage.getItem(INF_CLAUDE_MODO) === 'web' ? 'web' : 'app'; } catch (e) { return 'app'; } }
+function infClaudeApp() { return 'claude://' + infClaudeUrl().replace(/^https:\/\//, ''); }
+function infAbrirClaude() {
+  if (infClaudeModo() === 'web') { try { return !!window.open(infClaudeUrl(), '_blank'); } catch (e) { return false; } }
+  try { const a = document.createElement('a'); a.href = infClaudeApp(); a.style.display = 'none'; document.body.appendChild(a); a.click(); a.remove(); return true; } catch (e) { return false; }
+}
+function infNotaApp() { return infClaudeModo() === 'web' ? '' : ' Se abre la <b>aplicación de escritorio de Claude</b>; si no queda en INFORMES_MC, elíjalo en «Fijados». Si no se abrió: <a href="' + infClaudeUrl() + '" target="_blank" rel="noopener">abrir en el navegador ↗</a>.'; }
 const INF_RAIZ_PC = 'C:\\Users\\German\\Documents\\Archivo ING';
 function infPrompt(I, ADJ, nom) {
   return ['Elabora el encargo ' + nom + ' (skill elaborar-encargo).',
@@ -51996,6 +52007,79 @@ async function infAsegurarArchivoIng(raiz, docs, I, ACT) {
   }
   if (n) fsToast(n === 1 ? 'El PDF del informe se dejó en la Bandeja: sube solo a Archivo ING.' : n + ' PDF del informe se dejaron en la Bandeja: suben solos a Archivo ING.');
   return n;
+}
+/* Firmar el PDF del informe (ING, 2026-12-02): la misma firma del Cotizador (POWER cotizador_config/firma) se estampa
+   sobre el nombre «J. Germán Aguilera Hafner» del pie de firma que ya trae el PDF (último que aparece), con la geometría
+   del pie de la Mesa (alto 4,7 cm, 3,05 cm sobre el nombre). No agrega hojas: la firma queda donde el documento puso su
+   pie (regla: nunca sola en la última hoja). El PDF firmado lleva la marca /FirmaING en su ficha. */
+const INF_FIRMA_MARCA = '/FirmaING';
+async function infPdfFirmado(blob) { try { const u = new Uint8Array(await blob.arrayBuffer()), m = [...INF_FIRMA_MARCA].map(c => c.charCodeAt(0));
+  outer: for (let i = u.length - m.length; i >= 0; i--) { for (let j = 0; j < m.length; j++) if (u[i + j] !== m[j]) continue outer; return true; } } catch (e) {} return false; }
+async function infFirmarPdf(blob) {
+  if (await infPdfFirmado(blob)) return {ya:true};
+  const buf = await blob.arrayBuffer();
+  const lib = await firmaIngScript('archivo/pdfjs.min.js', 'pdfjsLib'); lib.GlobalWorkerOptions.workerSrc = 'archivo/pdfjs.worker.min.js';
+  const pdf = await lib.getDocument({data:buf.slice(0)}).promise; let pos = null;
+  // línea que contiene SOLO el nombre (pie de firma); no sirve «Elaborado por: J. Germán Aguilera Hafner, …» de la portada
+  const RX = /^(j\.?\s*)?germ[aá]n\s+aguilera(\s+hafner)?$/i;
+  for (let p = pdf.numPages; p >= (pdf.numPages > 1 ? 2 : 1) && !pos; p--) {
+    const tc = await (await pdf.getPage(p)).getTextContent(), L = [];
+    tc.items.forEach(it => { if (!String(it.str || '').trim()) return; const t = it.transform, fs = Math.hypot(t[2], t[3]) || 11;
+      let l = L.find(x => Math.abs(x.y - t[5]) < fs * 0.4);
+      if (!l) { l = {y:t[5], fs, its:[]}; L.push(l); } l.its.push(it); });
+    L.forEach(l => { l.its.sort((a, b) => a.transform[4] - b.transform[4]); l.txt = l.its.map(x => x.str).join(' ').replace(/\s+/g, ' ').trim();
+      l.x0 = Math.min(...l.its.map(x => x.transform[4])); l.x1 = Math.max(...l.its.map(x => x.transform[4] + (x.width || 0))); });
+    const c = L.filter(l => RX.test(l.txt)).sort((a, b) => a.y - b.y)[0];   // el más bajo de la hoja
+    if (c) pos = {p:p - 1, cx:(c.x0 + c.x1) / 2, top:c.y + c.fs * 0.8};
+  }
+  if (!pos) return {motivo:'El PDF no tiene el pie de firma con el nombre «J. Germán Aguilera Hafner»: no se firmó.'};
+  const PL = await firmaIngScript('archivo/pdf-lib.min.js', 'PDFLib');
+  const doc = await PL.PDFDocument.load(buf), pg = doc.getPage(pos.p);
+  const png = await doc.embedPng(FIRMA_ING_IMG.png), CM = 72 / 2.54, q = firmaIngPos(), z = firmaIngCm(q);
+  const w = z.w * CM, h = z.h * CM, top = pos.top - (FIRMA_ING_GEO.top + q.dy) * CM;
+  pg.drawImage(png, {x:pos.cx - w / 2, y:top - h, width:w, height:h});
+  doc.getInfoDict().set(PL.PDFName.of(INF_FIRMA_MARCA.slice(1)), PL.PDFName.of('Mesa'));
+  doc.setModificationDate(new Date());
+  return {blob:new Blob([await doc.save({useObjectStreams:false})], {type:'application/pdf'})};
+}
+/* ventana «Abrir PDF de Archivo ING» (ING, 2026-12-02): informes PDF emitidos (POWER, colección informes_pdf) */
+async function infElegirPdfArchivo(alElegir) {
+  const old = document.getElementById('infPdfArch'); if (old) old.remove();
+  const v = document.createElement('div'); v.id = 'infPdfArch'; v.className = 'ett-modal';
+  v.innerHTML = `<div class="ett-box" role="dialog" aria-label="Abrir PDF de Archivo ING"><div class="ps-top"><b>Abrir informe PDF de Archivo ING</b><button type="button" class="ps-x" data-x title="Cerrar">✕</button></div>
+    <div class="ett-pane"><div class="ps-est">Leyendo Archivo ING…</div></div></div>`;
+  document.body.appendChild(v);
+  const pane = v.querySelector('.ett-pane');
+  const cerrar = () => { v.remove(); document.removeEventListener('keydown', tecla); }, tecla = e => { if (e.key === 'Escape') cerrar(); };
+  document.addEventListener('keydown', tecla);
+  v.addEventListener('click', e => { if (e.target === v || e.target.closest('[data-x]')) cerrar(); });
+  const norm = x => String(x || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const cargar = async () => {
+    let A; try { A = await archCargar(); } catch (e) { pane.innerHTML = '<div class="ps-est">No se pudo conectar con Archivo ING (sin conexión).</div>'; return; }
+    let L; try { L = (await A.listar(['informes_pdf'])).filter(d => /\.pdf$/i.test(d.archivo || '') || /pdf/.test(d.mime || '')); }
+    catch (e) {
+      if (e && e.code === 'auth') {
+        pane.innerHTML = `<div class="ps-est">Inicie sesión con su cuenta de POWER (la misma de Archivo ING):<span class="ps-login"><input type="email" class="ps-mail" data-noupper placeholder="correo"><input type="password" class="ps-pass" placeholder="clave"><button type="button" class="btn-add ps-entrar" style="margin-top:0">Entrar</button></span></div>`;
+        const entrar = () => A.login(pane.querySelector('.ps-mail').value.trim(), pane.querySelector('.ps-pass').value).then(cargar).catch(er => fsToast('No se pudo iniciar sesión: ' + ((er && er.message) || er)));
+        pane.querySelector('.ps-entrar').onclick = entrar; pane.querySelector('.ps-pass').addEventListener('keydown', ev => { if (ev.key === 'Enter') entrar(); });
+        return;
+      }
+      pane.innerHTML = `<div class="ps-est">No se pudo leer Archivo ING: ${esc((e && e.message) || e)}</div>`; return;
+    }
+    if (!document.body.contains(v)) return;
+    const txt = d => [d.codigo, d.titulo, d.proyecto, d.mandante, d.archivo, d.fecha, d.rev].filter(Boolean).join(' ');
+    pane.innerHTML = `<input type="search" class="ps-q" data-noupper placeholder="Buscar por código, mandante, proyecto o título"><div class="ps-est"></div><div class="ps-lista"></div>`;
+    const q = pane.querySelector('.ps-q'), out = pane.querySelector('.ps-lista'), est = pane.querySelector('.ps-est');
+    est.textContent = L.length + ' informes PDF en Archivo ING. Elija uno para abrirlo en la planilla.';
+    const pintar = () => { const w = norm(q.value).split(/\s+/).filter(Boolean); const F = L.filter(d => { const t = norm(txt(d)); return w.every(y => t.includes(y)); });
+      out.innerHTML = F.length ? F.slice(0, 300).map(d => `<button type="button" class="ps-it" data-i="${L.indexOf(d)}"><b>${esc(d.codigo || 'Informe')}</b><span>${esc(d.titulo || d.archivo || '')}${d.rev ? ' · Rev. ' + esc(d.rev) : ''}<small>${esc([d.proyecto, d.mandante, d.fecha, d.archivo].filter(Boolean).join(' · '))}</small></span></button>`).join('') : '<div class="ps-vacio">Nada coincide con la búsqueda.</div>'; };
+    q.addEventListener('input', pintar); pintar(); setTimeout(() => { try { q.focus(); } catch (e) {} }, 0);
+    out.addEventListener('click', async e => { const b = e.target.closest('[data-i]'); if (!b) return; const d = L[+b.dataset.i];
+      est.textContent = 'Trayendo «' + (d.archivo || d.titulo) + '»…';
+      try { const blob = await A.obtener(d.col, d.id, 'application/pdf'); cerrar(); await alElegir(d, blob); }
+      catch (er) { est.textContent = 'No se pudo traer el documento: ' + ((er && er.message) || er); } });
+  };
+  cargar();
 }
 const INF_EMB_MAX = 60 * 1024 * 1024;
 function infEmbSet(L) { INF_DOCS_EMB = L && L.length ? L : null; try { fsDbSet('infDocsEmb', INF_DOCS_EMB).catch(() => {}); } catch (e) {} }
@@ -52125,6 +52209,7 @@ function renderInformes(container, interno) {
         <button type="button" class="btn-add" id="inf_guardar" style="margin-top:0" title="Guardar el informe (datos, proyecto y vínculo a sus documentos) en el mismo archivo, sin crear copias">💾 Guardar</button>
         <button type="button" class="btn-add" id="inf_guardarComo" style="margin-top:0" title="Guardar el informe en un archivo nuevo, eligiendo nombre y carpeta">💾 Guardar como…</button>
         <button type="button" class="btn-add" id="inf_abrirArch" style="margin-top:0" title="Abrir un informe guardado (.json)">📂 Abrir informe…</button>
+        <button type="button" class="btn-add" id="inf_abrirPdf" style="margin-top:0" title="Elegir un informe PDF emitido en Archivo ING para verlo, firmarlo o guardarlo">📄 Abrir PDF de Archivo ING…</button>
         <button type="button" class="btn-add inf-nuevoBtn" style="margin-top:0;color:#9a3412;border-color:#c2410c" title="Borrar todos los datos y partir de cero (el informe actual se guarda antes; se puede deshacer)">🗋 Nuevo informe</button>
         <input type="file" id="inf_abrirIn" accept=".json,application/json" hidden>
       </div>
@@ -52166,6 +52251,9 @@ function renderInformes(container, interno) {
       <div id="inf_encEstado" class="note" style="margin-top:.4rem"></div>
       <details id="inf_otras" style="margin-top:.8rem;font-size:.88rem">
         <summary style="cursor:pointer;color:var(--ink-muted)">Otras opciones</summary>
+        <div class="field" style="margin-top:.6rem;display:block"><label>Abrir Claude en</label>
+          <select id="inf_claudeModo" style="max-width:340px"><option value="app">la aplicación de escritorio (claude://)</option><option value="web">el navegador (claude.ai)</option></select>
+          <div class="note" style="margin-top:.2rem">La primera vez Chrome pregunta «¿Abrir Claude?»: marque «Permitir siempre» y presione Abrir.</div></div>
         <div class="field" style="margin-top:.6rem;display:block"><label>Enlace del proyecto informes-mc en Claude</label>
           <input type="text" id="inf_claudeUrl" data-noupper placeholder="https://claude.ai/project/…" style="width:100%;max-width:620px;text-align:left">
           <div class="note" style="margin-top:.2rem">Abra el proyecto informes-mc en Claude, copie la dirección de la barra del navegador y péguela aquí (solo una vez). Sin enlace propio se abre el proyecto INFORMES_MC.</div></div>
@@ -52265,27 +52353,64 @@ function renderInformes(container, interno) {
     const exts = INF_ORDEN_EXT.filter(x => d.archivos[x]);
     return `<div style="display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;padding:.3rem 0;border-bottom:1px solid var(--line, #e3e7ee)">
       <span style="flex:1 1 16rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(d.base)}">📄 ${esc(d.base)}</span>
+      ${d.archivos.pdf ? `<button type="button" class="btn-add inf-firmar" style="margin-top:0" data-doc="${i}" data-acc="firmar" title="Poner su firma (la del Cotizador) sobre el nombre del pie de firma del PDF; después Ver PDF y ⬇ PDF entregan el PDF firmado">✍ Firmar PDF</button>` : ''}
       ${d.archivos.pdf ? `<button type="button" class="btn-add" style="margin-top:0" data-doc="${i}" data-acc="ver" title="Ver el PDF aquí en la Mesa">👁 Ver PDF</button>` : ''}
       ${exts.map(x => `<button type="button" class="btn-add" style="margin-top:0" data-doc="${i}" data-acc="${x}" title="Guardar ${esc(d.archivos[x].nombre)} en la carpeta que elija">⬇ ${x === 'docx' ? 'Word' : x.toUpperCase()}</button>`).join('')}
     </div>`;
   };
-  const docEventos = (box, docs) => box.querySelectorAll('[data-doc]').forEach(btn => btn.onclick = async () => {
-    const d = docs[+btn.dataset.doc], acc = btn.dataset.acc, a = d.archivos[acc === 'ver' ? 'pdf' : acc];
+  let DOCS_CTX = {raiz:null, h:null};   // carpeta Archivo ING y carpeta del encargo de los documentos mostrados
+  const marcarFirmado = btn => { btn.textContent = '✓ Firmado'; btn.disabled = true; btn.title = 'El PDF ya lleva su firma'; btn.style.color = '#15803d'; };
+  const firmarDoc = async (d, a, btn) => {
+    if (!(FIRMA_ING_IMG && FIRMA_ING_IMG.png)) { let ok = false; try { ok = await firmaIngTraer(); } catch (e) {}
+      if (!ok) { firmaIngPanel(btn); fsToast('Primero traiga su firma de POWER (o cárguela) y vuelva a presionar «Firmar PDF».'); return; } }
+    const t0 = btn.textContent; btn.disabled = true; btn.textContent = '⏳ Firmando…';
+    try {
+      const f = await a.fh.getFile(), r = await infFirmarPdf(f);
+      if (r.ya) { marcarFirmado(btn); fsToast('Este PDF ya estaba firmado.'); return; }
+      if (!r.blob) { fsToast(r.motivo); btn.disabled = false; btn.textContent = t0; return; }
+      const nom = a.nombre, firmado = new File([r.blob], nom, {type:'application/pdf'});
+      const h = DOCS_CTX.h; let raiz = DOCS_CTX.raiz; if (!raiz) { try { raiz = await infCarpetaArchivo(false); } catch (e) {} }
+      if (h) {   // el original sin firma queda en sin_firma\ del encargo (no sube a Archivo ING); el firmado reemplaza al PDF del encargo
+        try { const sf = await h.getDirectoryHandle('sin_firma', {create:true}); try { await sf.getFileHandle(nom); } catch (e) { await infEscribir(sf, nom, f); } } catch (e) {}
+        await infEscribir(h, nom, firmado);
+        a.fh = await h.getFileHandle(nom); a.origen = 'encargo';
+      } else if (INF_DOCS_EMB) {   // documentos guardados dentro del .json del informe
+        const x = INF_DOCS_EMB.find(e => e.nombre === nom); if (x) { x.blob = firmado; infEmbSet(INF_DOCS_EMB); }
+        a.fh = {getFile:async () => firmado};
+      }
+      let band = false;
+      if (raiz) { try { const b = await raiz.getDirectoryHandle('Bandeja', {create:true});   // mismo nombre: Archivo ING reemplaza la versión sin firma (una sola versión)
+        await infEscribir(b, nom, firmado);
+        await infEscribir(b, nom + '.txt', infFicha(Object.assign({}, I, {titulo:(ACT && ACT.titulo) || I.titulo || d.base.replace(/_/g, ' ')})).replace(/\n/g, '\r\n'));
+        INF_BANDEJA_HECHO.add(nom); band = true; } catch (e) {} }
+      if (!h && FS_ARCHIVO.informes) { try { await infAutoGuardar(); } catch (e) {} }
+      marcarFirmado(btn);
+      fsToast('PDF firmado.' + (band ? ' Quedó en la Bandeja y reemplaza en Archivo ING a la versión sin firma.' : '') + ' «Ver PDF» y «⬇ PDF» ya entregan el firmado.');
+    } catch (e) { fsToast('No se pudo firmar: ' + ((e && e.message) || e)); btn.disabled = false; btn.textContent = t0; }
+  };
+  const docEventos = (box, docs) => box.querySelectorAll('[data-doc]').forEach(btn => {
+    const d0 = docs[+btn.dataset.doc];
+    if (btn.dataset.acc === 'firmar') d0.archivos.pdf.fh.getFile().then(infPdfFirmado).then(y => { if (y) marcarFirmado(btn); }).catch(() => {});
+    btn.onclick = async () => {
+    const d = d0, acc = btn.dataset.acc, a = d.archivos[acc === 'ver' || acc === 'firmar' ? 'pdf' : acc];
+    if (acc === 'firmar') { await firmarDoc(d, a, btn); return; }
     let f; try { f = await a.fh.getFile(); } catch (e) { fsToast('No se pudo leer ' + a.nombre + ' (¿se movió o se borró?).'); return; }
     if (acc === 'ver') { mcmVerPdf(f, a.nombre); return; }
     try { await mcmGuardarArchivo(a.nombre, f, INF_MIME[acc] || 'application/octet-stream', INF_DESC[acc] || 'Archivo', '.' + acc); } catch (e) { fsToast('No se pudo guardar: ' + ((e && e.message) || e)); }
-  });
+  }; });
   // panel «Informe elaborado» del informe abierto en la planilla
   async function pintarDocs() {
     const P = $q('#inf_docsPanel'), B = $q('#inf_docs');
     const emb = infDocsDeLista(await infEmbCargar());
     if (!document.body.contains(B)) return;
+    DOCS_CTX = {raiz:null, h:null};
     const verEmb = nota => { P.style.display = ''; B.innerHTML = `<div style="margin-bottom:.4rem">${nota}</div>` + emb.map(docHtml).join(''); docEventos(B, emb); };
     const notaEmb = 'Documentos guardados dentro del archivo del informe' + (FS_ARCHIVO.informes ? ' (<b>' + esc(FS_ARCHIVO.informes.nombre) + '</b>)' : '') + '.';
     if (!ACT || !ACT.carpeta) { if (emb.length) verEmb(notaEmb); else P.style.display = 'none'; return; }
     P.style.display = '';
     const cab = `<div style="margin-bottom:.4rem">Encargo <b>${esc(ACT.carpeta)}</b> (Documentos\\Archivo ING\\Encargos).</div>`;
     let raiz = null; try { raiz = await infCarpetaArchivo(false); } catch (e) {}
+    DOCS_CTX.raiz = raiz;
     if (!raiz && emb.length) { verEmb(notaEmb); return; }
     if (!raiz) { B.innerHTML = cab + '<button type="button" class="btn-add" id="inf_docsCon" style="margin-top:0">📂 Mostrar los documentos del informe</button> <span style="color:var(--ink-muted)">(Chrome pide permiso para la carpeta Archivo ING)</span>';
       $q('#inf_docsCon').onclick = async () => { try { if (await infCarpetaArchivo(true)) { pintarDocs(); pintarEncargos(false); } } catch (e) {} }; return; }
@@ -52294,6 +52419,7 @@ function renderInformes(container, interno) {
     B.innerHTML = cab + '<span style="color:var(--ink-muted)">Buscando documentos…</span>';
     const docs = await infDocsEncargo(raiz, h);
     if (!ACT || !document.body.contains(B)) return;
+    DOCS_CTX = {raiz, h};
     infAsegurarArchivoIng(raiz, docs, I, ACT);
     B.innerHTML = cab + (docs.length ? docs.map(docHtml).join('')
       : '<span style="color:#b54708;font-weight:600">⏳ Claude aún no entrega el informe de este encargo.</span> Cuando esté listo, sus archivos aparecen aquí para verlos y guardarlos donde quiera.');
@@ -52369,11 +52495,11 @@ function renderInformes(container, interno) {
             && (j0.antecedentesArchivos || []).length === ADJ.length) previo = ACT.carpeta; } catch (e) {} }
         if (previo) {
           const prompt = infPrompt(I, ADJ, previo); INF_PROMPT = prompt;
-          const copiado = await infCopiar(prompt); let w = null; try { w = window.open(infClaudeUrl(), '_blank'); } catch (e) {}
+          const copiado = await infCopiar(prompt); const w = infAbrirClaude();
           $q('#inf_copiarPrompt').style.display = '';
           st.innerHTML = `Este encargo ya estaba guardado (<b>${esc(previo)}</b>) y no ha cambiado: no se creó otro. `
             + (copiado ? 'La instrucción quedó copiada: en Claude pegue con <b>Ctrl+V</b> y envíe.' : 'Use «📋 Copiar instrucción».')
-            + (w ? '' : ' Presione «Abrir Claude (informes-mc) ↗».') + ' <b>⏳ Esperando el informe de Claude…</b>';
+            + (w ? infNotaApp() : ' Presione «Abrir Claude (informes-mc) ↗».') + ' <b>⏳ Esperando el informe de Claude…</b>';
           return;
         }
       }
@@ -52392,11 +52518,11 @@ function renderInformes(container, interno) {
       await infEscribir(dir, 'encargo.json', JSON.stringify(Object.assign({}, I, {carpeta:nom, creado:d.toISOString(), antecedentesArchivos:listaAdj, ficha:infFicha(I), estado:'pendiente'}), null, 2));
       const prompt = infPrompt(I, ADJ, nom); INF_PROMPT = prompt;
       const copiado = await infCopiar(prompt);
-      let w = null; try { w = window.open(infClaudeUrl(), '_blank'); } catch (e) {}
+      const w = infAbrirClaude();
       $q('#inf_copiarPrompt').style.display = '';
       st.innerHTML = `✓ Encargo guardado en <b>Documentos\\Archivo ING\\Encargos\\${esc(nom)}</b> (${listaAdj.length} antecedente${listaAdj.length === 1 ? '' : 's'}). `
         + (copiado ? 'La instrucción quedó copiada: en Claude pegue con <b>Ctrl+V</b> y envíe.' : 'No se pudo copiar la instrucción: use «📋 Copiar instrucción».')
-        + (w ? '' : ' Chrome no abrió Claude: presione «Abrir Claude (informes-mc) ↗».')
+        + (w ? infNotaApp() : ' Chrome no abrió Claude: presione «Abrir Claude (informes-mc) ↗».')
         + ' <b>⏳ Esperando el informe de Claude…</b> (aparece arriba, en «Informe elaborado»).';
       fsToast(copiado ? 'Instrucción copiada: en Claude pegue con Ctrl+V y envíe.' : 'Encargo guardado.');
       ACT = {carpeta:nom, titulo:String(I.titulo || '').trim() || I.tipo}; infActSave(ACT); infEmbSet(null);
@@ -52404,12 +52530,16 @@ function renderInformes(container, interno) {
     } catch (e) { if (!(e && e.name === 'AbortError')) { st.textContent = 'No se pudo guardar el encargo: ' + ((e && e.message) || e); } }
     finally { b.disabled = false; b.textContent = t0; }
   };
-  $q('#inf_claude').href = infClaudeUrl();
+  const linkClaude = () => { const L = $q('#inf_claude'); if (infClaudeModo() === 'web') { L.href = infClaudeUrl(); L.target = '_blank'; } else { L.href = infClaudeApp(); L.removeAttribute('target'); } };
+  linkClaude();
+  { const m = $q('#inf_claudeModo'); m.value = infClaudeModo();
+    m.addEventListener('change', () => { try { localStorage.setItem(INF_CLAUDE_MODO, m.value); } catch (e) {} linkClaude();
+      fsToast(m.value === 'web' ? 'Claude se abrirá en el navegador.' : 'Claude se abrirá en la aplicación de escritorio.'); }); }
   { const u = $q('#inf_claudeUrl'); try { u.value = localStorage.getItem(INF_CLAUDE_LS) || ''; } catch (e) {}
     u.addEventListener('change', () => { const v = u.value.trim();
       if (v && !/^https:\/\/claude\.ai\//.test(v)) { fsToast('El enlace debe empezar con https://claude.ai/'); return; }
       try { if (v) localStorage.setItem(INF_CLAUDE_LS, v); else localStorage.removeItem(INF_CLAUDE_LS); } catch (e) {}
-      $q('#inf_claude').href = infClaudeUrl(); fsToast(v ? 'Enlace de informes-mc guardado.' : 'Sin enlace propio: se abrirá el proyecto INFORMES_MC.'); }); }
+      linkClaude(); fsToast(v ? 'Enlace de informes-mc guardado.' : 'Sin enlace propio: se abrirá el proyecto INFORMES_MC.'); }); }
   if (INF_PROMPT && ACT && ACT.carpeta && INF_PROMPT.indexOf(ACT.carpeta) >= 0) $q('#inf_copiarPrompt').style.display = '';
   $q('#inf_copiarPrompt').onclick = async () => { const t = INF_PROMPT || (ACT && ACT.carpeta ? infPrompt(I, ADJ, ACT.carpeta) : ''); if (!t) return;
     fsToast(await infCopiar(t) ? 'Instrucción copiada: en Claude pegue con Ctrl+V y envíe.' : 'No se pudo copiar.'); };
@@ -52448,6 +52578,18 @@ function renderInformes(container, interno) {
       if (location.hash.replace('#', '') === 'informes') renderInformes(document.getElementById('mainView'), true); fsUpdateSaveBarLabel(); fsToast('Datos repuestos.'); });
   }
   container.querySelectorAll('.inf-nuevoBtn').forEach(b => b.onclick = nuevoInf);
+  // informe PDF emitido en Archivo ING (POWER, informes): se abre en la planilla para Ver PDF, Firmar PDF o ⬇ PDF
+  $q('#inf_abrirPdf').onclick = () => infElegirPdfArchivo(async (d, blob) => {
+    await infAutoGuardar();
+    const D = infDef(); ['codigo', 'mandante', 'proyecto', 'titulo', 'rev', 'fecha'].forEach(k => { if (d[k]) D[k] = String(d[k]); });
+    if (!D.titulo) D.titulo = String(d.archivo || '').replace(/\.pdf$/i, '').replace(/_/g, ' ');
+    I = D; infSave(I); ACT = null; infActSave(null); fsVincular('informes', null, null);
+    infEmbSet([{nombre:d.archivo || 'informe.pdf', blob}]);
+    if (typeof TOOL_STATE_CACHE !== 'undefined') delete TOOL_STATE_CACHE.informes;
+    renderInformes(container, true);
+    try { $q('#inf_docsPanel').scrollIntoView({block:'start'}); } catch (e) {}
+    fsToast('Informe abierto: ' + (d.archivo || D.titulo) + '. Puede verlo, firmarlo o guardarlo en «Informe elaborado».');
+  });
   if (avisoPrevio) {
     const av = $q('#inf_aviso');
     av.innerHTML = `Se muestran los datos del último informe: <b>${esc(nomInf() || [I.codigo, I.tipo].filter(Boolean).join(' · '))}</b>. Si va a encargar otro, parta con <button type="button" class="btn-add" style="margin:0 .2rem;padding:.15rem .5rem;color:#9a3412;border-color:#c2410c">🗋 Nuevo informe</button> (el actual se guarda antes). <button type="button" data-x title="Cerrar aviso" style="border:0;background:none;color:#78350f;cursor:pointer;font-size:1rem;float:right">✕</button>`;
