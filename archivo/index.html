@@ -94,6 +94,7 @@ td.tit small{display:block;font-weight:400;color:var(--sub);font-size:12px;word-
 .fh{font-size:13px;line-height:1.25}.fh small{display:block;font-size:11.5px;color:var(--sub)}
 .tag{display:inline-block;font-size:11px;font-weight:700;color:#fff;border-radius:4px;padding:2px 6px;white-space:nowrap}
 .tag.planos_pdf{background:var(--plano)}.tag.memorias_pdf{background:var(--memoria)}.tag.informes_pdf{background:var(--informe)}.tag.cotizaciones_pdf{background:var(--cot)}
+.ver{font-size:11px;color:#fff;background:var(--sub);border-radius:4px;padding:1px 5px;margin-left:4px;font-weight:600}
 .ext{font-size:11px;color:var(--sub);border:1px solid var(--borde);border-radius:4px;padding:1px 4px;margin-left:4px}
 .num{white-space:nowrap}
 .vacio{padding:30px;text-align:center;color:var(--sub)}
@@ -303,7 +304,16 @@ function grupos(L) {
   S.forEach(v => { const k = key(v); if (!out.length || out[out.length - 1].k !== k) out.push({k, t: tit(v), L: []}); out[out.length - 1].L.push(v); });
   return out;
 }
+/* versiones: documentos con el mismo número de cotización (o mismo título, formato y proyecto) se numeran v1, v2… por fecha de archivado */
+function numerar() {
+  const m = new Map();
+  DOCS.forEach(v => { v.ver = '';
+    const k = v.d.col + '|' + (v.d.col === 'cotizaciones_pdf' ? norm(v.d.numero || v.d.codigo || v.titulo) : norm(v.titulo) + '|' + ext(v.archivo) + '|' + (v.p.codigo || v.d.codigo || ''));
+    if (!m.has(k)) m.set(k, []); m.get(k).push(v); });
+  m.forEach(L => { if (L.length < 2) return; L.sort((a, b) => a.guard.localeCompare(b.guard)); L.forEach((v, i) => { v.ver = 'v' + (i + 1); v.verN = L.length; }); });
+}
 function render() {
+  numerar();
   carpetas();
   const base = filtrados(true), cnt = c => base.filter(v => v.d.col === c).length;
   $('chips').innerHTML = [['', 'Todos', base.length], ...Object.keys(A.COLS).map(c => [c, PLURAL[c] || A.COLS[c], cnt(c)])]
@@ -326,7 +336,7 @@ function render() {
     const key = v.d.col + '|' + v.d.id, pr = [v.p.codigo, v.p.mandante, v.p.proyecto].filter(Boolean).join(' · ');
     const gr = G.find(g => g.L[0] === v), g = gr ? `<tr class="grp"><td colspan="7">${esc(gr.t)} (${gr.L.length})</td></tr>` : '';
     return g + `<tr class="doc${sel === key ? ' sel' : ''}" data-k="${esc(key)}"><td><span class="tag ${v.d.col}">${esc(A.COLS[v.d.col].split(' ')[0])}</span></td>
-      <td class="tit">${esc(v.titulo)}<span class="ext">${esc(ext(v.archivo) || 'PDF')}</span>${v.det ? `<small>${esc(v.det)}</small>` : ''}<span class="mov">${esc(pr)}</span></td>
+      <td class="tit">${esc(v.titulo)}${v.ver ? `<span class="ver" title="Versión ${v.ver.slice(1)} de ${v.verN}, según fecha de archivado">${v.ver}</span>` : ''}<span class="ext">${esc(ext(v.archivo) || 'PDF')}</span>${v.det ? `<small>${esc(v.det)}</small>` : ''}<span class="mov">${esc(pr)}</span></td>
       <td class="c-proy">${esc(pr) || '<span style="color:var(--sub)">—</span>'}</td><td class="num">${esc(v.rev)}</td><td class="num fh">${esc(dmy(v.fe))}${v.hora ? `<small>${esc(v.hora)}</small>` : ''}</td><td class="num c-kb">${v.d.kb != null ? esc(v.d.kb.toLocaleString('es-CL')) + ' kB' : ''}</td><td class="c-del"><button type="button" class="x" data-del="${esc(key)}" title="Eliminar del archivo">🗑</button></td></tr>`;
   }).join('')}</tbody></table>${F.length > 600 ? '<p class="estado">Se muestran los 600 más recientes: afine la búsqueda.</p>' : ''}`;
 }
@@ -395,7 +405,7 @@ async function ver(k) {
   const vis = $('visor'); vis.hidden = false; $('lay').classList.add('ver');
   const pr = [v.p.codigo, v.p.mandante, v.p.proyecto].filter(Boolean).join(' · ');
   const editable = v.d.col !== 'cotizaciones_pdf' || v.d.origen === 'manual';   // las del Cotizador se administran allá
-  vis.innerHTML = `<div class="vh"><b>${esc(v.titulo)}</b><button class="btn" type="button" id="vAbrir" disabled>⤢ Ampliar</button><button class="btn pri" type="button" id="vBajar" disabled>Descargar</button>${editable ? '<button class="btn" type="button" id="vEdit">Editar datos</button>' : ''}<button class="btn x" type="button" id="vDel" title="Eliminar este documento del archivo">🗑 Eliminar</button><button class="btn" type="button" id="vCerrar">✕</button></div>
+  vis.innerHTML = `<div class="vh"><b>${esc(v.titulo)}${v.ver ? ' · ' + v.ver + ' de ' + v.verN : ''}</b><button class="btn" type="button" id="vAbrir" disabled>⤢ Ampliar</button><button class="btn pri" type="button" id="vBajar" disabled>Descargar</button>${editable ? '<button class="btn" type="button" id="vEdit">Editar datos</button>' : ''}<button class="btn x" type="button" id="vDel" title="Eliminar este documento del archivo">🗑 Eliminar</button><button class="btn" type="button" id="vCerrar">✕</button></div>
     <div class="meta">${esc(A.COLS[v.d.col])}${pr ? ' · ' + esc(pr) : ''}${v.rev ? ' · Rev. ' + esc(v.rev) : ''}${v.fe ? ' · emitido ' + esc(dmy(v.fe)) : ''} · archivado ${esc(new Date(v.guard).toLocaleString('es-CL', {dateStyle: 'short', timeStyle: 'short'}))}${v.d.carpeta ? '<br>Carpeta: ' + esc(v.d.carpeta) : ''}${v.d.equipo ? ' · equipo ' + esc(v.d.equipo) : ''}</div>
     <div class="noprev" id="vCuerpo">Descargando…</div>`;
   $('vCerrar').onclick = cerrarVisor;
