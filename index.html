@@ -51884,10 +51884,11 @@ async function infListarEncargos(raiz) {
   try { enc = await raiz.getDirectoryHandle('Encargos'); } catch (e) { return out; }
   for await (const [nom, h] of enc.entries()) {
     if (h.kind !== 'directory') continue;
-    let hecho = false, j = null;
-    for await (const [n, x] of h.entries()) if (x.kind === 'file' && /^HECHO.*\.txt$/i.test(n)) { hecho = true; break; }
+    let hecho = false, j = null, th = '';
+    for await (const [n, x] of h.entries()) if (x.kind === 'file' && /^HECHO.*\.txt$/i.test(n)) {
+      hecho = true; const m = (await infLeerTexto(h, n)).match(/^\uFEFF?titulo=(.+)$/m); if (m && (!th || n === 'HECHO.txt')) th = m[1].trim(); }   // título final que deja Claude
     try { j = JSON.parse(await infLeerTexto(h, 'encargo.json')); } catch (e) {}
-    out.push({nom, hecho, j, h});
+    out.push({nom, hecho, j, h, th});
   }
   return out.sort((a, b) => b.nom.localeCompare(a.nom));
 }
@@ -51930,7 +51931,8 @@ async function infAntecedentesDe(h) {
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 // nombre del informe: título del encargo; si quedó vacío (lo propone Claude), el del documento entregado
-function infNombreInforme(j, docs, nom) {
+function infNombreInforme(j, docs, nom, th) {
+  if (th) return th;
   const t = j && String(j.titulo || '').trim(); if (t) return t;
   const d = (docs || []).find(x => x.archivos.pdf || x.archivos.docx); if (d) return d.base.replace(/_/g, ' ');
   return (j && j.tipo) || nom;
@@ -52129,7 +52131,7 @@ function renderInformes(container) {
     const docs = await infDocsEncargo(raiz, e.h);
     const j = e.j || {}, D = infDef();
     I = Object.assign(D, Object.fromEntries(Object.keys(D).filter(k => j[k] != null).map(k => [k, String(j[k])]))); infSave(I);
-    ACT = {carpeta:e.nom, titulo:infNombreInforme(j, docs, e.nom)}; infActSave(ACT);
+    ACT = {carpeta:e.nom, titulo:infNombreInforme(j, docs, e.nom, e.th)}; infActSave(ACT);
     INF_ADJ_PEND = await infAntecedentesDe(e.h);
     fsVincular('informes', null, null);   // otro informe: «Guardar» ya no apunta al archivo del anterior
     renderInformes(container);
@@ -52146,7 +52148,7 @@ function renderInformes(container) {
     const E = (await infListarEncargos(raiz)).slice(0, 15);
     if (!document.body.contains(L)) return;
     if (!E.length) { L.innerHTML = ''; return; }
-    for (const e of E) { e.docs = await infDocsEncargo(raiz, e.h); e.titulo = infNombreInforme(e.j, e.docs, e.nom); }
+    for (const e of E) { e.docs = await infDocsEncargo(raiz, e.h); e.titulo = infNombreInforme(e.j, e.docs, e.nom, e.th); }
     if (!document.body.contains(L)) return;
     const fechaDe = n => { const m = n.match(/^(\d{4})-(\d{2})-(\d{2})_(\d{2})(\d{2})/); return m ? `${m[3]}-${m[2]}-${m[1]} ${m[4]}:${m[5]}` : ''; };
     L.innerHTML = '<div style="font-weight:600;margin-bottom:.2rem">Informes encargados</div>' + E.map((e, i) => {
