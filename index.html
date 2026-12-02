@@ -51949,6 +51949,17 @@ let INF_ADJ_PEND = null;   // antecedentes leídos del encargo, para la planilla
 const INF_CLAUDE_LS = 'mesaInfClaudeUrl';
 const INF_CLAUDE_DEF = 'https://claude.ai/code/project/chan_012uQZGYku2MniZwQ454MY3k';   // proyecto INFORMES_MC de ING (2026-12-02)
 function infClaudeUrl() { let u = ''; try { u = localStorage.getItem(INF_CLAUDE_LS) || ''; } catch (e) {} return /^https:\/\/claude\.ai\//.test(u) ? u : INF_CLAUDE_DEF; }
+/* Claude en la aplicación de escritorio (ING, 2026-12-02): el protocolo claude:// lo registra Claude Desktop en Windows
+   (verificado en su PC: HKCU\Software\Classes\claude). Abre y trae al frente la aplicación; puede que no salte sola al
+   proyecto, y entonces se elige INFORMES_MC en «Fijados». «web» abre claude.ai en el navegador. */
+const INF_CLAUDE_MODO = 'mesaInfClaudeModo';
+function infClaudeModo() { try { return localStorage.getItem(INF_CLAUDE_MODO) === 'web' ? 'web' : 'app'; } catch (e) { return 'app'; } }
+function infClaudeApp() { return 'claude://' + infClaudeUrl().replace(/^https:\/\//, ''); }
+function infAbrirClaude() {
+  if (infClaudeModo() === 'web') { try { return !!window.open(infClaudeUrl(), '_blank'); } catch (e) { return false; } }
+  try { const a = document.createElement('a'); a.href = infClaudeApp(); a.style.display = 'none'; document.body.appendChild(a); a.click(); a.remove(); return true; } catch (e) { return false; }
+}
+function infNotaApp() { return infClaudeModo() === 'web' ? '' : ' Se abre la <b>aplicación de escritorio de Claude</b>; si no queda en INFORMES_MC, elíjalo en «Fijados». Si no se abrió: <a href="' + infClaudeUrl() + '" target="_blank" rel="noopener">abrir en el navegador ↗</a>.'; }
 const INF_RAIZ_PC = 'C:\\Users\\German\\Documents\\Archivo ING';
 function infPrompt(I, ADJ, nom) {
   return ['Elabora el encargo ' + nom + ' (skill elaborar-encargo).',
@@ -52240,6 +52251,9 @@ function renderInformes(container, interno) {
       <div id="inf_encEstado" class="note" style="margin-top:.4rem"></div>
       <details id="inf_otras" style="margin-top:.8rem;font-size:.88rem">
         <summary style="cursor:pointer;color:var(--ink-muted)">Otras opciones</summary>
+        <div class="field" style="margin-top:.6rem;display:block"><label>Abrir Claude en</label>
+          <select id="inf_claudeModo" style="max-width:340px"><option value="app">la aplicación de escritorio (claude://)</option><option value="web">el navegador (claude.ai)</option></select>
+          <div class="note" style="margin-top:.2rem">La primera vez Chrome pregunta «¿Abrir Claude?»: marque «Permitir siempre» y presione Abrir.</div></div>
         <div class="field" style="margin-top:.6rem;display:block"><label>Enlace del proyecto informes-mc en Claude</label>
           <input type="text" id="inf_claudeUrl" data-noupper placeholder="https://claude.ai/project/…" style="width:100%;max-width:620px;text-align:left">
           <div class="note" style="margin-top:.2rem">Abra el proyecto informes-mc en Claude, copie la dirección de la barra del navegador y péguela aquí (solo una vez). Sin enlace propio se abre el proyecto INFORMES_MC.</div></div>
@@ -52481,11 +52495,11 @@ function renderInformes(container, interno) {
             && (j0.antecedentesArchivos || []).length === ADJ.length) previo = ACT.carpeta; } catch (e) {} }
         if (previo) {
           const prompt = infPrompt(I, ADJ, previo); INF_PROMPT = prompt;
-          const copiado = await infCopiar(prompt); let w = null; try { w = window.open(infClaudeUrl(), '_blank'); } catch (e) {}
+          const copiado = await infCopiar(prompt); const w = infAbrirClaude();
           $q('#inf_copiarPrompt').style.display = '';
           st.innerHTML = `Este encargo ya estaba guardado (<b>${esc(previo)}</b>) y no ha cambiado: no se creó otro. `
             + (copiado ? 'La instrucción quedó copiada: en Claude pegue con <b>Ctrl+V</b> y envíe.' : 'Use «📋 Copiar instrucción».')
-            + (w ? '' : ' Presione «Abrir Claude (informes-mc) ↗».') + ' <b>⏳ Esperando el informe de Claude…</b>';
+            + (w ? infNotaApp() : ' Presione «Abrir Claude (informes-mc) ↗».') + ' <b>⏳ Esperando el informe de Claude…</b>';
           return;
         }
       }
@@ -52504,11 +52518,11 @@ function renderInformes(container, interno) {
       await infEscribir(dir, 'encargo.json', JSON.stringify(Object.assign({}, I, {carpeta:nom, creado:d.toISOString(), antecedentesArchivos:listaAdj, ficha:infFicha(I), estado:'pendiente'}), null, 2));
       const prompt = infPrompt(I, ADJ, nom); INF_PROMPT = prompt;
       const copiado = await infCopiar(prompt);
-      let w = null; try { w = window.open(infClaudeUrl(), '_blank'); } catch (e) {}
+      const w = infAbrirClaude();
       $q('#inf_copiarPrompt').style.display = '';
       st.innerHTML = `✓ Encargo guardado en <b>Documentos\\Archivo ING\\Encargos\\${esc(nom)}</b> (${listaAdj.length} antecedente${listaAdj.length === 1 ? '' : 's'}). `
         + (copiado ? 'La instrucción quedó copiada: en Claude pegue con <b>Ctrl+V</b> y envíe.' : 'No se pudo copiar la instrucción: use «📋 Copiar instrucción».')
-        + (w ? '' : ' Chrome no abrió Claude: presione «Abrir Claude (informes-mc) ↗».')
+        + (w ? infNotaApp() : ' Chrome no abrió Claude: presione «Abrir Claude (informes-mc) ↗».')
         + ' <b>⏳ Esperando el informe de Claude…</b> (aparece arriba, en «Informe elaborado»).';
       fsToast(copiado ? 'Instrucción copiada: en Claude pegue con Ctrl+V y envíe.' : 'Encargo guardado.');
       ACT = {carpeta:nom, titulo:String(I.titulo || '').trim() || I.tipo}; infActSave(ACT); infEmbSet(null);
@@ -52516,12 +52530,16 @@ function renderInformes(container, interno) {
     } catch (e) { if (!(e && e.name === 'AbortError')) { st.textContent = 'No se pudo guardar el encargo: ' + ((e && e.message) || e); } }
     finally { b.disabled = false; b.textContent = t0; }
   };
-  $q('#inf_claude').href = infClaudeUrl();
+  const linkClaude = () => { const L = $q('#inf_claude'); if (infClaudeModo() === 'web') { L.href = infClaudeUrl(); L.target = '_blank'; } else { L.href = infClaudeApp(); L.removeAttribute('target'); } };
+  linkClaude();
+  { const m = $q('#inf_claudeModo'); m.value = infClaudeModo();
+    m.addEventListener('change', () => { try { localStorage.setItem(INF_CLAUDE_MODO, m.value); } catch (e) {} linkClaude();
+      fsToast(m.value === 'web' ? 'Claude se abrirá en el navegador.' : 'Claude se abrirá en la aplicación de escritorio.'); }); }
   { const u = $q('#inf_claudeUrl'); try { u.value = localStorage.getItem(INF_CLAUDE_LS) || ''; } catch (e) {}
     u.addEventListener('change', () => { const v = u.value.trim();
       if (v && !/^https:\/\/claude\.ai\//.test(v)) { fsToast('El enlace debe empezar con https://claude.ai/'); return; }
       try { if (v) localStorage.setItem(INF_CLAUDE_LS, v); else localStorage.removeItem(INF_CLAUDE_LS); } catch (e) {}
-      $q('#inf_claude').href = infClaudeUrl(); fsToast(v ? 'Enlace de informes-mc guardado.' : 'Sin enlace propio: se abrirá el proyecto INFORMES_MC.'); }); }
+      linkClaude(); fsToast(v ? 'Enlace de informes-mc guardado.' : 'Sin enlace propio: se abrirá el proyecto INFORMES_MC.'); }); }
   if (INF_PROMPT && ACT && ACT.carpeta && INF_PROMPT.indexOf(ACT.carpeta) >= 0) $q('#inf_copiarPrompt').style.display = '';
   $q('#inf_copiarPrompt').onclick = async () => { const t = INF_PROMPT || (ACT && ACT.carpeta ? infPrompt(I, ADJ, ACT.carpeta) : ''); if (!t) return;
     fsToast(await infCopiar(t) ? 'Instrucción copiada: en Claude pegue con Ctrl+V y envíe.' : 'No se pudo copiar.'); };
