@@ -323,6 +323,7 @@
 
   /* ---------- print ---------- */
   .print-actions{position:fixed; top:1.1rem; right:1.4rem; z-index:50; display:flex; gap:.5rem;}
+  html.inf-on .print-actions{display:none !important;} /* Informes: sin memoria de cálculo que ver, imprimir o firmar */
   .print-btn{
     font-family:'IBM Plex Sans', sans-serif; font-size:.82rem; font-weight:600;
     background:var(--accent); color:var(--accent-ink); border:none; border-radius:5px;
@@ -51942,19 +51943,98 @@ const INF_ACT_LS = 'mesaInformeActual.v1';
 function infActLoad() { try { return JSON.parse(localStorage.getItem(INF_ACT_LS) || 'null'); } catch (e) { return null; } }
 function infActSave(a) { try { if (a) localStorage.setItem(INF_ACT_LS, JSON.stringify(a)); else localStorage.removeItem(INF_ACT_LS); } catch (e) {} }
 let INF_ADJ_PEND = null;   // antecedentes leídos del encargo, para la planilla que se dibuja a continuación
+function infTieneDatos(I, ACT) { return !!((ACT && ACT.carpeta) || ['pedido', 'titulo', 'antecedentes'].some(k => String(I[k] || '').trim())); }
+function infNomInf(I, ACT) { return ACT ? ACT.titulo : String(I.titulo || '').trim(); }
+function infRegistro(I, ACT) {
+  return {app:'mesa_calculo_26', version:1, toolId:'informes', calc:'informes', toolName:'Informes',
+    proyecto:[I.codigo, I.proyecto].filter(Boolean).join(' — '), calculo:infNomInf(I, ACT) || I.tipo, savedAt:new Date().toISOString(),
+    fields:{}, order:[], rowCounts:{}, informe:Object.assign({}, I), encargo:ACT ? ACT.carpeta : null};
+}
+function infNombreArchivo(I, ACT) {
+  const sl = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const n0 = infNomInf(I, ACT) || I.tipo, cod = String(I.codigo || '').trim();
+  return (sl((cod && sl(n0).indexOf(sl(cod)) < 0 ? cod + '_' : '') + n0).slice(0, 90) || 'Informe') + '.json';
+}
+/* Guardado automático al cerrar un informe (ING, 2026-12-02): al limpiar con «Nuevo informe», al abrir otro informe
+   o encargo y al salir de la planilla. Sin copias (regla PR #193), en este orden:
+   1) el archivo .json vinculado (abierto o guardado antes con acceso directo) se sobrescribe;
+   2) si viene de un encargo, informe_mesa.json en la carpeta del encargo (se sobrescribe; al abrir el encargo se lee);
+   3) si no tiene ninguno, se crea UNA vez en la carpeta activa de la Mesa y queda vinculado.
+   No abre diálogos: si Chrome no tiene permiso para escribir, avisa que use «💾 Guardar». */
+let INF_AUTO = null;
+function infAutoGuardar() { INF_AUTO = (INF_AUTO || Promise.resolve()).then(infAutoGuardar0, infAutoGuardar0); return INF_AUTO; }
+async function infAutoGuardar0() {
+  const I = infLoad(), ACT = infActLoad();
+  if (!infTieneDatos(I, ACT)) return [];
+  const txt = JSON.stringify(infRegistro(I, ACT), null, 1), donde = [];
+  const permiso = async h => { try { return typeof h.queryPermission !== 'function' || (await h.queryPermission({mode:'readwrite'})) === 'granted'; } catch (e) { return false; } };
+  const v = FS_ARCHIVO.informes;
+  if (v && v.fh) { try { if (await permiso(v.fh)) { const w = await v.fh.createWritable(); await w.write(txt); await w.close(); donde.push(v.nombre); } } catch (e) {} }
+  if (ACT && ACT.carpeta) {
+    try { const raiz = await infCarpetaArchivo(false);
+      if (raiz) { const h = await (await raiz.getDirectoryHandle('Encargos')).getDirectoryHandle(ACT.carpeta); await infEscribir(h, 'informe_mesa.json', txt); donde.push('la carpeta del encargo'); } } catch (e) {}
+  }
+  if (!v && !(ACT && ACT.carpeta) && typeof FS_ROOT !== 'undefined' && FS_ROOT) {
+    try { if (await permiso(FS_ROOT)) { const dir = await fsResolveDir(FS_ACTIVE_PATH, true);
+      if (dir) { const nom = infNombreArchivo(I, ACT); let n = nom, k = 2; while (await fsFileExists(dir, n) && k < 50) n = nom.replace(/\.json$/i, '-' + (k++) + '.json');
+        const fh = await dir.getFileHandle(n, {create:true}); const w = await fh.createWritable(); await w.write(txt); await w.close();
+        fsVincular('informes', fh, n, FS_ACTIVE_PATH); donde.push(fsRutaTexto(FS_ACTIVE_PATH) + ' / ' + n); } } } catch (e) {}
+  }
+  const nom = infNomInf(I, ACT) || I.tipo;
+  if (donde.length) fsToast('Informe «' + nom + '» guardado automáticamente en ' + donde.join(' y ') + '.');
+  else fsToast('El informe «' + nom + '» no se pudo guardar automáticamente (Chrome no dio permiso): vuelva a abrirlo y use «💾 Guardar».');
+  return donde;
+}
+// «Nuevo informe» deja la planilla en blanco (sin proyecto, encargo, archivo ni antecedentes); 10 s para deshacer
+let INF_DESHACER = null, INF_DESH_T = null;
+function infAvisoDeshacer(rehacer) {
+  let el = document.getElementById('infUndo');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'infUndo';
+    el.style.cssText = 'position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:150;display:flex;align-items:center;gap:.8rem;background:#1f2937;color:#fff;border-radius:6px;padding:.6rem .9rem;font:500 .86rem/1.3 \'IBM Plex Sans\',sans-serif;box-shadow:0 6px 18px rgba(0,0,0,.25);max-width:calc(100vw - 32px)';
+    el.innerHTML = '<span>Nuevo informe: planilla en blanco.</span><button type="button" style="background:#fff;color:#1f2937;border:0;border-radius:4px;padding:.3rem .65rem;font:700 .82rem \'IBM Plex Sans\',sans-serif;cursor:pointer">↶ Deshacer</button>';
+    el.querySelector('button').addEventListener('click', () => { const f = INF_DESHACER; INF_DESHACER = null; clearTimeout(INF_DESH_T); el.style.display = 'none'; if (f) f(); });
+    document.body.appendChild(el);
+  }
+  INF_DESHACER = rehacer; el.style.display = 'flex';
+  clearTimeout(INF_DESH_T); INF_DESH_T = setTimeout(() => { el.style.display = 'none'; INF_DESHACER = null; }, 10000);
+}
+function infConfirmarNuevo(nom) {
+  return new Promise(res => {
+    const v = document.createElement('div');
+    v.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:200;display:flex;align-items:center;justify-content:center;padding:16px';
+    v.innerHTML = '<div role="dialog" aria-label="Nuevo informe" style="background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:1.1rem 1.2rem;width:100%;max-width:470px;font-family:\'IBM Plex Sans\',sans-serif">'
+      + '<div style="font-weight:700;font-size:1.05rem;margin-bottom:.5rem">🗋 Nuevo informe</div>'
+      + '<div style="font-size:.86rem;line-height:1.45;margin-bottom:.9rem">Se borran todos los datos de la planilla: proyecto, documento, lo que necesita, antecedentes y el encargo abierto.'
+      + (nom ? '<br>El informe <b>' + esc(nom) + '</b> se guarda antes automáticamente.' : '') + '</div>'
+      + '<div style="display:flex;gap:.5rem;justify-content:flex-end;flex-wrap:wrap"><button type="button" class="print-btn alt" data-n="no">Cancelar</button><button type="button" class="print-btn" data-n="si">Borrar y partir de cero</button></div></div>';
+    document.body.appendChild(v);
+    const fin = ok => { v.remove(); document.removeEventListener('keydown', tecla, true); res(ok); };
+    const tecla = e => { if (e.key === 'Escape') { e.preventDefault(); fin(false); } };
+    document.addEventListener('keydown', tecla, true);
+    v.addEventListener('click', e => { const b = e.target.closest('[data-n]'); if (b) fin(b.dataset.n === 'si'); else if (e.target === v) fin(false); });
+    v.querySelector('[data-n="si"]').focus();
+  });
+}
+// salir de la página con un informe abierto: también se guarda (la escritura en la carpeta del encargo no pide permiso)
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && location.hash.replace('#', '') === 'informes') infAutoGuardar(); });
 const INF_MIME = {pdf:'application/pdf', docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', dxf:'application/dxf', csv:'text/csv'};
 const INF_DESC = {pdf:'Documento PDF', docx:'Documento Word', xlsx:'Planilla Excel', dxf:'Dibujo DXF', csv:'Tabla CSV'};
 const INF_ORDEN_EXT = ['pdf', 'docx', 'xlsx', 'dxf', 'csv'];
 
-function renderInformes(container) {
+function renderInformes(container, interno) {
   let I = infLoad(), PROY = null, A = null, archivo = null, ACT = infActLoad();
+  // sin memoria de cálculo: se ocultan Rediseño, Ver memoria PDF, Imprimir y Revisión y firma de la barra superior
+  document.documentElement.classList.add('inf-on');
+  { const off = () => { if (location.hash.replace('#', '') !== 'informes') { document.documentElement.classList.remove('inf-on'); window.removeEventListener('hashchange', off); } }; window.addEventListener('hashchange', off); }
   const ADJ = INF_ADJ_PEND || [];   // antecedentes (archivos) del encargo: quedan en memoria mientras la página esté abierta
   INF_ADJ_PEND = null;
   { // informe .json abierto con «Abrir archivo…» o desde el panel de carpetas de la Mesa
     const R = typeof PENDING_RESTORE !== 'undefined' ? PENDING_RESTORE : null;
-    if (R && R.toolId === 'informes' && R.informe) { I = Object.assign(infDef(), R.informe); infSave(I); ACT = R.encargo ? {carpeta:R.encargo, titulo:R.calculo || I.titulo || I.tipo} : null; infActSave(ACT); }
+    if (R && R.toolId === 'informes' && R.informe) { I = Object.assign(infDef(), R.informe); infSave(I); ACT = R.encargo ? {carpeta:R.encargo, titulo:R.calculo || I.titulo || I.tipo} : null; infActSave(ACT); interno = true; }
   }
-  const nomInf = () => ACT ? ACT.titulo : String(I.titulo || '').trim();
+  const avisoPrevio = !interno && infTieneDatos(I, ACT);   // al entrar a la planilla con datos de un informe anterior
+  const nomInf = () => infNomInf(I, ACT);
   const campo = (lbl, k, ph, ancho) => `<div class="field"${ancho ? ' style="grid-column:1/-1"' : ''}><label>${lbl}</label><input type="text" data-inf="${k}" data-noupper value="${esc(I[k] || '')}" placeholder="${esc(ph || '')}" style="${ancho ? 'width:100%;max-width:620px' : 'width:14rem;max-width:100%'};text-align:left"></div>`;
   container.innerHTML = `
     <div style="margin-bottom:1rem">
@@ -51965,9 +52045,11 @@ function renderInformes(container) {
         <button type="button" class="btn-add" id="inf_guardar" style="margin-top:0" title="Guardar el informe (datos, proyecto y vínculo a sus documentos) en el mismo archivo, sin crear copias">💾 Guardar</button>
         <button type="button" class="btn-add" id="inf_guardarComo" style="margin-top:0" title="Guardar el informe en un archivo nuevo, eligiendo nombre y carpeta">💾 Guardar como…</button>
         <button type="button" class="btn-add" id="inf_abrirArch" style="margin-top:0" title="Abrir un informe guardado (.json)">📂 Abrir informe…</button>
+        <button type="button" class="btn-add inf-nuevoBtn" style="margin-top:0;color:#9a3412;border-color:#c2410c" title="Borrar todos los datos y partir de cero (el informe actual se guarda antes; se puede deshacer)">🗋 Nuevo informe</button>
         <input type="file" id="inf_abrirIn" accept=".json,application/json" hidden>
       </div>
     </div>
+    <div id="inf_aviso" style="display:none;margin:-.3rem 0 1rem;padding:.6rem .8rem;border:1px solid #f59e0b;background:#fffbeb;color:#78350f;border-radius:6px;font-size:.87rem;line-height:1.45"></div>
     <div class="panel" id="inf_docsPanel" style="display:none">
       <h3>Informe elaborado</h3>
       <div id="inf_docs" style="max-width:720px;font-size:.86rem"></div>
@@ -52004,7 +52086,7 @@ function renderInformes(container) {
         <button type="button" class="btn-add" id="inf_copiar">📋 Copiar encargo</button>
         <button type="button" class="btn-add" id="inf_zip">⬇ Descargar paquete .zip</button>
         <a class="btn-add" id="inf_claude" href="https://claude.ai/new" target="_blank" rel="noopener" style="text-decoration:none;display:inline-block">Abrir Claude ↗</a>
-        <button type="button" class="btn-add" id="inf_nuevo">🗋 Nuevo informe</button>
+        <button type="button" class="btn-add inf-nuevoBtn" style="color:#9a3412;border-color:#c2410c">🗋 Nuevo informe</button>
       </div>
       <pre id="inf_texto" style="white-space:pre-wrap;font-size:.8rem;background:var(--panel-2, rgba(0,0,0,.03));border:1px solid var(--line, #ddd);border-radius:6px;padding:.6rem;max-height:22rem;overflow:auto"></pre>
     </div>
@@ -52128,13 +52210,16 @@ function renderInformes(container) {
   }
   // abre un encargo en la planilla: sus datos, sus antecedentes y el nombre del informe
   async function abrirEncargo(raiz, e) {
+    if (ACT && ACT.carpeta === e.nom) { container.scrollIntoView({block:'start'}); return; }
+    await infAutoGuardar();   // el informe que estaba abierto queda guardado
     const docs = await infDocsEncargo(raiz, e.h);
-    const j = e.j || {}, D = infDef();
+    let j = e.j || {}; const D = infDef();
+    try { const R = JSON.parse(await infLeerTexto(e.h, 'informe_mesa.json')); if (R && R.informe) j = Object.assign({}, j, R.informe); } catch (er) {}   // lo trabajado en la Mesa manda sobre el encargo original
     I = Object.assign(D, Object.fromEntries(Object.keys(D).filter(k => j[k] != null).map(k => [k, String(j[k])]))); infSave(I);
     ACT = {carpeta:e.nom, titulo:infNombreInforme(j, docs, e.nom, e.th)}; infActSave(ACT);
     INF_ADJ_PEND = await infAntecedentesDe(e.h);
     fsVincular('informes', null, null);   // otro informe: «Guardar» ya no apunta al archivo del anterior
-    renderInformes(container);
+    renderInformes(container, true);
     try { container.scrollIntoView({block:'start'}); } catch (e) { window.scrollTo(0, 0); }   // a la vista: nombre del informe y sus documentos
     fsToast('Informe abierto: ' + ACT.titulo);
   }
@@ -52206,16 +52291,30 @@ function renderInformes(container) {
     } catch (e) { if (!(e && e.name === 'AbortError')) { st.textContent = 'No se pudo guardar el encargo: ' + ((e && e.message) || e); } }
     finally { b.disabled = false; b.textContent = t0; }
   };
-  $q('#inf_nuevo').onclick = () => { I = infDef(); infSave(I); infActSave(null); fsVincular('informes', null, null); renderInformes(container); };
+  async function nuevoInf() {
+    const n = nomInf() || (infTieneDatos(I, ACT) ? I.tipo : '');
+    if (infTieneDatos(I, ACT) || String(I.codigo || '').trim()) { if (!(await infConfirmarNuevo(infTieneDatos(I, ACT) ? n : ''))) return; await infAutoGuardar(); }
+    const antes = {I:Object.assign({}, I), ACT, arch:FS_ARCHIVO.informes || null, adj:ADJ.slice()};
+    I = infDef(); infSave(I); infActSave(null); fsVincular('informes', null, null);
+    if (typeof TOOL_STATE_CACHE !== 'undefined') delete TOOL_STATE_CACHE.informes;
+    renderInformes(container, true); window.scrollTo(0, 0);
+    infAvisoDeshacer(() => { infSave(antes.I); infActSave(antes.ACT); if (antes.arch) FS_ARCHIVO.informes = antes.arch; INF_ADJ_PEND = antes.adj;
+      if (location.hash.replace('#', '') === 'informes') renderInformes(document.getElementById('mainView'), true); fsUpdateSaveBarLabel(); fsToast('Datos repuestos.'); });
+  }
+  container.querySelectorAll('.inf-nuevoBtn').forEach(b => b.onclick = nuevoInf);
+  if (avisoPrevio) {
+    const av = $q('#inf_aviso');
+    av.innerHTML = `Se muestran los datos del último informe: <b>${esc(nomInf() || [I.codigo, I.tipo].filter(Boolean).join(' · '))}</b>. Si va a encargar otro, parta con <button type="button" class="btn-add" style="margin:0 .2rem;padding:.15rem .5rem;color:#9a3412;border-color:#c2410c">🗋 Nuevo informe</button> (el actual se guarda antes). <button type="button" data-x title="Cerrar aviso" style="border:0;background:none;color:#78350f;cursor:pointer;font-size:1rem;float:right">✕</button>`;
+    av.style.display = '';
+    av.querySelector('.btn-add').onclick = nuevoInf;
+    av.querySelector('[data-x]').onclick = () => { av.style.display = 'none'; };
+  }
   // «Guardar» / «Guardar como…» / «Abrir informe…»: el informe (datos, proyecto y vínculo al encargo) en un .json,
   // con la misma regla de toda la Mesa: «Guardar» sobrescribe el archivo abierto o guardado, solo «Guardar como» crea otro.
-  const registroInf = () => ({app:'mesa_calculo_26', version:1, toolId:'informes', calc:'informes', toolName:'Informes',
-    proyecto:[I.codigo, I.proyecto].filter(Boolean).join(' — '), calculo:nomInf() || I.tipo, savedAt:new Date().toISOString(),
-    fields:{}, order:[], rowCounts:{}, informe:Object.assign({}, I), encargo:ACT ? ACT.carpeta : null});
+  const registroInf = () => infRegistro(I, ACT);
   async function guardarInf(como) {
     const v = FS_ARCHIVO.informes, prev = v ? (v.fh || {nombre:v.nombre}) : null;
-    const n0 = nomInf() || I.tipo, cod = String(I.codigo || '').trim();
-    const nombre = (slugI((cod && slugI(n0).indexOf(slugI(cod)) < 0 ? cod + '_' : '') + n0).slice(0, 90) || 'Informe') + '.json';
+    const nombre = infNombreArchivo(I, ACT);
     const r = await mcmGuardarEn(como ? null : prev, nombre, JSON.stringify(registroInf(), null, 1), 'application/json', 'Informe de la Mesa de Cálculo (.json)', '.json', como);
     if (r && r !== prev) fsVincular('informes', typeof r.createWritable === 'function' ? r : null, r.name || r.nombre, null);
     pintarCab();
@@ -52226,10 +52325,11 @@ function renderInformes(container) {
     const r = await mcmAbrirJson('Informe de la Mesa de Cálculo (.json)', $q('#inf_abrirIn')); if (!r) return;
     let R = null; try { R = JSON.parse(r.text); } catch (e) {}
     if (!R || R.toolId !== 'informes' || !R.informe) { fsToast('Ese archivo no es un informe guardado desde esta planilla.'); return; }
+    await infAutoGuardar();   // el informe que estaba abierto queda guardado
     I = Object.assign(infDef(), R.informe); infSave(I);
     ACT = R.encargo ? {carpeta:R.encargo, titulo:R.calculo || I.titulo || I.tipo} : null; infActSave(ACT);
     fsVincular('informes', r.fh || null, r.name, null);
-    renderInformes(container);
+    renderInformes(container, true);
     fsToast('Informe abierto: ' + r.name);
   };
   $q('#inf_ficha').onclick = () => {
@@ -52250,6 +52350,11 @@ function renderInformes(container) {
     catch (e) { st.textContent = 'No se pudo subir: ' + e.message; }
   };
   pintarAdj(); cargarProy(); pintarDocs(); pintarEncargos(false);
+  if (ACT && ACT.carpeta && !ADJ.length) (async () => {   // al volver a la planilla: los antecedentes se leen de nuevo desde la carpeta del encargo
+    try { const raiz = await infCarpetaArchivo(false); if (!raiz) return;
+      const f = await infAntecedentesDe(await (await raiz.getDirectoryHandle('Encargos')).getDirectoryHandle(ACT.carpeta));
+      if (f.length && !ADJ.length && document.body.contains($q('#inf_adjLista'))) { ADJ.push(...f); pintarAdj(); } } catch (e) {}
+  })();
 }
 function mcmImg(file) {
   return new Promise((ok, fail) => { const r = new FileReader(); r.onerror = fail; r.onload = () => { const im = new Image(); im.onerror = fail; im.onload = () => {
@@ -62441,6 +62546,7 @@ function route() {
     try { TOOL_STATE_CACHE[CURRENT_ROUTE_ID] = fsCaptureMain(main); } catch (e) { /* no molestar si algo falla al capturar */ }
   }
 
+  if (CURRENT_ROUTE_ID === 'informes' && id !== 'informes' && typeof infAutoGuardar === 'function') infAutoGuardar();   // cerrar un informe lo guarda
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.id===id));
   { // teléfono: lista de herramientas ↔ herramienta abierta (barra superior con «☰ Herramientas»)
     const t0 = id ? TOOLS.find(t => t.id===id) : null;
