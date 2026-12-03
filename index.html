@@ -62967,7 +62967,7 @@ function scCalc(st) {
     R.caraSt = R.cSt.dg.Mmax >= -R.cSt.dg.Mmin ? 'terreno' : 'excavación';
     R.MbothSt = { terreno: R.cSt.dg.Mmax, exc: -R.cSt.dg.Mmin };
     R.MbothEq = R.cSis ? { terreno: R.cSis.dg.Mmax, exc: -R.cSis.dg.Mmin } : null;
-    if (R.esquema === 'unApoyo') scAnclajes(st, R, [{ z: za, Fst: R.Tst, Feq: R.Teq }]);
+    if (R.esquema === 'unApoyo') { scAnclajes(st, R, [{ z: za, Fst: R.Tst, Feq: R.Teq }]); scKranz(st, R, Ka, g, q, phi, He + R.Ddis, Bt); }
     R.diag = R.cSis || R.cSt;
   } else {
     // dos o más apoyos: distribución uniforme (NCh3206 6.1.2 b) y método de las articulaciones
@@ -62980,6 +62980,7 @@ function scCalc(st) {
     R.MbothSt = { terreno: sol.st.Mvol, exc: sol.st.Mtramo }; R.MbothEq = sol.eq ? { terreno: sol.eq.Mvol, exc: sol.eq.Mtramo } : null;
     scAnclajes(st, R, sol.R.map((r, i) => ({ z: sol.z[i], Fst: r.st, Feq: r.eq })));
     R.Ddis = st.Dmin || 0;
+    scKranz(st, R, Ka, g, q, phi, He + R.Ddis, Bt);
   }
 
   scFondo(st, R, He, g, c, q);
@@ -63057,6 +63058,33 @@ function scFondo(st, R, He, g, c, q) {
 
 
 // anclajes y puntales (NCh3206 Anexo A y B)
+// estabilidad en el plano profundo (método de Kranz). Fuentes: Corfdir (2008) «La méthode de Kranz d'hier à aujourd'hui»,
+// Revue Française de Géotechnique 124: bloque entre la pantalla, la línea de falla y la vertical por el anclaje; la línea parte
+// del pie de la pantalla (Kranz) y llega al centro del bulbo (Ranke y Ostermayer 1968); FS = T posible / T, usualmente 1,5.
+// GGU-UNDERPIN §7.29: concepto global, FS 1,5 (EAB EB 44). Supuestos declarados: c = 0, δ = 0 en ambas caras, reacción
+// inclinada φ respecto de la normal a la línea de falla. Equilibrio del bloque (x hacia el trasdós):
+// T posible = W·tan(φ − θ) + Ea − E1 − Cs·W   (Cs = 0 en estático; Ea, E1 con Kae en sismo)
+function scKranz(st, R, Ka, g, q, phi, zB, Bt) {
+  if (!(st.apoyo === 'anclaje' && (st.tipo === 'socalzado' || st.tipo === 'pila') && R.apo && R.apo.length)) return;
+  if (!(phi > 0)) { R.chk.push({ id: 'kranz', nom: 'Plano profundo (Kranz)', ref: 'Corfdir 2008', val: null, lim: null, est: 'INFO', txt: 'No aplica con φ = 0: el método de Kranz no considera cohesión; verificar el suelo cohesivo con otro método' }); return; }
+  if (!(st.Ll > 0 && st.Lb > 0)) { R.chk.push({ id: 'kranz', nom: 'Plano profundo (Kranz)', ref: 'Corfdir 2008; EAB EB 44', val: null, lim: null, est: 'NC', txt: 'Ingrese longitud libre y longitud de bulbo' }); return; }
+  const ci = Math.cos(scRad(st.incl)), si = Math.sin(scRad(st.incl)), dm = st.Ll + st.Lb / 2;
+  const Ef = (K, h) => K * (0.5 * g * h * h + q * h);
+  R.kranz = R.apo.map((o, i) => {
+    const L = dm * ci, zF = o.z + dm * si, th = Math.atan2(zB - zF, L);
+    const W = (g * L * (zB + zF) / 2 + q * L) * Bt;
+    const tf = Math.tan(scRad(phi) - th);
+    const Tst = W * tf + (Ef(Ka, zB) - Ef(Ka, zF)) * Bt;
+    const Teq = R.Kae != null && o.Feq != null ? W * tf + (Ef(R.Kae, zB) - Ef(R.Kae, zF)) * Bt - R.Cs * W : null;
+    const k = { z: o.z, L, zF, th: th * 180 / Math.PI, W, Tst, Teq, FSst: o.Fst > 0 ? Tst / o.Fst : null, FSeq: Teq != null && o.Feq > 0 ? Teq / o.Feq : null };
+    const zt = o.z.toFixed(2).replace('.', ',');
+    R.chk.push({ id: 'kr' + i, nom: 'Plano profundo (Kranz), anclaje z = ' + zt + ' m, estático: FS = T posible / T', ref: 'Corfdir (2008); FS ≥ ' + String(st.FSkr).replace('.', ',') + ' (GGU-UNDERPIN §7.29, EAB EB 44)', val: k.FSst, lim: st.FSkr, est: k.FSst != null && k.FSst >= st.FSkr ? 'OK' : 'NC', txt: 'Línea del pie de la pantalla (z = ' + zB.toFixed(2).replace('.', ',') + ' m) al centro del bulbo (x = ' + L.toFixed(2).replace('.', ',') + ' m, z = ' + zF.toFixed(2).replace('.', ',') + ' m), θ = ' + k.th.toFixed(1).replace('.', ',') + '°' });
+    if (k.FSeq != null) R.chk.push({ id: 'kre' + i, nom: 'Plano profundo (Kranz), anclaje z = ' + zt + ' m, con sismo (Kae y Cs·W)', ref: 'FS ≥ ' + String(st.FSkrEq).replace('.', ',') + ' (criterio del proyectista; NCh3206 no fija valor)', val: k.FSeq, lim: st.FSkrEq, est: k.FSeq >= st.FSkrEq ? 'OK' : 'NC', txt: '' });
+    return k;
+  });
+  R.av.push('Plano profundo (Kranz): suelo sin cohesión, δ = 0 y anclaje tratado con su componente horizontal, como en el planteamiento original (Corfdir 2008). Con dos o más niveles de anclaje se verifica cada línea por separado; las combinaciones de líneas de Ranke y Ostermayer (EAB EB 44) se revisan aparte.');
+}
+
 function scAnclajes(st, R, lista) {
   R.apo = lista.map(a => {
     const sh = st.tipo === 'zanja' ? st.sh : 1;   // zanja: separación horizontal de puntales; muro: ya por elemento
@@ -63163,6 +63191,10 @@ function renderSoCalzado(container) {
       ${f('sc_z2', 'z2 — profundidad del apoyo 2 (m)', '2,5')}
       ${f('sc_z3', 'z3 — profundidad del apoyo 3 (m)', '3,5')}
       ${f('sc_incl', 'Inclinación del anclaje bajo la horizontal (°)', '20')}
+      ${f('sc_Ll', 'Longitud libre del anclaje (m)', '5')}
+      ${f('sc_Lb', 'Longitud del bulbo (m)', '6')}
+      ${fs('sc_FSkr', 'FS mínimo en el plano profundo (Kranz), estático', '1,5', 'Corfdir (2008); GGU-UNDERPIN §7.29 según EAB EB 44')}
+      ${fs('sc_FSkrEq', 'FS mínimo en el plano profundo (Kranz), con sismo', '1,1', 'criterio del proyectista: NCh3206 no fija valor; 1,1 es el usado por Raddatz (2021) para el caso sísmico')}
       ${f('sc_sh', 'Separación horizontal entre puntales de la zanja (m)', '2')}
       ${f('sc_Dmin', 'Ficha bajo el fondo proyectada (m) (vacío = solo la requerida)', '')}
     </div></div>
@@ -63244,6 +63276,8 @@ function renderSoCalzado(container) {
     for (let i = 1; i <= nUse; i++) { const z = num('sc_z' + i, 'z' + i, { gt: 0, req: true, def: 0 }); if (z != null && z >= st.He) errs.push(`z${i} debe ser menor que He`); st.apoyos.push(z); }
     if (st.apoyos.length > 1 && new Set(st.apoyos.map(z => z.toFixed(3))).size < st.apoyos.length) errs.push('Los niveles de apoyo deben ser distintos');
     st.incl = num('sc_incl', 'Inclinación del anclaje', { min: 0, max: 45, def: 20 });
+    st.Ll = num('sc_Ll', 'Longitud libre', { gt: 0, def: 5 }); st.Lb = num('sc_Lb', 'Longitud del bulbo', { gt: 0, def: 6 });
+    st.FSkr = num('sc_FSkr', 'FS Kranz', { min: 1, def: 1.5 }); st.FSkrEq = num('sc_FSkrEq', 'FS Kranz sísmico', { min: 1, def: 1.1 });
     st.sh = num('sc_sh', 'Separación de puntales', { gt: 0, def: 1 });
     st.Dmin = num('sc_Dmin', 'Ficha proyectada', { min: 0 });
     st.gam = num('sc_gam', 'γ', { gt: 10, max: 25, req: true, def: 19 });
@@ -63275,7 +63309,7 @@ function renderSoCalzado(container) {
     v('sc_berma', T === 'corte'); v('sc_nap', T !== 'corte'); v('sc_apoyo', muro && st.nap > 0);
     const nUse = z ? Math.max(1, st.nap) : (T === 'corte' ? 0 : st.nap);
     for (let i = 1; i <= 3; i++) v('sc_z' + i, i <= nUse);
-    v('sc_incl', muro && st.nap > 0 && st.apoyo === 'anclaje'); v('sc_sh', z); v('sc_Dmin', T !== 'corte');
+    v('sc_incl', muro && st.nap > 0 && st.apoyo === 'anclaje'); ['sc_Ll', 'sc_Lb', 'sc_FSkr'].forEach(id => v(id, muro && st.nap > 0 && st.apoyo === 'anclaje')); v('sc_FSkrEq', muro && st.nap > 0 && st.apoyo === 'anclaje' && st.sismo); v('sc_sh', z); v('sc_Dmin', T !== 'corte');
     v('sc_estado', muro); v('sc_usarC', muro && st.estado === 'activo'); v('sc_FScorte', T === 'corte' || T === 'socalzado'); v('sc_FSp', muro && st.nap <= 1); v('sc_fD', muro && st.nap === 0);
     v('sc_peck', z); v('sc_kPeck', z && st.peck === 'arcilla');
     v('sc_fondo', T !== 'corte'); v('sc_suFondo', T !== 'corte' && st.fondo); v('sc_FSfondo', T !== 'corte' && st.fondo);
@@ -63358,7 +63392,7 @@ function renderSoCalzado(container) {
     const estado = nNC ? 'NO CUMPLE' : nEst ? 'CUMPLE CON ESTRIBOS' : 'CUMPLE';
     const cls = nNC ? 'bad' : nEst ? 'warn' : 'ok';
     const txt = nNC ? `${nNC} verificación(es) no cumplen.` : 'Conforme con las verificaciones de esta planilla.';
-    $('sc_res').innerHTML = `<div class="global-verdict ${cls}"><span class="label">${esc({ corte: 'CORTE SIN ENTIBAR', socalzado: 'SOCALZADO', pila: 'PILAS', zanja: 'ENTIBACIÓN DE ZANJA' }[st.tipo])}</span><span class="label">${estado}</span></div><p class="note" style="margin-top:.4rem">${esc(txt)} ${st.fondo && st.tipo !== 'corte' ? 'Napa, sifonamiento, estabilidad global y deformaciones' : 'Napa, sifonamiento, levantamiento de fondo, estabilidad global y deformaciones'} se verifican aparte (NCh3206 6.2.1 y 6.3).</p>`;
+    $('sc_res').innerHTML = `<div class="global-verdict ${cls}"><span class="label">${esc({ corte: 'CORTE SIN ENTIBAR', socalzado: 'SOCALZADO', pila: 'PILAS', zanja: 'ENTIBACIÓN DE ZANJA' }[st.tipo])}</span><span class="label">${estado}</span></div><p class="note" style="margin-top:.4rem">${esc(txt)} ${st.fondo && st.tipo !== 'corte' ? 'Napa, sifonamiento, estabilidad global por superficies circulares y deformaciones' : 'Napa, sifonamiento, levantamiento de fondo, estabilidad global por superficies circulares y deformaciones'} se verifican aparte (NCh3206 6.2.1 y 6.3).</p>`;
     imprimir(st, R, estado, txt);
   }
   function imprimir(st, R, estado, txt) {
@@ -63373,6 +63407,7 @@ function renderSoCalzado(container) {
       ${row('Suelo: γ (kN/m³) · φ (°) · c (kPa)', xn(st.gam, 1) + ' · ' + xn(st.phi, 1) + ' · ' + xn(st.c, 1))}
       ${row('qu (kPa)', st.qu != null ? xn(st.qu, 1) : 'calculada 2·c·tan(45°+φ/2) = ' + xn(R.qu, 1))}
       ${st.tipo === 'socalzado' || st.tipo === 'pila' ? row('Empuje del muro', $('sc_estado').selectedOptions[0].text + (st.estado === 'activo' && st.usarC ? ', con cohesión' : '')) : ''}
+      ${R.kranz ? row('Anclaje: inclinación (°) · longitud libre · bulbo (m) · FS Kranz estático' + (st.sismo ? ' · sísmico' : ''), xn(st.incl, 0) + ' · ' + xn(st.Ll, 2) + ' · ' + xn(st.Lb, 2) + ' · ' + xn(st.FSkr, 2) + (st.sismo ? ' · ' + xn(st.FSkrEq, 2) : '')) : ''}
       ${(st.tipo === 'socalzado' || st.tipo === 'pila') && st.nap <= 1 ? row('FS sobre el pasivo', xn(st.FSp, 2)) : ''}${st.fondo && st.tipo !== 'corte' ? row('FS mínimo contra levantamiento del fondo', xn(st.FSfondo, 2)) : ''}${st.tipo === 'corte' || st.tipo === 'socalzado' ? row('FS del corte (NCh349)', xn(st.FScorte, 2)) : ''}
       ${row('Sobrecarga', (st.vecino ? 'Vecino ' + xn(st.pisos, 0) + ' pisos, b = ' + xn(st.bVec, 2) + ' m; ' : '') + (st.calle ? 'calle 12 kPa; ' : '') + 'otra ' + xn(st.qOtra, 1) + ' kPa → q = ' + xn(R.q, 1) + ' kPa')}
       ${row('Sismo', st.sismo ? $('sc_zona').selectedOptions[0].text + '; ' + $('sc_deq').selectedOptions[0].text + (st.deq > 0 ? '; ' + SC_ALFA[st.sueloA].n : '') : 'No incluido')}
@@ -63385,7 +63420,7 @@ function renderSoCalzado(container) {
     const hip = ['Suelo homogéneo con los parámetros del Estudio de Mecánica de Suelos; sin napa freática.', 'Sobrecargas uniformes en toda la altura (K·q), con los mínimos de NCh3206 6.1.5 y 6.1.6.', 'Incremento sísmico por Mononobe-Okabe con kh = Cs (NCh3206 6.1.3 y Anexo A), distribuido según 6.1.2.', 'Pasivo de Rankine bajo el fondo reducido por el FS indicado.', 'Hormigón armado según ACI 318-19 (NCh430 remite a ACI 318); Mu = máx(1,6·H; 1,6·H + 1,0·E).']
       .concat(R.av);
     const hipHtml = `<div class="xlsx-section">HIPÓTESIS Y OBSERVACIONES</div><table class="xlsx-table"><tbody>${hip.map(h => `<tr class="xlsx-desc-row"><td colspan="5">${esc(h)}</td></tr>`).join('')}</tbody></table>`;
-    const res = `<div class="xlsx-section">RESULTADO: ${esc(estado)}</div><table class="xlsx-table"><tbody><tr class="xlsx-desc-row"><td colspan="5">${esc(txt)} ${st.fondo && st.tipo !== 'corte' ? 'Napa, sifonamiento, estabilidad global y deformaciones' : 'Napa, sifonamiento, levantamiento de fondo, estabilidad global y deformaciones'} se verifican aparte (NCh3206 6.2.1 y 6.3).</td></tr></tbody></table>`;
+    const res = `<div class="xlsx-section">RESULTADO: ${esc(estado)}</div><table class="xlsx-table"><tbody><tr class="xlsx-desc-row"><td colspan="5">${esc(txt)} ${st.fondo && st.tipo !== 'corte' ? 'Napa, sifonamiento, estabilidad global por superficies circulares y deformaciones' : 'Napa, sifonamiento, levantamiento de fondo, estabilidad global por superficies circulares y deformaciones'} se verifican aparte (NCh3206 6.2.1 y 6.3).</td></tr></tbody></table>`;
     const calc = `<div class="xlsx-title-bar">CÁLCULO — SOCALZADOS Y ENTIBACIONES (NCh3206.Of2010)</div><div class="xlsx-section">1. Empujes</div>${tab(emp)}${esf.length ? `<div class="xlsx-section">2. Esfuerzos, apoyos y armadura</div>${tab(esf)}` : ''}<div class="xlsx-section">3. Verificaciones</div>${ver}${hipHtml}${res}`;
     const resum = `<div class="xlsx-title-bar">RESUMEN</div>${esf.length ? tab(esf) : ''}<div class="xlsx-section">Verificaciones</div>${ver}${res}`;
     xlsxSetPrintSheets(datos, calc, resum);
