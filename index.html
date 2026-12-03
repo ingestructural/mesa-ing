@@ -62912,7 +62912,7 @@ function scCalc(st) {
     R.tReq = R.Sreq != null ? Math.sqrt(6 * R.Sreq / 100) * 10 : null; // mm para ancho 100 cm
     if (He < 2) R.av.push('Los diagramas de Terzaghi y Peck se desarrollaron para excavaciones de más de unos 2 m (Valladares 2007, cap. 1.4).');
     scAnclajes(st, R, sol.R.map((r, i) => ({ z: sol.z[i], Fst: r.st, Feq: r.eq })));
-    R.chkPas = scFichaInf(st, R, sol.Rb, Kp, c, g, Bp, FSp);
+    scFondo(st, R, He, g, c, q);
     return R;
   }
 
@@ -62979,10 +62979,10 @@ function scCalc(st) {
     R.Vst = sol.st.Vmax; R.Veq = sol.eq ? sol.eq.Vmax : null;
     R.MbothSt = { terreno: sol.st.Mvol, exc: sol.st.Mtramo }; R.MbothEq = sol.eq ? { terreno: sol.eq.Mvol, exc: sol.eq.Mtramo } : null;
     scAnclajes(st, R, sol.R.map((r, i) => ({ z: sol.z[i], Fst: r.st, Feq: r.eq })));
-    R.chkPas = scFichaInf(st, R, sol.Rb, Kp, c, g, Bp, FSp);
-    R.Ddis = Math.max(R.chkPas.Dreq, st.Dmin || 0);
+    R.Ddis = st.Dmin || 0;
   }
 
+  scFondo(st, R, He, g, c, q);
   // ---- diseño HA (ACI 318-19) ----
   const fc = st.fc, fy = st.fy;
   const bw = st.tipo === 'pila' ? st.b * 1000 : 1000, hmm = st.e * 1000;
@@ -63020,15 +63020,17 @@ function scCalc(st) {
   return R;
 }
 
-// método de las articulaciones (Terzaghi-Peck / Das): articulado en cada apoyo salvo el voladizo superior; reacción inferior en el fondo
+// método de las articulaciones (Sitharam 2013, NPTEL «Advanced Foundation Engineering» §6.4.1; Structville 2020):
+// articulado en cada nivel de apoyo excepto el superior y el inferior, que trabajan como voladizos
 function scBisagras(wSt, wEq, niv, He) {
   const z = niv.slice().sort((a, b) => a - b);
   const calc = w => {
-    const tramos = [[0, z[0], 'vol']]; for (let i = 0; i < z.length - 1; i++) tramos.push([z[i], z[i + 1], 'int']); tramos.push([z[z.length - 1], He, 'inf']);
+    const tramos = [[0, z[0], 'vol']]; for (let i = 0; i < z.length - 1; i++) tramos.push([z[i], z[i + 1], 'int']); tramos.push([z[z.length - 1], He, 'volInf']);
     const Rr = z.map(() => 0); let Rb = 0, Mvol = 0, Mtramo = 0, Vmax = 0;
     tramos.forEach(([a, b, t], k) => {
       const I = scInt(w, a, b, a), F = I.F, xc = F > 0 ? I.Mo / F : (b - a) / 2;
       if (t === 'vol') { Rr[0] += F; Mvol = Math.max(Mvol, F * (b - xc - a)); Vmax = Math.max(Vmax, F); return; }
+      if (t === 'volInf') { Rr[z.length - 1] += F; Mvol = Math.max(Mvol, F * xc); Vmax = Math.max(Vmax, F); return; }
       const L = b - a, Rb_ = F * xc / L, Ra = F - Rb_;
       const iA = z.indexOf(a); Rr[iA] += Ra;
       if (t === 'inf') Rb += Rb_; else Rr[z.indexOf(b)] += Rb_;
@@ -63043,15 +63045,16 @@ function scBisagras(wSt, wEq, niv, He) {
   return { z, st: s, eq: e, R: z.map((_, i) => ({ st: s.R[i], eq: e ? e.R[i] : null })), Rb: { st: s.Rb, eq: e ? e.Rb : null } };
 }
 
-// ficha mínima para tomar la reacción del fondo con el pasivo reducido por FS
-function scFichaInf(st, R, Rb, Kp, c, g, Bp, FSp) {
-  const Rmax = Math.max(Rb.st, Rb.eq || 0);
-  const cap = D => Bp * (Kp * g * D * D / 2 + 2 * c * Math.sqrt(Kp) * D) / FSp;
-  const Dreq = Rmax > 0 ? scBisect(D => cap(D) - Rmax, 0, 50) || 0 : 0;
-  const ok = st.Dmin != null ? cap(st.Dmin) >= Rmax : null;
-  R.chk.push({ id: 'ficha', nom: 'Ficha bajo el fondo: pasivo/FS ≥ reacción inferior', ref: 'Equilibrio horizontal; Kp Rankine', val: st.Dmin != null ? st.Dmin : null, lim: Dreq, est: st.Dmin == null ? 'INFO' : ok ? 'OK' : 'NC', txt: 'Ficha mínima requerida ' + Dreq.toFixed(2).replace('.', ',') + ' m' });
-  return { Rmax, Dreq };
+// levantamiento de fondo en arcilla (Terzaghi 1943, Nc = 5,7; FS recomendado 1,5 — Sitharam 2013 §6.3.1;
+// forma con sobrecarga y sin aporte del muro: Karlsrud y Andresen 2008, ec. 11 con términos del muro nulos)
+function scFondo(st, R, He, g, c, q) {
+  if (!st.fondo) return;
+  const su = st.suFondo != null ? st.suFondo : c;
+  if (!(su > 0)) { R.chk.push({ id: 'fondo', nom: 'Levantamiento del fondo (arcilla)', ref: 'Terzaghi 1943', val: null, lim: null, est: 'NC', txt: 'Ingrese la resistencia no drenada su bajo el fondo' }); return; }
+  R.FSfondo = 5.7 * su / (g * He + q);
+  R.chk.push({ id: 'fondo', nom: 'Levantamiento del fondo en arcilla: FS = 5,7·su/(γ·He + q)', ref: 'Terzaghi (1943), Nc = 5,7; FS ≥ ' + String(st.FSfondo).replace('.', ',') + ' (Sitharam 2013 §6.3.1 recomienda 1,5)', val: R.FSfondo, lim: st.FSfondo, est: R.FSfondo >= st.FSfondo ? 'OK' : 'NC', txt: 'su = ' + String(su).replace('.', ',') + ' kPa; sin aporte de la ficha del muro (conservador)' });
 }
+
 
 // anclajes y puntales (NCh3206 Anexo A y B)
 function scAnclajes(st, R, lista) {
@@ -63131,6 +63134,7 @@ function scSvg(st, R) {
 function renderSoCalzado(container) {
   const opt = (arr, sel) => arr.map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(sel) ? ' selected' : ''}>${esc(t)}</option>`).join('');
   const f = (id, lab, val) => `<div class="field" id="w_${id}"><label>${lab}</label><input type="text" inputmode="decimal" id="${id}" value="${val}"></div>`;
+  const fs = (id, lab, val, fuente) => `<div class="field" id="w_${id}"><label>${lab}</label><input type="text" inputmode="decimal" id="${id}" value="${val}" data-sug="${val}"><div class="note sc-sug" data-for="${id}" style="margin-top:.15rem;font-size:.78em">Sugerido: <b>${val}</b> — ${fuente}</div></div>`;
   const sel = (id, lab, html) => `<div class="field" id="w_${id}"><label>${lab}</label><select id="${id}">${html}</select></div>`;
   const chk = (id, lab, on) => `<div class="field" id="w_${id}" style="grid-column:1/-1"><label style="display:flex;gap:.5rem;align-items:flex-start;font-weight:400"><input type="checkbox" id="${id}"${on ? ' checked' : ''} style="width:auto;margin-top:.2rem"> <span>${lab}</span></label></div>`;
   container.innerHTML = `
@@ -63169,11 +63173,14 @@ function renderSoCalzado(container) {
       ${f('sc_qu', 'qu — compresión no confinada (kPa) (vacío = 2·c·tan(45°+φ/2))', '')}
       ${sel('sc_estado', 'Empuje de diseño del muro', opt([['reposo', 'En reposo K0 = 1 − sen φ (Jaky)'], ['activo', 'Activo Ka (Rankine)']], 'reposo'))}
       ${chk('sc_usarC', 'Descontar la cohesión del empuje activo (2·c·√Ka), sin tracciones', false)}
-      ${f('sc_FScorte', 'FS del corte sin entibar (NCh349: 1,1 a 2,0)', '1,5')}
-      ${f('sc_FSp', 'FS sobre el empuje pasivo (criterio del proyectista; Das recomienda 1,5 a 2,0)', '1,5')}
-      ${f('sc_fD', 'Voladizo: aumento de la ficha calculada (Das: 20 % a 30 %)', '1,2')}
+      ${fs('sc_FScorte', 'FS del corte sin entibar', '1,5', 'NCh349 admite 1,1 a 2,0 (Valladares 2007; manual ACHS); valor intermedio')}
+      ${fs('sc_FSp', 'FS sobre el empuje pasivo', '1,5', 'criterio del proyectista: NCh3206 no fija valor y no encontré fuente verificada; Ruz & Vukasovic (2007) usaron Kp sin reducir')}
+      ${fs('sc_fD', 'Voladizo: factor de aumento de la ficha calculada', '1,2', 'apuntes de fundaciones: aumentar la ficha teórica 20 % a 30 % (d = 1,2 a 1,3·d0)')}
       ${sel('sc_peck', 'Zanja: diagrama de Terzaghi y Peck', opt([['arena', 'Arena (drenado)'], ['arcilla', 'Arcilla (no drenado)']], 'arena'))}
-      ${f('sc_kPeck', 'Zanja, arcilla firme: coeficiente de p = k·γ·H (0,2 a 0,4)', '0,4')}
+      ${fs('sc_kPeck', 'Zanja, arcilla firme: coeficiente k de p = k·γ·H', '0,4', 'Peck (1969): 0,2 a 0,4; valores bajos solo con observaciones en cortes vecinos (Sitharam 2013 §6.2.3)')}
+      ${chk('sc_fondo', 'Verificar levantamiento del fondo (arcilla bajo el sello de excavación)', false)}
+      ${f('sc_suFondo', 'su — resistencia no drenada bajo el fondo (kPa) (vacío = c)', '')}
+      ${fs('sc_FSfondo', 'FS mínimo contra levantamiento del fondo', '1,5', 'Terzaghi (1943), recomendado 1,5 (Sitharam 2013 §6.3.1)')}
       ${sel('sc_sueloMon', 'Tipo de suelo para monitoreo (NCh3206 Tabla 1)', opt([['grava', 'Gravas'], ['arena', 'Arenas'], ['fino', 'Limos y arcillas']], 'grava'))}
     </div></div>
     <div class="panel"><h3>3 · Sobrecargas (NCh3206 6.1.4 a 6.1.7)</h3><div class="field-grid">
@@ -63249,6 +63256,7 @@ function renderSoCalzado(container) {
     st.fD = num('sc_fD', 'Aumento de ficha', { min: 1, max: 1.5, def: 1.2 });
     st.peck = $('sc_peck').value; st.kPeck = num('sc_kPeck', 'k de Peck', { min: 0.2, max: 0.4, def: 0.4 });
     st.sueloMon = $('sc_sueloMon').value;
+    st.fondo = $('sc_fondo').checked; st.suFondo = num('sc_suFondo', 'su bajo el fondo', { gt: 0 }); st.FSfondo = num('sc_FSfondo', 'FS de fondo', { min: 1, def: 1.5 });
     st.vecino = $('sc_vecino').checked; st.pisos = num('sc_pisos', 'Pisos del vecino', { min: 0, def: 0 }); st.qVec = num('sc_qVec', 'Carga del vecino', { min: 0, def: 0 }); st.bVec = num('sc_bVec', 'b del vecino', { min: 0, def: 0 });
     st.calle = $('sc_calle').checked; st.qOtra = num('sc_qOtra', 'Otra sobrecarga', { min: 0, def: 0 }) || 0;
     st.N = num('sc_N', 'Carga vertical', { min: 0, def: 0 }) || 0; st.qadm = num('sc_qadm', 'Tensión admisible', { gt: 0 }) || 0;
@@ -63268,8 +63276,10 @@ function renderSoCalzado(container) {
     const nUse = z ? Math.max(1, st.nap) : (T === 'corte' ? 0 : st.nap);
     for (let i = 1; i <= 3; i++) v('sc_z' + i, i <= nUse);
     v('sc_incl', muro && st.nap > 0 && st.apoyo === 'anclaje'); v('sc_sh', z); v('sc_Dmin', T !== 'corte');
-    v('sc_estado', muro); v('sc_usarC', muro && st.estado === 'activo'); v('sc_FScorte', T === 'corte' || T === 'socalzado'); v('sc_FSp', T !== 'corte'); v('sc_fD', muro && st.nap === 0);
+    v('sc_estado', muro); v('sc_usarC', muro && st.estado === 'activo'); v('sc_FScorte', T === 'corte' || T === 'socalzado'); v('sc_FSp', muro && st.nap <= 1); v('sc_fD', muro && st.nap === 0);
     v('sc_peck', z); v('sc_kPeck', z && st.peck === 'arcilla');
+    v('sc_fondo', T !== 'corte'); v('sc_suFondo', T !== 'corte' && st.fondo); v('sc_FSfondo', T !== 'corte' && st.fondo);
+    container.querySelectorAll('input[data-sug]').forEach(inp => { const n = container.querySelector('.sc-sug[data-for="' + inp.id + '"]'); if (!n) return; const mod = String(inp.value).trim().replace('.', ',') !== inp.dataset.sug; n.style.color = mod ? '#b45309' : ''; n.querySelector('b').textContent = inp.dataset.sug + (mod ? ' (valor cambiado por el usuario)' : ''); });
     v('sc_pisos', st.vecino); v('sc_qVec', st.vecino); v('sc_bVec', st.vecino); v('sc_N', muro); v('sc_qadm', muro);
     v('sc_sismo', T !== 'corte'); v('sc_zona', st.sismo && T !== 'corte'); v('sc_deq', st.sismo && T !== 'corte'); v('sc_sueloA', st.sismo && st.deq > 0 && T !== 'corte'); v('sc_sueloMon', T !== 'corte');
     ['sc_fc', 'sc_fy', 'sc_rec', 'sc_gc'].forEach(id => v(id, muro));
@@ -63320,7 +63330,6 @@ function renderSoCalzado(container) {
       if (R.esquema !== 'multiApoyo') { r('Ficha calculada D (m)', n2(R.Dcalc, 2)); if (R.esquema === 'voladizo') r('Ficha de diseño D·' + n2(R.fD, 2) + ' (m)', n2(R.Ddis, 2)); }
       if (st.tipo === 'zanja') {
         R.apo.forEach((o, i) => r(`Puntal ${i + 1} (z = ${n2(o.z, 2)} m): fuerza por puntal, estática · con sismo (kN)`, `${kt(o.Fst)} · ${kt(o.Feq)}`));
-        r('Reacción en el fondo, estática · con sismo (kN/m)', `${n2(R.multi.Rb.st, 1)} · ${n2(R.multi.Rb.eq, 1)}`);
         r('Momento máximo en el tablero, servicio (kN·m/m)', kt(R.Mser, 2));
         r('Módulo resistente requerido (cm³/m) · espesor equivalente de tablero (mm)', R.Sreq != null ? `${n2(R.Sreq, 0)} · ${n2(R.tReq, 0)}` : 'Ingrese la tensión admisible del tablero');
       } else {
@@ -63331,7 +63340,7 @@ function renderSoCalzado(container) {
           r(`Apoyo ${i + 1} (z = ${n2(o.z, 2)} m): fuerza horizontal estática · con sismo (kN)`, `${kt(o.Fst)} · ${kt(o.Feq)}`);
           if (o.PyReq != null) r(`Anclaje ${i + 1}: Pe · Peq a lo largo del tendón · Py requerida · Pu requerida (kN)`, `${n2(o.Pe, 1)} · ${n2(o.Peq, 1)} · ${n2(o.PyReq, 1)} · ${n2(o.PuReq, 1)}`);
         });
-        if (R.multi) r('Reacción en el fondo, estática · con sismo (kN)', `${n2(R.multi.Rb.st, 1)} · ${n2(R.multi.Rb.eq, 1)}`);
+        if (R.multi) r('Ficha bajo el fondo', st.Dmin ? n2(st.Dmin, 2) + ' m (proyectada; el método asigna el tramo bajo el último apoyo como voladizo)' : 'No requerida por el método: el tramo bajo el último apoyo trabaja como voladizo');
         r('Mu cara contra terreno · cara excavación (kN·m)', `${n2(R.Mu.terreno, 1)} · ${n2(R.Mu.exc, 1)}`);
         r('Vu (kN) · φVc (kN)', `${n2(R.Vu, 1)} · ${n2(R.phiVc, 1)}`);
         r(`As mínima (${R.AsMinRef}) (cm²)`, n2(R.AsMin / 100, 2));
@@ -63340,7 +63349,7 @@ function renderSoCalzado(container) {
         if (R.AvS) r('Estribos requeridos Av/s (mm²/m)', n2(R.AvS, 0));
         if (R.Nv != null) r('Carga vertical en la base · tensión de contacto', `${kt(R.Nv, 1)} · ${n2(R.sigBase, 1)} kPa`);
       }
-      esfH = `<table class="results"><tr><th>Resultado ${esc(ancho)}</th><th class="num">Valor</th></tr>${rows.join('')}</table>` + (st.tipo === 'zanja' ? `<p class="note">Puntales: fuerza = reacción por metro × separación horizontal. Tablero verificado como viga articulada en cada puntal (voladizo superior).</p>` : `<p class="note">Mu = máx(1,6·H; 1,6·H + 1,0·E), con E = incremento sísmico (ACI 318-19 5.3.1 y 5.3.8 a). Armadura propuesta con diámetros comerciales NCh204${st.tipo === 'pila' ? ' y separación libre ≥ máx(25 mm, ø)' : ' y separaciones de 10 a 25 cm'}.</p>`);
+      esfH = `<table class="results"><tr><th>Resultado ${esc(ancho)}</th><th class="num">Valor</th></tr>${rows.join('')}</table>` + (st.tipo === 'zanja' ? `<p class="note">Puntales: fuerza = reacción por metro × separación horizontal. Método de las articulaciones: tablero articulado en cada puntal excepto el superior y el inferior, que trabajan como voladizos (Sitharam 2013, §6.4.1).</p>` : `<p class="note">Mu = máx(1,6·H; 1,6·H + 1,0·E), con E = incremento sísmico (ACI 318-19 5.3.1 y 5.3.8 a). Armadura propuesta con diámetros comerciales NCh204${st.tipo === 'pila' ? ' y separación libre ≥ máx(25 mm, ø)' : ' y separaciones de 10 a 25 cm'}.</p>`);
     }
     $('sc_esf').innerHTML = esfH;
     const verRows = R.chk.map(c => `<tr><td>${esc(c.nom)}<br><span class="note">${esc(c.ref)}${c.txt ? ' — ' + esc(c.txt) : ''}</span></td><td class="num">${c.val == null ? '—' : n2(c.val, 2)}</td><td class="num">${c.lim == null ? '—' : n2(c.lim, 2)}</td><td>${estChip(c.est)}</td></tr>`).join('');
@@ -63349,7 +63358,7 @@ function renderSoCalzado(container) {
     const estado = nNC ? 'NO CUMPLE' : nEst ? 'CUMPLE CON ESTRIBOS' : 'CUMPLE';
     const cls = nNC ? 'bad' : nEst ? 'warn' : 'ok';
     const txt = nNC ? `${nNC} verificación(es) no cumplen.` : 'Conforme con las verificaciones de esta planilla.';
-    $('sc_res').innerHTML = `<div class="global-verdict ${cls}"><span class="label">${esc({ corte: 'CORTE SIN ENTIBAR', socalzado: 'SOCALZADO', pila: 'PILAS', zanja: 'ENTIBACIÓN DE ZANJA' }[st.tipo])}</span><span class="label">${estado}</span></div><p class="note" style="margin-top:.4rem">${esc(txt)} Napa, sifonamiento, levantamiento de fondo, estabilidad global y deformaciones se verifican aparte (NCh3206 6.2.1 y 6.3).</p>`;
+    $('sc_res').innerHTML = `<div class="global-verdict ${cls}"><span class="label">${esc({ corte: 'CORTE SIN ENTIBAR', socalzado: 'SOCALZADO', pila: 'PILAS', zanja: 'ENTIBACIÓN DE ZANJA' }[st.tipo])}</span><span class="label">${estado}</span></div><p class="note" style="margin-top:.4rem">${esc(txt)} ${st.fondo && st.tipo !== 'corte' ? 'Napa, sifonamiento, estabilidad global y deformaciones' : 'Napa, sifonamiento, levantamiento de fondo, estabilidad global y deformaciones'} se verifican aparte (NCh3206 6.2.1 y 6.3).</p>`;
     imprimir(st, R, estado, txt);
   }
   function imprimir(st, R, estado, txt) {
@@ -63364,7 +63373,7 @@ function renderSoCalzado(container) {
       ${row('Suelo: γ (kN/m³) · φ (°) · c (kPa)', xn(st.gam, 1) + ' · ' + xn(st.phi, 1) + ' · ' + xn(st.c, 1))}
       ${row('qu (kPa)', st.qu != null ? xn(st.qu, 1) : 'calculada 2·c·tan(45°+φ/2) = ' + xn(R.qu, 1))}
       ${st.tipo === 'socalzado' || st.tipo === 'pila' ? row('Empuje del muro', $('sc_estado').selectedOptions[0].text + (st.estado === 'activo' && st.usarC ? ', con cohesión' : '')) : ''}
-      ${st.tipo !== 'corte' ? row('FS sobre el pasivo', xn(st.FSp, 2)) : ''}${st.tipo === 'corte' || st.tipo === 'socalzado' ? row('FS del corte (NCh349)', xn(st.FScorte, 2)) : ''}
+      ${(st.tipo === 'socalzado' || st.tipo === 'pila') && st.nap <= 1 ? row('FS sobre el pasivo', xn(st.FSp, 2)) : ''}${st.fondo && st.tipo !== 'corte' ? row('FS mínimo contra levantamiento del fondo', xn(st.FSfondo, 2)) : ''}${st.tipo === 'corte' || st.tipo === 'socalzado' ? row('FS del corte (NCh349)', xn(st.FScorte, 2)) : ''}
       ${row('Sobrecarga', (st.vecino ? 'Vecino ' + xn(st.pisos, 0) + ' pisos, b = ' + xn(st.bVec, 2) + ' m; ' : '') + (st.calle ? 'calle 12 kPa; ' : '') + 'otra ' + xn(st.qOtra, 1) + ' kPa → q = ' + xn(R.q, 1) + ' kPa')}
       ${row('Sismo', st.sismo ? $('sc_zona').selectedOptions[0].text + '; ' + $('sc_deq').selectedOptions[0].text + (st.deq > 0 ? '; ' + SC_ALFA[st.sueloA].n : '') : 'No incluido')}
       ${st.tipo === 'socalzado' || st.tipo === 'pila' ? row("Hormigón f'c · acero fy (MPa) · recubrimiento (mm)", xn(st.fc, 0) + ' · ' + xn(st.fy, 0) + ' · ' + xn(st.rec, 0)) : ''}
@@ -63376,7 +63385,7 @@ function renderSoCalzado(container) {
     const hip = ['Suelo homogéneo con los parámetros del Estudio de Mecánica de Suelos; sin napa freática.', 'Sobrecargas uniformes en toda la altura (K·q), con los mínimos de NCh3206 6.1.5 y 6.1.6.', 'Incremento sísmico por Mononobe-Okabe con kh = Cs (NCh3206 6.1.3 y Anexo A), distribuido según 6.1.2.', 'Pasivo de Rankine bajo el fondo reducido por el FS indicado.', 'Hormigón armado según ACI 318-19 (NCh430 remite a ACI 318); Mu = máx(1,6·H; 1,6·H + 1,0·E).']
       .concat(R.av);
     const hipHtml = `<div class="xlsx-section">HIPÓTESIS Y OBSERVACIONES</div><table class="xlsx-table"><tbody>${hip.map(h => `<tr class="xlsx-desc-row"><td colspan="5">${esc(h)}</td></tr>`).join('')}</tbody></table>`;
-    const res = `<div class="xlsx-section">RESULTADO: ${esc(estado)}</div><table class="xlsx-table"><tbody><tr class="xlsx-desc-row"><td colspan="5">${esc(txt)} Napa, sifonamiento, levantamiento de fondo, estabilidad global y deformaciones se verifican aparte (NCh3206 6.2.1 y 6.3).</td></tr></tbody></table>`;
+    const res = `<div class="xlsx-section">RESULTADO: ${esc(estado)}</div><table class="xlsx-table"><tbody><tr class="xlsx-desc-row"><td colspan="5">${esc(txt)} ${st.fondo && st.tipo !== 'corte' ? 'Napa, sifonamiento, estabilidad global y deformaciones' : 'Napa, sifonamiento, levantamiento de fondo, estabilidad global y deformaciones'} se verifican aparte (NCh3206 6.2.1 y 6.3).</td></tr></tbody></table>`;
     const calc = `<div class="xlsx-title-bar">CÁLCULO — SOCALZADOS Y ENTIBACIONES (NCh3206.Of2010)</div><div class="xlsx-section">1. Empujes</div>${tab(emp)}${esf.length ? `<div class="xlsx-section">2. Esfuerzos, apoyos y armadura</div>${tab(esf)}` : ''}<div class="xlsx-section">3. Verificaciones</div>${ver}${hipHtml}${res}`;
     const resum = `<div class="xlsx-title-bar">RESUMEN</div>${esf.length ? tab(esf) : ''}<div class="xlsx-section">Verificaciones</div>${ver}${res}`;
     xlsxSetPrintSheets(datos, calc, resum);
