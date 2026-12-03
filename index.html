@@ -51834,9 +51834,25 @@ const INF_TIPOS = ['Informe técnico', 'Informe de inspección', 'Informe de rev
    - sin informe: ING indica él mismo los parámetros (campos ms_*), que el documento declara como proporcionados por el proyectista.
    Campos planos de texto (ms_*) para que encargo.json, informe_mesa.json y el .json guardado los lleven sin cambios. */
 const INF_MS_DEF = {ms_con:'si', ms_ubicacion:'', ms_suelo:'', ms_sello:'', ms_qadmE:'', ms_qadmS:'', ms_napa:'', ms_sismo:'',
-  ms_mej:'si', ms_mejMat:'', ms_mejEsp:'', ms_mejCapa:'', ms_mejComp:'', ms_mejSobre:'', ms_obs:''};
+  ms_mej:'si', ms_mejMat:'', ms_mejEsp:'', ms_mejCapa:'', ms_mejComp:'', ms_mejSobre:'', ms_obs:'', ms_cad:''};
 const INF_MS_COMP = ['95 % de la DMCS, Proctor modificado (NCh1534/2)', '80 % de densidad relativa (NCh1726)', 'Otro (indicar en otras indicaciones)'];
 function infEsMS(I) { return I && I.tipo === INF_MS; }
+/* Resumen CAD (ING, 2026-12-03): además del Word/PDF, Claude deja RESUMEN_CAD.txt en la carpeta del encargo con lo esencial
+   para la nota del plano (sello, tensiones, mejoramiento, procedimiento). La Mesa lo muestra con «📋 Copiar resumen CAD»;
+   en AutoCAD, Ctrl+V de texto plano crea un MText. Se guarda en I.ms_cad para que viaje en el .json del informe. */
+const INF_MS_CAD = 'RESUMEN_CAD.txt';
+const INF_MS_CAD_REGLAS = [
+  'Resumen CAD: deja además, en la carpeta del encargo, el archivo ' + INF_MS_CAD + ' (texto plano UTF-8) para pegar como nota en un plano de AutoCAD. Contenido, muy compacto y solo lo esencial, con los mismos valores del informe:',
+  '  SELLO DE FUNDACIÓN: nivel o profundidad y estrato de apoyo.',
+  '  TENSIONES ADMISIBLES: estática y sísmica.',
+  '  MEJORAMIENTO: material, espesor, sobreancho, capas y compactación (nada más).',
+  '  PROCEDIMIENTO: pasos numerados, una línea cada uno.',
+  '  Datos faltantes: si un dato no aparece en los antecedentes, se omite su línea; en este resumen nunca se escribe «no informado» ni «no indicado». Única excepción: si no se indica el sobreancho del mejoramiento, escribir «SOBREANCHO: 50 CM» (criterio de ING Estructural).',
+  '  Reglas: MAYÚSCULAS; títulos de cada bloque en su propia línea; líneas de 60 caracteres como máximo; solo guiones o números como viñetas (sin símbolos especiales); escribir «kgf/cm2» (las fuentes SHX de AutoCAD no tienen «²»); unas 20 a 25 líneas en total; sin encabezado de proyecto ni firma.'];
+function infMSCadPedido(nom) {
+  return ['En el encargo ' + nom + ' (' + INF_RAIZ_PC + '\\Encargos\\' + nom + '), a partir del informe de mecánica de suelos ya elaborado:', ''].concat(INF_MS_CAD_REGLAS,
+    ['', 'No cambies el Word ni el PDF. Si te pido correcciones, sobrescribe ' + INF_MS_CAD + ' con el mismo nombre.']).join('\n');
+}
 function infMSFaltan(I, ADJ) {
   if (I.ms_con !== 'no') return (ADJ || []).length ? '' : 'Adjunte en Antecedentes el informe de mecánica de suelos (PDF), o elija «No tengo informe».';
   const f = [['ms_sello', 'profundidad del sello de fundación'], ['ms_qadmE', 'tensión admisible estática']].filter(([k]) => !String(I[k] || '').trim()).map(x => x[1]);
@@ -51887,7 +51903,7 @@ function infEncargoMS(I, ant) {
                          : 'no agregar valores que no estén arriba; lo que falte se escribe «no indicado». Los pasos del procedimiento se apoyan en las normas que se citen (p. ej. NCh1534/2, NCh1726), sin inventar exigencias numéricas.'),
      'Unidades: tensiones en kgf/cm², profundidades y cotas en m, densidades en tf/m³.',
      'Formato: hoja tipo de ING Estructural (skill formato-ing) SIN portada aparte: encabezado con logo y datos del proyecto, pie, Arial y firma de J. Germán Aguilera Hafner (isotipo a la izquierda de «ING Estructural»). Máximo 2 hojas en total, incluida la firma; la firma nunca queda sola en la última hoja. Entregar en Word y PDF.',
-     'En español, tono profesional directo.', '']);
+     'En español, tono profesional directo.', ''], INF_MS_CAD_REGLAS, ['']);
 }
 function infHoy() { const d = new Date(); return String(d.getDate()).padStart(2, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + d.getFullYear(); }
 function infDef() { return Object.assign({codigo:'', mandante:'', proyecto:'', tipo:INF_TIPOS[0], titulo:'', rev:'A', fecha:infHoy(), pedido:'', antecedentes:''}, INF_MS_DEF); }
@@ -52033,7 +52049,8 @@ function infPrompt(I, ADJ, nom) {
   return ['Elabora el encargo ' + nom + ' (skill elaborar-encargo).',
     'Carpeta del encargo: ' + INF_RAIZ_PC + '\\Encargos\\' + nom + ' (antecedentes en la subcarpeta antecedentes\\).',
     'Al terminar, deja el Word y el PDF del informe también en esa misma carpeta del encargo (además de la Bandeja con su ficha), para que la Mesa de Cálculo los cargue.',
-    'Si después te pido correcciones en este mismo chat, deja el Word y el PDF corregidos otra vez en esa carpeta del encargo y en la Bandeja, con el MISMO nombre (sobrescribe; no crees otra versión ni otro archivo), salvo que te pida una nueva revisión. La Mesa recarga sola la versión corregida.',
+    'Si después te pido correcciones en este mismo chat, deja el Word y el PDF corregidos otra vez en esa carpeta del encargo y en la Bandeja, con el MISMO nombre (sobrescribe; no crees otra versión ni otro archivo), salvo que te pida una nueva revisión. La Mesa recarga sola la versión corregida.'
+      + (infEsMS(I) ? ' Lo mismo con ' + INF_MS_CAD + ': corrígelo junto con el informe, con el mismo nombre.' : ''),
     '', infEncargo(I, ADJ)].join('\n');
 }
 function infTieneDatos(I, ACT) { return !!((ACT && ACT.carpeta) || ['pedido', 'titulo', 'antecedentes'].some(k => String(I[k] || '').trim())); }
@@ -52512,9 +52529,9 @@ function renderInformes(container, interno) {
     const emb = infDocsDeLista(await infEmbCargar());
     if (!document.body.contains(B)) return;
     DOCS_CTX = {raiz:null, h:null};
-    const verEmb = nota => { P.style.display = ''; B.innerHTML = `<div style="margin-bottom:.4rem">${nota}</div>` + emb.map(docHtml).join(''); docEventos(B, emb); };
+    const verEmb = nota => { P.style.display = ''; B.innerHTML = `<div style="margin-bottom:.4rem">${nota}</div>` + emb.map(docHtml).join(''); docEventos(B, emb); cadPintar(false); };
     const notaEmb = 'Documentos guardados dentro del archivo del informe' + (FS_ARCHIVO.informes ? ' (<b>' + esc(FS_ARCHIVO.informes.nombre) + '</b>)' : '') + '.';
-    if (!ACT || !ACT.carpeta) { if (emb.length) verEmb(notaEmb); else P.style.display = 'none'; return; }
+    if (!ACT || !ACT.carpeta) { if (emb.length || I.ms_cad) verEmb(notaEmb); else P.style.display = 'none'; return; }
     P.style.display = '';
     const cab = `<div style="margin-bottom:.4rem">Encargo <b>${esc(ACT.carpeta)}</b> (Documentos\\Archivo ING\\Encargos).</div>`;
     let raiz = null; try { raiz = await infCarpetaArchivo(false); } catch (e) {}
@@ -52532,6 +52549,27 @@ function renderInformes(container, interno) {
     B.innerHTML = cab + (docs.length ? docs.map(docHtml).join('')
       : '<span style="color:#b54708;font-weight:600">⏳ Claude aún no entrega el informe de este encargo.</span> Cuando esté listo, sus archivos aparecen aquí para verlos y guardarlos donde quiera.');
     docEventos(B, docs);
+    { const t = (await infLeerTexto(h, INF_MS_CAD)).replace(/^\uFEFF/, '').trim();   // resumen CAD que deja Claude (vuelve a leerse en cada revisión: las correcciones lo sobrescriben)
+      if (t && t !== I.ms_cad) { I.ms_cad = t; infSave(I); } }
+    if (!ACT || !document.body.contains(B)) return;
+    cadPintar(docs.some(d => d.archivos.pdf || d.archivos.docx));
+  }
+  // Resumen CAD del informe de mecánica de suelos: texto para pegar en AutoCAD (Ctrl+V → MText)
+  function cadPintar(hayInforme) {
+    const B = $q('#inf_docs'); if (!B) return;
+    const t = String(I.ms_cad || '').trim();
+    if (!t && !(infEsMS(I) && hayInforme && ACT && ACT.carpeta)) return;
+    const box = document.createElement('div');
+    box.style.cssText = 'margin-top:.7rem;padding:.55rem .7rem;border:1px solid color-mix(in srgb, var(--logo2, #0060c1) 35%, transparent);border-radius:6px';
+    box.innerHTML = t
+      ? `<div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap"><b>Resumen CAD</b><button type="button" class="btn-add" id="inf_cadCopiar" style="margin-top:0;background:var(--accent, #0060C1);color:#fff;border-style:solid;font-weight:700">📋 Copiar resumen CAD</button><span class="note" style="margin:0">En AutoCAD: Ctrl+V en el plano (queda como texto múltiple).</span></div>
+         <pre style="white-space:pre;overflow:auto;font-size:.78rem;margin:.45rem 0 0;padding:.5rem;background:var(--panel-2, rgba(0,0,0,.03));border:1px solid var(--line, #ddd);border-radius:5px;max-height:20rem">${esc(t)}</pre>`
+      : `<b>Resumen CAD</b> <span style="color:var(--ink-muted)">— este informe se elaboró sin el resumen para el plano.</span> <button type="button" class="btn-add" id="inf_cadPedir" style="margin-top:0">📋 Copiar pedido de resumen CAD</button><div class="note" style="margin:.3rem 0 0">Péguelo en el mismo chat de Claude donde se elaboró el informe; el resumen aparece aquí solo.</div>`;
+    B.appendChild(box);
+    const c = box.querySelector('#inf_cadCopiar');
+    if (c) c.onclick = async () => fsToast(await infCopiar(t.replace(/\r?\n/g, '\r\n')) ? 'Resumen CAD copiado: en AutoCAD presione Ctrl+V.' : 'No se pudo copiar: seleccione el texto del recuadro y cópielo.');
+    const q = box.querySelector('#inf_cadPedir');
+    if (q) q.onclick = async () => { const ok = await infCopiar(infMSCadPedido(ACT.carpeta)); fsToast(ok ? 'Pedido copiado: péguelo en Claude con Ctrl+V.' : 'No se pudo copiar.'); if (ok) infAbrirClaude(); };
   }
   // abre un encargo en la planilla: sus datos, sus antecedentes y el nombre del informe
   async function abrirEncargo(raiz, e) {
@@ -52599,7 +52637,7 @@ function renderInformes(container, interno) {
         if (ACT && ACT.carpeta) { try { const h0 = await enc.getDirectoryHandle(ACT.carpeta); let hecho = false;
           for await (const [n0, x0] of h0.entries()) if (x0.kind === 'file' && /^HECHO.*\.txt$/i.test(n0)) hecho = true;
           const j0 = JSON.parse(await infLeerTexto(h0, 'encargo.json'));
-          if (!hecho && ['pedido', 'titulo', 'tipo', 'codigo', 'antecedentes'].concat(Object.keys(INF_MS_DEF)).every(k => String(j0[k] || '').trim() === String(I[k] || '').trim())
+          if (!hecho && ['pedido', 'titulo', 'tipo', 'codigo', 'antecedentes'].concat(Object.keys(INF_MS_DEF).filter(k => k !== 'ms_cad')).every(k => String(j0[k] || '').trim() === String(I[k] || '').trim())
             && (j0.antecedentesArchivos || []).length === ADJ.length) previo = ACT.carpeta; } catch (e) {} }
         if (previo) {
           const prompt = infPrompt(I, ADJ, previo); INF_PROMPT = prompt;
