@@ -51826,9 +51826,71 @@ async function archMemoria(archivos, P, extra) {
       descarga su ficha .txt para dejarlo en Documentos\Archivo ING\Bandeja.
    ========================================================================= */
 const INF_LS = 'mesaInforme.v1';
-const INF_TIPOS = ['Informe técnico', 'Informe de inspección', 'Informe de revisión', 'Carta / oficio', 'Minuta', 'Otro documento'];
+const INF_MS = 'Informe de mecánica de suelos';
+const INF_TIPOS = ['Informe técnico', 'Informe de inspección', 'Informe de revisión', INF_MS, 'Carta / oficio', 'Minuta', 'Otro documento'];
+/* Informe de mecánica de suelos (ING, 2026-12-03): resumen de 2 hojas como máximo con lo que la obra necesita (sello de
+   fundación, tensiones admisibles, mejoramiento y su procedimiento, niveles). Dos modalidades:
+   - con informe: ING adjunta el informe de mecánica de suelos en Antecedentes y Claude extrae de él cada dato, citando sección/página;
+   - sin informe: ING indica él mismo los parámetros (campos ms_*), que el documento declara como proporcionados por el proyectista.
+   Campos planos de texto (ms_*) para que encargo.json, informe_mesa.json y el .json guardado los lleven sin cambios. */
+const INF_MS_DEF = {ms_con:'si', ms_ubicacion:'', ms_suelo:'', ms_sello:'', ms_qadmE:'', ms_qadmS:'', ms_napa:'', ms_sismo:'',
+  ms_mej:'si', ms_mejMat:'', ms_mejEsp:'', ms_mejCapa:'', ms_mejComp:'', ms_mejSobre:'', ms_obs:''};
+const INF_MS_COMP = ['95 % de la DMCS, Proctor modificado (NCh1534/2)', '80 % de densidad relativa (NCh1726)', 'Otro (indicar en otras indicaciones)'];
+function infEsMS(I) { return I && I.tipo === INF_MS; }
+function infMSFaltan(I, ADJ) {
+  if (I.ms_con !== 'no') return (ADJ || []).length ? '' : 'Adjunte en Antecedentes el informe de mecánica de suelos (PDF), o elija «No tengo informe».';
+  const f = [['ms_sello', 'profundidad del sello de fundación'], ['ms_qadmE', 'tensión admisible estática']].filter(([k]) => !String(I[k] || '').trim()).map(x => x[1]);
+  return f.length ? 'Indique la ' + f.join(' y la ') + '.' : '';
+}
+function infEncargoMS(I, ant) {
+  const v = k => String(I[k] || '').trim(), con = I.ms_con !== 'no';
+  const cab = [
+    'ENCARGO DE INFORME DE MECÁNICA DE SUELOS (RESUMEN PARA OBRA) — ING Estructural', '',
+    'Título: ' + (I.titulo || '(proponer: «Resumen de mecánica de suelos – <proyecto>»)'),
+    'Proyecto POWER: ' + ([I.codigo, I.mandante, I.proyecto].filter(Boolean).join(' · ') || '(sin proyecto)'),
+    'Ubicación: ' + (v('ms_ubicacion') || (con ? '(tomarla del informe de mecánica de suelos)' : '(no indicada)')),
+    'Revisión: ' + (I.rev || '0') + ' · Fecha: ' + I.fecha, ''];
+  const contenido = [
+    'Contenido, en este orden:',
+    '1. Identificación: proyecto, ubicación, mandante' + (con ? ' e informe fuente (empresa, autor, número, fecha y revisión).' : '.'),
+    '2. Suelo de fundación: estratigrafía resumida, napa freática y clasificación sísmica del suelo (NCh433 / DS 61).',
+    '3. Sello de fundación: profundidad o cota, estrato de apoyo y condición para recibirlo.',
+    '4. Tensiones admisibles: estática y sísmica (kgf/cm²), con las condiciones a que se asocian (ancho, profundidad, asentamientos) cuando estén indicadas.',
+    '5. Mejoramiento de suelo: cuándo se requiere, material, espesor, sobreancho respecto de la fundación, espesor de capas y compactación exigida.',
+    '6. Procedimiento de ejecución del mejoramiento, paso a paso: excavación y escarpe, recepción del sello, retiro de material inadecuado, colocación por capas, humectación, compactación, control de densidad y recepción.',
+    '7. Niveles: cota o profundidad de excavación, de sello, de mejoramiento y de fundación (cuadro o esquema simple).',
+    '8. Excavaciones, taludes, agotamiento de napa y demás restricciones o recomendaciones.', ''];
+  const datos = [
+    'Datos indicados por el proyectista (únicos valores a usar):',
+    '- Suelo de fundación: ' + (v('ms_suelo') || 'no indicado'),
+    '- Profundidad del sello de fundación: ' + (v('ms_sello') ? v('ms_sello') + ' m bajo el terreno natural' : 'no indicada'),
+    '- Tensión admisible estática: ' + (v('ms_qadmE') ? v('ms_qadmE') + ' kgf/cm²' : 'no indicada'),
+    '- Tensión admisible sísmica: ' + (v('ms_qadmS') ? v('ms_qadmS') + ' kgf/cm²' : 'no indicada'),
+    '- Napa freática: ' + (v('ms_napa') || 'no indicada'),
+    '- Clasificación sísmica del suelo (DS 61): ' + (v('ms_sismo') || 'no indicada'),
+    I.ms_mej === 'no' ? '- Mejoramiento de suelo: no se considera.' : [
+      '- Mejoramiento de suelo con estabilizado:',
+      '    Material: ' + (v('ms_mejMat') || 'estabilizado granular (características no indicadas)'),
+      '    Espesor total: ' + (v('ms_mejEsp') ? v('ms_mejEsp') + ' m' : 'no indicado'),
+      '    Espesor de capas compactadas: ' + (v('ms_mejCapa') ? v('ms_mejCapa') + ' cm' : 'no indicado'),
+      '    Compactación: ' + (v('ms_mejComp') || 'no indicada'),
+      '    Sobreancho respecto de la fundación (por lado): ' + (v('ms_mejSobre') ? v('ms_mejSobre') + ' m' : 'no indicado')].join('\n'),
+    '- Otras indicaciones: ' + (v('ms_obs') || 'ninguna'), ''];
+  return cab.concat(
+    ['Lo que necesito:',
+     con ? 'Con el informe de mecánica de suelos que adjunto, elaborar un informe RESUMIDO de 2 hojas como máximo con las indicaciones que la obra necesita para fundar.'
+         : 'No hay informe de mecánica de suelos. Elaborar un informe RESUMIDO de 2 hojas como máximo con las indicaciones para fundar, usando SOLO los datos que indico abajo. El documento debe decir expresamente que los parámetros los proporcionó el proyectista y no provienen de un estudio de mecánica de suelos.',
+     ''], contenido, con ? [] : datos,
+    v('pedido') ? ['Indicaciones adicionales:', v('pedido'), ''] : [],
+    ['Antecedentes que adjunto en este chat (archivos y notas):', ant.length ? ant.map(a => '- ' + a).join('\n') : '- (ninguno)', '',
+     'Criterio: ' + (con ? 'cada dato sale del informe de mecánica de suelos, citando su sección o página; lo que el informe no indique se escribe «no informado», sin suponerlo.'
+                         : 'no agregar valores que no estén arriba; lo que falte se escribe «no indicado». Los pasos del procedimiento se apoyan en las normas que se citen (p. ej. NCh1534/2, NCh1726), sin inventar exigencias numéricas.'),
+     'Unidades: tensiones en kgf/cm², profundidades y cotas en m, densidades en tf/m³.',
+     'Formato: hoja tipo de ING Estructural (skill formato-ing) SIN portada aparte: encabezado con logo y datos del proyecto, pie, Arial y firma de J. Germán Aguilera Hafner (isotipo a la izquierda de «ING Estructural»). Máximo 2 hojas en total, incluida la firma; la firma nunca queda sola en la última hoja. Entregar en Word y PDF.',
+     'En español, tono profesional directo.', '']);
+}
 function infHoy() { const d = new Date(); return String(d.getDate()).padStart(2, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + d.getFullYear(); }
-function infDef() { return {codigo:'', mandante:'', proyecto:'', tipo:INF_TIPOS[0], titulo:'', rev:'A', fecha:infHoy(), pedido:'', antecedentes:''}; }
+function infDef() { return Object.assign({codigo:'', mandante:'', proyecto:'', tipo:INF_TIPOS[0], titulo:'', rev:'A', fecha:infHoy(), pedido:'', antecedentes:''}, INF_MS_DEF); }
 function infLoad() { try { return Object.assign(infDef(), JSON.parse(localStorage.getItem(INF_LS) || 'null') || {}); } catch (e) { return infDef(); } }
 function infSave(I) { try { localStorage.setItem(INF_LS, JSON.stringify(I)); } catch (e) {} }
 function infFicha(I) {
@@ -51838,6 +51900,9 @@ function infFicha(I) {
 function infEncargo(I, adj) {
   const ant = (adj || []).map(f => f.name + ' (' + Math.max(1, Math.round(f.size / 1024)).toLocaleString('es-CL') + ' kB)')
     .concat(String(I.antecedentes || '').split('\n').map(s => s.trim()).filter(Boolean));
+  if (infEsMS(I)) return infEncargoMS(I, ant).concat([
+    'Al terminar: dejar el PDF (y el Word) en C:\\Users\\German\\Documents\\Archivo ING\\Bandeja, cada uno con su ficha <archivo>.txt, para que entre a Archivo ING como Informe vinculado al proyecto:',
+    infFicha(I)]).join('\n');
   return [
     'ENCARGO DE ' + I.tipo.toUpperCase() + ' — ING Estructural',
     '',
@@ -52206,6 +52271,40 @@ function renderInformes(container, interno) {
   }
   const avisoPrevio = !interno && infTieneDatos(I, ACT);   // al entrar a la planilla con datos de un informe anterior
   const nomInf = () => infNomInf(I, ACT);
+  // Informe de mecánica de suelos: modalidad (con / sin informe) y datos genéricos que indica ING
+  const msBloque = () => {
+    const c = (lbl, k, u, ph) => `<div class="field"><label>${lbl}${u ? ' <span style="color:var(--ink-muted)">(' + u + ')</span>' : ''}</label><input type="text" data-inf="${k}" data-noupper value="${esc(I[k] || '')}" placeholder="${esc(ph || '')}" style="width:9rem;max-width:100%"></div>`;
+    const ancho = (lbl, k, ph) => `<div class="field" style="grid-column:1/-1"><label>${lbl}</label><input type="text" data-inf="${k}" data-noupper value="${esc(I[k] || '')}" placeholder="${esc(ph || '')}" style="width:100%;max-width:620px;text-align:left"></div>`;
+    const radio = (k, val, txt) => `<label style="display:inline-flex;gap:.3rem;align-items:center;margin-right:1rem;font-weight:400;cursor:pointer"><input type="radio" name="${k}" data-inf="${k}" value="${val}"${(I[k] || INF_MS_DEF[k]) === val ? ' checked' : ''}> ${txt}</label>`;
+    return `<div id="inf_ms" style="grid-column:1/-1;max-width:640px;border:1px solid color-mix(in srgb, var(--logo2, #0060c1) 35%, transparent);border-radius:6px;padding:.6rem .8rem">
+      <div style="font-weight:700;margin-bottom:.35rem">Mecánica de suelos</div>
+      <div>${radio('ms_con', 'si', 'Tengo el informe de mecánica de suelos')}${radio('ms_con', 'no', 'No tengo informe: indico yo los datos')}</div>
+      <div class="note" id="inf_msNotaSi" style="margin-top:.35rem">Arrastre el informe de mecánica de suelos (PDF) en «Antecedentes», más abajo. Claude saca de él la ubicación, el sello de fundación, las tensiones admisibles, el mejoramiento y su procedimiento, y los niveles, en un resumen de 2 hojas como máximo.</div>
+      <div id="inf_msGen" style="margin-top:.4rem">
+        <div class="note">Solo los valores que usted escriba van al informe; lo que deje vacío queda como «no indicado».</div>
+        <div class="field-grid">
+          ${ancho('Ubicación', 'ms_ubicacion', 'Dirección, comuna, región')}
+          ${ancho('Suelo de fundación', 'ms_suelo', 'Ej: grava arenosa compacta')}
+          ${c('Profundidad del sello', 'ms_sello', 'm', 'bajo terreno natural')}${c('Tensión admisible estática', 'ms_qadmE', 'kgf/cm²')}${c('Tensión admisible sísmica', 'ms_qadmS', 'kgf/cm²')}
+          ${c('Napa freática', 'ms_napa', 'm', 'o «no detectada»')}
+          <div class="field"><label>Suelo sísmico DS 61</label><select data-inf="ms_sismo">${['', 'A', 'B', 'C', 'D', 'E'].map(t => `<option value="${t}"${t === I.ms_sismo ? ' selected' : ''}>${t || '(no indicar)'}</option>`).join('')}</select></div>
+          <div style="grid-column:1/-1;margin:.3rem 0"><b style="font-weight:600;margin-right:1rem">Mejoramiento con estabilizado</b>${radio('ms_mej', 'si', 'Sí')}${radio('ms_mej', 'no', 'No')}</div>
+          <div id="inf_msMej" style="grid-column:1/-1;display:contents">
+            ${ancho('Material', 'ms_mejMat', 'Ej: estabilizado granular chancado (indique granulometría si la tiene)')}
+            ${c('Espesor total', 'ms_mejEsp', 'm')}${c('Espesor de capas', 'ms_mejCapa', 'cm')}${c('Sobreancho por lado', 'ms_mejSobre', 'm')}
+            <div class="field" style="grid-column:1/-1"><label>Compactación exigida</label><select data-inf="ms_mejComp" style="max-width:420px">${[''].concat(INF_MS_COMP).map(t => `<option value="${esc(t)}"${t === I.ms_mejComp ? ' selected' : ''}>${esc(t || '(no indicar)')}</option>`).join('')}</select></div>
+          </div>
+          <div class="field" style="grid-column:1/-1"><label>Otras indicaciones</label><textarea data-inf="ms_obs" rows="2" style="width:100%;max-width:620px" placeholder="Excavaciones, taludes, agotamiento, restricciones…">${esc(I.ms_obs || '')}</textarea></div>
+        </div>
+      </div>
+    </div>`;
+  };
+  const msVista = () => {
+    const ms = infEsMS(I), con = I.ms_con !== 'no', sh = (s, v) => { const x = container.querySelector(s); if (x) x.style.display = v ? '' : 'none'; };
+    sh('#inf_ms', ms); sh('#inf_msNotaSi', con); sh('#inf_msGen', !con); sh('#inf_msMej', I.ms_mej !== 'no');
+    const m = container.querySelector('#inf_msMej'); if (m && I.ms_mej !== 'no') m.style.display = 'contents';
+    const l = container.querySelector('#inf_pedidoLbl'); if (l) l.textContent = ms ? 'Indicaciones adicionales (opcional)' : 'Lo que necesito';
+  };
   const campo = (lbl, k, ph, ancho) => `<div class="field"${ancho ? ' style="grid-column:1/-1"' : ''}><label>${lbl}</label><input type="text" data-inf="${k}" data-noupper value="${esc(I[k] || '')}" placeholder="${esc(ph || '')}" style="${ancho ? 'width:100%;max-width:620px' : 'width:14rem;max-width:100%'};text-align:left"></div>`;
   container.innerHTML = `
     <div style="margin-bottom:1rem">
@@ -52240,7 +52339,8 @@ function renderInformes(container, interno) {
         <div class="field"><label>Tipo</label><select id="inf_tipo">${INF_TIPOS.map(t => `<option${t === I.tipo ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></div>
         ${campo('Revisión', 'rev')}${campo('Fecha (dd-mm-aaaa)', 'fecha')}
         ${campo('Título (vacío = lo propone Claude)', 'titulo', '', true)}
-        <div class="field" style="grid-column:1/-1"><label>Lo que necesito</label><textarea data-inf="pedido" rows="6" style="width:100%;max-width:620px" placeholder="Objetivo, alcance, lo observado en terreno, preguntas a responder, normas a considerar…">${esc(I.pedido)}</textarea></div>
+        ${msBloque()}
+        <div class="field" style="grid-column:1/-1"><label id="inf_pedidoLbl">Lo que necesito</label><textarea data-inf="pedido" rows="6" style="width:100%;max-width:620px" placeholder="Objetivo, alcance, lo observado en terreno, preguntas a responder, normas a considerar…">${esc(I.pedido)}</textarea></div>
         <div class="field" style="grid-column:1/-1;display:block"><label>Antecedentes (archivos)</label>
           <div id="inf_drop" style="border:2px dashed var(--accent, #0060C1);border-radius:8px;padding:.9rem;text-align:center;max-width:620px;margin-top:.3rem;cursor:pointer">Arrastre aquí fotos, planos, PDF, Word, Excel o correos, o <button type="button" class="btn-add" id="inf_elegir" style="margin-top:0">elija archivos…</button><input type="file" id="inf_adj" multiple hidden></div>
           <div id="inf_adjLista" style="max-width:620px;margin-top:.4rem;font-size:.85rem"></div></div>
@@ -52288,7 +52388,7 @@ function renderInformes(container, interno) {
     const n = nomInf(); $q('#inf_h1').textContent = n ? 'Informe: ' + n : 'Informes';
     const v = FS_ARCHIVO.informes; $q('.inf-archivo').textContent = v ? v.nombre : 'sin guardar';
   };
-  const pintar = () => { $q('#inf_texto').textContent = infEncargo(I, ADJ); infSave(I); pintarCab(); };
+  const pintar = () => { $q('#inf_texto').textContent = infEncargo(I, ADJ); infSave(I); pintarCab(); msVista(); };
   const kB = n => Math.max(1, Math.round(n / 1024)).toLocaleString('es-CL') + ' kB';
   const pintarAdj = () => {
     const tot = ADJ.reduce((a, f) => a + f.size, 0);
@@ -52331,7 +52431,7 @@ function renderInformes(container, interno) {
     }
     if (e.target.id === 'inf_file') archivo = e.target.files[0] || null;
   });
-  $q('#inf_copiar').onclick = async () => { if (!String(I.pedido).trim()) { fsToast('Escriba primero lo que necesita.'); return; } fsToast(await infCopiar(infEncargo(I, ADJ)) ? 'Encargo copiado: péguelo en Claude' + (ADJ.length ? ' y arrastre al chat los ' + ADJ.length + ' archivos de antecedentes.' : '.') : 'No se pudo copiar: seleccione el texto del recuadro y cópielo.'); };
+  $q('#inf_copiar').onclick = async () => { { const f = infEsMS(I) ? infMSFaltan(I, ADJ) : (String(I.pedido).trim() ? '' : 'Escriba primero lo que necesita.'); if (f) { fsToast(f); return; } } fsToast(await infCopiar(infEncargo(I, ADJ)) ? 'Encargo copiado: péguelo en Claude' + (ADJ.length ? ' y arrastre al chat los ' + ADJ.length + ' archivos de antecedentes.' : '.') : 'No se pudo copiar: seleccione el texto del recuadro y cópielo.'); };
   const drop = $q('#inf_drop');
   $q('#inf_elegir').onclick = e => { e.stopPropagation(); $q('#inf_adj').click(); };
   drop.onclick = () => $q('#inf_adj').click();
@@ -52341,7 +52441,7 @@ function renderInformes(container, interno) {
   drop.addEventListener('drop', e => { e.preventDefault(); drop.style.background = ''; if (e.dataTransfer && e.dataTransfer.files.length) agregarAdj(e.dataTransfer.files); });
   $q('#inf_adjLista').addEventListener('click', e => { const b = e.target.closest('[data-adjx]'); if (!b) return; ADJ.splice(+b.dataset.adjx, 1); pintarAdj(); });
   $q('#inf_zip').onclick = async () => {
-    if (!String(I.pedido).trim()) { fsToast('Escriba primero lo que necesita.'); return; }
+    { const f = infEsMS(I) ? infMSFaltan(I, ADJ) : (String(I.pedido).trim() ? '' : 'Escriba primero lo que necesita.'); if (f) { fsToast(f); return; } }
     const tot = ADJ.reduce((a, f) => a + f.size, 0);
     if (tot > 400 * 1024 * 1024) { fsToast('Los antecedentes suman más de 400 MB: adjúntelos directamente en Claude.'); return; }
     const b = $q('#inf_zip'), t0 = b.textContent; b.disabled = true; b.textContent = '⏳ Armando paquete…';
@@ -52488,7 +52588,7 @@ function renderInformes(container, interno) {
     });
   }
   $q('#inf_elaborar').onclick = async () => {
-    if (!String(I.pedido).trim()) { fsToast('Escriba primero lo que necesita.'); return; }
+    { const f = infEsMS(I) ? infMSFaltan(I, ADJ) : (String(I.pedido).trim() ? '' : 'Escriba primero lo que necesita.'); if (f) { fsToast(f); return; } }
     const b = $q('#inf_elaborar'), t0 = b.textContent, st = $q('#inf_encEstado');
     b.disabled = true; b.textContent = '⏳ Guardando encargo…';
     try {
@@ -52499,7 +52599,7 @@ function renderInformes(container, interno) {
         if (ACT && ACT.carpeta) { try { const h0 = await enc.getDirectoryHandle(ACT.carpeta); let hecho = false;
           for await (const [n0, x0] of h0.entries()) if (x0.kind === 'file' && /^HECHO.*\.txt$/i.test(n0)) hecho = true;
           const j0 = JSON.parse(await infLeerTexto(h0, 'encargo.json'));
-          if (!hecho && ['pedido', 'titulo', 'tipo', 'codigo', 'antecedentes'].every(k => String(j0[k] || '').trim() === String(I[k] || '').trim())
+          if (!hecho && ['pedido', 'titulo', 'tipo', 'codigo', 'antecedentes'].concat(Object.keys(INF_MS_DEF)).every(k => String(j0[k] || '').trim() === String(I[k] || '').trim())
             && (j0.antecedentesArchivos || []).length === ADJ.length) previo = ACT.carpeta; } catch (e) {} }
         if (previo) {
           const prompt = infPrompt(I, ADJ, previo); INF_PROMPT = prompt;
