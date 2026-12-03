@@ -51839,31 +51839,41 @@ const INF_TIPOS = ['Informe técnico', 'Informe de inspección', 'Informe de rev
    orgánico» no está en la tabla (sin valor). Mejoramiento: propuesta tipo de ING Estructural (criterio del proyectista, sin valores);
    espesor y compactación los fija el proyectista. */
 const INF_MS_SUELOS = [
-  {n:'Roca dura, roca primitiva', cap:'20 a 25 kgf/cm²',
+  {n:'Roca dura, roca primitiva', qmin:20, cap:'20 a 25 kgf/cm²',
    mej:'No requiere mejoramiento: limpiar el sello de fragmentos sueltos y regularizar con hormigón pobre.'},
-  {n:'Roca blanda (toba, arenisca, caliza, etc.)', cap:'8 a 10 kgf/cm²',
+  {n:'Roca blanda (toba, arenisca, caliza, etc.)', qmin:8, cap:'8 a 10 kgf/cm²',
    mej:'Retirar la roca suelta o alterada hasta roca firme, limpiar el sello y regularizar con hormigón pobre.'},
-  {n:'Tosca o arenisca arcillosa', cap:'5 a 8 kgf/cm²',
+  {n:'Tosca o arenisca arcillosa', qmin:5, cap:'5 a 8 kgf/cm²',
    mej:'Limpiar el sello, retirar el material alterado y protegerlo de la humedad; regularizar con hormigón pobre.'},
-  {n:'Grava conglomerada dura', cap:'5 a 7 kgf/cm²',
+  {n:'Grava conglomerada dura', qmin:5, cap:'5 a 7 kgf/cm²',
    mej:'Normalmente no requiere mejoramiento: escarpe, retiro de material suelto, compactación del sello con rodillo vibratorio y emplantillado.'},
-  {n:'Grava suelta o poco conglomerada', cap:'3 a 4 kgf/cm²',
+  {n:'Grava suelta o poco conglomerada', qmin:3, cap:'3 a 4 kgf/cm²',
    mej:'Compactar el sello con rodillo vibratorio. Si está muy suelta, reemplazo parcial con estabilizado granular compactado por capas.'},
-  {n:'Arena de grano grueso', cap:'1,5 a 2 kgf/cm²',
+  {n:'Arena de grano grueso', qmin:1.5, cap:'1,5 a 2 kgf/cm²',
    mej:'Compactar el sello con placa o rodillo vibratorio. Si está suelta, reemplazo parcial con estabilizado granular compactado por capas.'},
-  {n:'Arcilla compacta o arcilla con arena seca', cap:'1 a 1,5 kgf/cm²',
+  {n:'Arcilla compacta o arcilla con arena seca', qmin:1, cap:'1 a 1,5 kgf/cm²',
    mej:'Reemplazo bajo la fundación con estabilizado granular compactado por capas y evitar que el sello cambie de humedad. En arcilla de alta plasticidad, confirmar expansividad con un estudio de suelos.'},
-  {n:'Arena de grano fino', cap:'0,5 a 1 kgf/cm², según su grado de capacidad',
+  {n:'Arena de grano fino', qmin:0.5, cap:'0,5 a 1 kgf/cm², según su grado de capacidad',
    mej:'Compactar el sello con placa vibratoria y reemplazo con estabilizado granular compactado por capas.'},
-  {n:'Arcilla húmeda', cap:'hasta 0,5 kgf/cm²',
+  {n:'Arcilla húmeda', qmin:0.5, cap:'hasta 0,5 kgf/cm²',
    mej:'Reemplazo con estabilizado granular compactado por capas. Proteger el sello del agua y colocar emplantillado de inmediato; no compactar el suelo saturado.'},
-  {n:'Fango o arcilla empapada', cap:'0 kgf/cm² (no admite carga)',
+  {n:'Fango o arcilla empapada', qmin:0, cap:'0 kgf/cm² (no admite carga)',
    mej:'Retirar todo el material hasta el suelo competente y reemplazar con estabilizado granular compactado por capas.'},
   {n:'Relleno no controlado o suelo orgánico', cap:'',
    mej:'Retirar todo el relleno o suelo orgánico hasta el suelo natural competente y reemplazar con estabilizado granular compactado por capas.'}];
 const INF_MS_FUENTE = 'OGUC Art. 5.7.10, cimientos continuos; −20 % en apoyos aislados; hasta +20 % con viento o sismo';
+/* Tensiones admisibles desde la OGUC (ING, 2026-12-03): al elegir el suelo o el tipo de cimiento se llenan solas con el valor
+   MÍNIMO del rango del Art. 5.7.10 (conservador); apoyo aislado −20 %; sísmica = estática +20 % (viento o sismo). ING puede
+   editarlas: entonces ms_qAuto queda vacío y el encargo ya no las declara como tomadas de la OGUC. */
+function infMSNum(x) { return (Math.round(x * 100) / 100).toLocaleString('es-CL', {maximumFractionDigits:2}); }
+function infMSAuto(I) {
+  const su = infMSSuelo(I.ms_suelo);
+  if (su && su.qmin != null) { const e = su.qmin * (I.ms_cim === 'aislado' ? 0.8 : 1); I.ms_qadmE = infMSNum(e); I.ms_qadmS = infMSNum(e * 1.2); I.ms_qAuto = '1'; }
+  else if (I.ms_qAuto) { I.ms_qadmE = ''; I.ms_qadmS = ''; I.ms_qAuto = ''; }
+  if (su && I.ms_mej !== 'no' && (!String(I.ms_mejMat || '').trim() || I.ms_mejAuto)) { I.ms_mejMat = su.mej; I.ms_mejAuto = '1'; }
+}
 function infMSSuelo(n) { return INF_MS_SUELOS.find(x => x.n === n) || null; }
-const INF_MS_DEF = {ms_con:'si', ms_ubicacion:'', ms_suelo:'', ms_sueloDesc:'', ms_sello:'', ms_qadmE:'', ms_qadmS:'', ms_napa:'', ms_sismo:'',
+const INF_MS_DEF = {ms_con:'si', ms_ubicacion:'', ms_suelo:'', ms_sueloDesc:'', ms_cim:'continuo', ms_qAuto:'', ms_mejAuto:'', ms_sello:'', ms_qadmE:'', ms_qadmS:'', ms_napa:'', ms_sismo:'',
   ms_mej:'si', ms_mejMat:'', ms_mejEsp:'', ms_mejCapa:'', ms_mejComp:'', ms_mejSobre:'', ms_obs:'', ms_cad:''};
 const INF_MS_COMP = ['95 % de la DMCS, Proctor modificado (NCh1534/2)', '80 % de densidad relativa (NCh1726)', 'Otro (indicar en otras indicaciones)'];
 function infEsMS(I) { return I && I.tipo === INF_MS; }
@@ -51911,14 +51921,16 @@ function infEncargoMS(I, ant) {
     '- Suelo de fundación: ' + ([v('ms_suelo'), v('ms_sueloDesc')].filter(Boolean).join(' — ') || 'no indicado')
       + (infMSSuelo(v('ms_suelo')) && infMSSuelo(v('ms_suelo')).cap ? '\n    Presión admisible según OGUC: ' + infMSSuelo(v('ms_suelo')).cap + ' (' + INF_MS_FUENTE + '). Solo como referencia: la tensión admisible del informe es la que indica el proyectista.' : ''),
     '- Profundidad del sello de fundación: ' + (v('ms_sello') ? v('ms_sello') + ' m bajo el terreno natural' : 'no indicada'),
-    '- Tensión admisible estática: ' + (v('ms_qadmE') ? v('ms_qadmE') + ' kgf/cm²' : 'no indicada'),
-    '- Tensión admisible sísmica: ' + (v('ms_qadmS') ? v('ms_qadmS') + ' kgf/cm²' : 'no indicada'),
+    '- Tensión admisible estática: ' + (v('ms_qadmE') ? v('ms_qadmE') + ' kgf/cm²' : 'no indicada')
+      + (v('ms_qadmE') && I.ms_qAuto ? ' (valor mínimo del rango de la OGUC, Art. 5.7.10, para «' + v('ms_suelo') + '»' + (I.ms_cim === 'aislado' ? ', reducido 20 % por apoyo aislado' : ', cimiento continuo') + ')' : ''),
+    '- Tensión admisible sísmica: ' + (v('ms_qadmS') ? v('ms_qadmS') + ' kgf/cm²' : 'no indicada')
+      + (v('ms_qadmS') && I.ms_qAuto ? ' (estática +20 % por viento o sismo, OGUC Art. 5.7.10)' : ''),
     '- Napa freática: ' + (v('ms_napa') || 'no indicada'),
     '- Clasificación sísmica del suelo (DS 61): ' + (v('ms_sismo') || 'no indicada'),
     I.ms_mej === 'no' ? '- Mejoramiento de suelo: no se considera.' : [
       '- Mejoramiento de suelo con estabilizado:'
         + (infMSSuelo(v('ms_suelo')) ? '\n    Propuesta tipo para este suelo (criterio de ING Estructural): ' + infMSSuelo(v('ms_suelo')).mej : ''),
-      '    Material: ' + (v('ms_mejMat') || 'estabilizado granular (características no indicadas)'),
+      '    Material y tratamiento: ' + (v('ms_mejMat') || 'estabilizado granular (características no indicadas)'),
       '    Espesor total: ' + (v('ms_mejEsp') ? v('ms_mejEsp') + ' m' : 'no indicado'),
       '    Espesor de capas compactadas: ' + (v('ms_mejCapa') ? v('ms_mejCapa') + ' cm' : 'no indicado'),
       '    Compactación: ' + (v('ms_mejComp') || 'no indicada'),
@@ -52336,12 +52348,14 @@ function renderInformes(container, interno) {
           <div class="field" style="grid-column:1/-1"><label>Suelo de fundación (típico)</label><select data-inf="ms_suelo" style="width:100%;max-width:620px"><option value="">(elegir)</option>${INF_MS_SUELOS.map(x => `<option${x.n === I.ms_suelo ? ' selected' : ''}>${esc(x.n)}</option>`).join('')}</select></div>
           ${ancho('Descripción (opcional)', 'ms_sueloDesc', 'Ej: compacidad media, humedad alta, con gravilla aislada')}
           <div id="inf_msProp" style="grid-column:1/-1;max-width:620px;font-size:.85rem;line-height:1.45;padding:.45rem .6rem;border-left:3px solid var(--accent, #0060C1);background:color-mix(in srgb, var(--logo2, #0060c1) 6%, transparent)"></div>
+          <div style="grid-column:1/-1;margin:.2rem 0"><b style="font-weight:600;margin-right:1rem">Tipo de cimiento</b>${radio('ms_cim', 'continuo', 'Continuo (corrido)')}${radio('ms_cim', 'aislado', 'Aislado (zapata, pilar)')}</div>
+          <div class="note" id="inf_msQNota" style="grid-column:1/-1;margin:0"></div>
           ${c('Profundidad del sello', 'ms_sello', 'm', 'bajo terreno natural')}${c('Tensión admisible estática', 'ms_qadmE', 'kgf/cm²')}${c('Tensión admisible sísmica', 'ms_qadmS', 'kgf/cm²')}
           ${c('Napa freática', 'ms_napa', 'm', 'o «no detectada»')}
           <div class="field"><label>Suelo sísmico DS 61</label><select data-inf="ms_sismo">${['', 'A', 'B', 'C', 'D', 'E'].map(t => `<option value="${t}"${t === I.ms_sismo ? ' selected' : ''}>${t || '(no indicar)'}</option>`).join('')}</select></div>
           <div style="grid-column:1/-1;margin:.3rem 0"><b style="font-weight:600;margin-right:1rem">Mejoramiento con estabilizado</b>${radio('ms_mej', 'si', 'Sí')}${radio('ms_mej', 'no', 'No')}</div>
           <div id="inf_msMej" style="grid-column:1/-1;display:contents">
-            ${ancho('Material', 'ms_mejMat', 'Ej: estabilizado granular chancado (indique granulometría si la tiene)')}
+            <div class="field" style="grid-column:1/-1"><label>Material y tratamiento</label><textarea data-inf="ms_mejMat" rows="3" style="width:100%;max-width:620px" placeholder="Ej: estabilizado granular chancado (indique granulometría si la tiene)">${esc(I.ms_mejMat || '')}</textarea></div>
             ${c('Espesor total', 'ms_mejEsp', 'm')}${c('Espesor de capas', 'ms_mejCapa', 'cm')}${c('Sobreancho por lado', 'ms_mejSobre', 'm')}
             <div class="field" style="grid-column:1/-1"><label>Compactación exigida</label><select data-inf="ms_mejComp" style="max-width:420px">${[''].concat(INF_MS_COMP).map(t => `<option value="${esc(t)}"${t === I.ms_mejComp ? ' selected' : ''}>${esc(t || '(no indicar)')}</option>`).join('')}</select></div>
           </div>
@@ -52356,6 +52370,8 @@ function renderInformes(container, interno) {
     const m = container.querySelector('#inf_msMej'); if (m && I.ms_mej !== 'no') m.style.display = 'contents';
     const pr = container.querySelector('#inf_msProp'), su = infMSSuelo(I.ms_suelo);
     if (pr) { pr.style.display = su ? '' : 'none'; if (su) pr.innerHTML = (su.cap ? `<b>Presión admisible (OGUC):</b> ${esc(su.cap)} <span style="color:var(--ink-muted)">(${esc(INF_MS_FUENTE)})</span><br>` : `<b>Presión admisible (OGUC):</b> la tabla de la OGUC (Art. 5.7.10) no lo incluye.<br>`) + `<b>Mejoramiento propuesto:</b> ${esc(su.mej)} <span style="color:var(--ink-muted)">(propuesta tipo de ING; espesor y compactación los fija usted abajo)</span>`; }
+    const qn = container.querySelector('#inf_msQNota');
+    if (qn) qn.innerHTML = I.ms_qAuto && su ? `Tensiones llenadas con el valor mínimo del rango de la OGUC (Art. 5.7.10) para este suelo${I.ms_cim === 'aislado' ? ', −20 % por apoyo aislado' : ''}; sísmica = estática +20 %. Puede editarlas.` : '';
     const l = container.querySelector('#inf_pedidoLbl'); if (l) l.textContent = ms ? 'Indicaciones adicionales (opcional)' : 'Lo que necesito';
   };
   const campo = (lbl, k, ph, ancho) => `<div class="field"${ancho ? ' style="grid-column:1/-1"' : ''}><label>${lbl}</label><input type="text" data-inf="${k}" data-noupper value="${esc(I[k] || '')}" placeholder="${esc(ph || '')}" style="${ancho ? 'width:100%;max-width:620px' : 'width:14rem;max-width:100%'};text-align:left"></div>`;
@@ -52471,7 +52487,11 @@ function renderInformes(container, interno) {
   }
   mcmMicObservar(container);   // 🎤 dictar, 📋 copiar todo y 🗑 borrar todo en cada cuadro de texto (como en las memorias)
   container.addEventListener('input', e => {
-    const k = e.target.dataset && e.target.dataset.inf; if (k) { I[k] = e.target.value; pintar(); }
+    const k = e.target.dataset && e.target.dataset.inf; if (k) { I[k] = e.target.value;
+      if (k === 'ms_qadmE' || k === 'ms_qadmS') I.ms_qAuto = '';   // editada a mano: ya no es el valor de la OGUC
+      if (k === 'ms_mejMat') I.ms_mejAuto = '';
+      if (k === 'ms_suelo' || k === 'ms_cim' || k === 'ms_mej') { infMSAuto(I); ['ms_qadmE', 'ms_qadmS', 'ms_mejMat'].forEach(f => { const x = container.querySelector(`[data-inf="${f}"]`); if (x) x.value = I[f] || ''; }); }
+      pintar(); }
     if (e.target.id === 'inf_tipo') { I.tipo = e.target.value; pintar(); }
   });
   container.addEventListener('change', e => {
