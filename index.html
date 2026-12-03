@@ -58797,6 +58797,48 @@ const AL_COLOR = { V: '#0060c1', A: '#0891b2', M: '#7c3aed' };
 // Tabla 5.4-1 (CF_T), Tabla 5.4-2 (CD1 = coeficiente de 1 h: 0,19 con T = 2 y 5 años; 0,17 con T ≥ 10 años), Tabla 5.4-3 (CDD < 1 h).
 const AL_CF = { '2': 0.64, '5': 0.86, '10': 1.00, '20': 1.14, '50': 1.32, '100': 1.45, '200': 1.59 };
 const AL_CDD = { '5': 0.29, '10': 0.45, '15': 0.57, '20': 0.66, '30': 0.79, '40': 0.87, '50': 0.94, '60': 1.00 };
+// ---- hidráulica ----
+// Manning (SI): Q = (1/n)·A·R^(2/3)·S^(1/2). Valores de n:
+const AL_NMAT = {
+  AG: { n: 0.012, txt: 'Acero galvanizado', ref: 'Chow (1959), Open-Channel Hydraulics, Tabla 5-4, B-1.a.1 «smooth steel surface, unpainted», valor normal' },
+  AP: { n: 0.013, txt: 'Acero prepintado', ref: 'Chow (1959), Tabla 5-4, B-1.a.2 «smooth steel surface, painted», valor normal' },
+  PVC: { n: 0.011, txt: 'PVC', ref: 'SERVIU Metropolitano, Cap. 5, Tabla 5.4-4, «tuberías plásticas»' },
+  AS: { n: 0.012, txt: 'Acero soldado', ref: 'Chow (1959), Tabla 5-4, A-1.b.1 «steel, lockbar and welded», valor normal' },
+  FG: { n: 0.016, txt: 'Fierro galvanizado', ref: 'Chow (1959), Tabla 5-4, A-1.d.2 «wrought iron, galvanized», valor normal' }
+};
+function alSegmento(r, y) {            // segmento circular de radio r con altura de agua y (m)
+  y = Math.max(0, Math.min(2 * r, y));
+  const th = 2 * Math.acos((r - y) / r);
+  return { A: r * r * (th - Math.sin(th)) / 2, P: r * th };
+}
+function alManning(A, P, n, S) { if (!(A > 0) || !(P > 0) || !(n > 0) || !(S > 0)) return NaN; return (1 / n) * A * Math.pow(A / P, 2 / 3) * Math.sqrt(S) * 1000; }   // L/s
+// capacidad de canaleta (m, ‰) con altura de agua = h − bordo libre
+function alCapCanaleta(forma, b, h, bl, iPm, n) {
+  const S = iPm / 1000;
+  if (forma === 'S') { const r = b / 2, y = r - bl; if (!(y > 0)) return { Q: NaN, y }; const g = alSegmento(r, y); return { Q: alManning(g.A, g.P, n, S), y, A: g.A }; }
+  const y = h - bl; if (!(y > 0)) return { Q: NaN, y };
+  return { Q: alManning(b * y, b + 2 * y, n, S), y, A: b * y };
+}
+// bajadas: capacidad de tubo vertical, IAPMO/ASPE White Paper 2-2024 «Capacities of Stacks and Horizontal Drains in Storm
+// Drainage Systems», Tabla 2.2 (gpm, diámetro en pulgadas; ecuación de NBS Monograph 31, ec. 53). rs = fracción del área ocupada por el agua.
+const AL_BAJ_TAB = {
+  FF: { '1/3': { 2: 26.8, 3: 80.5, 4: 172.5, 5: 315.3, 6: 515.6, 8: 1117.8, 10: 2034.9, 12: 3317.8 },
+        '7/24': { 2: 21.5, 3: 64.4, 4: 138.1, 5: 252.4, 6: 412.7, 8: 894.8, 10: 1628.9, 12: 2655.8 },
+        '1/4': { 2: 16.6, 3: 49.8, 4: 106.8, 5: 195.2, 6: 319.2, 8: 692.0, 10: 1259.8, 12: 2054.1 } },
+  PVC: { '1/3': { 2: 72.4, 3: 207.6, 4: 428.6, 6: 1278.2, 8: 2657.9, 12: 7777.9 } }
+};
+const AL_GPM_LS = 0.0630902;
+function alCapBajada(mat, DiMm, rs) {
+  let tab = (AL_BAJ_TAB[mat] || {})[rs], nota = '';
+  if (!tab) { tab = AL_BAJ_TAB.FF[rs]; nota = 'PVC con rs distinto de 1/3: la tabla solo trae fierro fundido (valores menores, del lado seguro)'; }
+  const d = DiMm / 25.4, ks = Object.keys(tab).map(Number).sort((a, b) => a - b);
+  if (!(d > 0)) return { Q: NaN };
+  if (d < ks[0] - 1e-6 || d > ks[ks.length - 1] + 1e-6) return { Q: NaN, fuera: true };
+  let i = 0; while (i < ks.length - 2 && d > ks[i + 1]) i++;
+  const d0 = ks[i], d1 = ks[i + 1], q0 = tab[d0], q1 = tab[d1];
+  const q = Math.exp(Math.log(q0) + (Math.log(q1) - Math.log(q0)) * (Math.log(d) - Math.log(d0)) / (Math.log(d1) - Math.log(d0)));   // interpolación log-log
+  return { Q: q * AL_GPM_LS, nota };
+}
 function alIntensidadServiu(P10, T, D) {
   const CF = AL_CF[String(T)], CDD = AL_CDD[String(D)], CD1 = +T <= 5 ? 0.19 : 0.17;
   if (!(P10 > 0) || CF == null || CDD == null) return null;
@@ -58816,7 +58858,7 @@ function alDefault() {
     baj: [],              // nodos "k|j" con bajada
     proh: [],             // nodos "k|j" donde no se puede bajar
     col: [],              // colectores aéreos: {pts:["k|j",…], D, i, mat}
-    sep: '0.30', hlib: ''
+    sep: '0.30', hlib: '', bl: '', rs: '1/3', fyD: '0.5', bajp: {}
   };
 }
 // «10×6» o «6, 6, 7.5, 6» o «4×6, 2×7.5» → [6,6,…]
@@ -58991,10 +59033,12 @@ function renderAguasLluvias(container) {
     </div>
     <div class="panel">
       <h3>4 · Canaletas</h3>
+      <div class="field-grid"><div class="field"><label>Bordo libre mínimo (mm)</label><input type="text" inputmode="decimal" id="al_bl" value="${esc(st.bl)}" placeholder="criterio del proyectista"></div></div>
       <div id="al_can" style="overflow-x:auto"></div>
     </div>
     <div class="panel">
       <h3>5 · Bajadas</h3>
+      <div class="field-grid"><div class="field"><label>Llenado de la bajada rs (–)</label><select id="al_rs"><option value="1/3"${st.rs === '1/3' ? ' selected' : ''}>1/3 — máximo (ASPE)</option><option value="7/24"${st.rs === '7/24' ? ' selected' : ''}>7/24 (NSPC)</option><option value="1/4"${st.rs === '1/4' ? ' selected' : ''}>1/4 (Dawson y Kalinske)</option></select></div></div>
       <div id="al_baj" style="overflow-x:auto"></div>
     </div>
     <div class="panel">
@@ -59002,6 +59046,7 @@ function renderAguasLluvias(container) {
       <div class="field-grid">
         <div class="field"><label>Separación bajo el alero al inicio del colector (m)</label><input type="text" inputmode="decimal" id="al_sep" value="${esc(st.sep)}"></div>
         <div class="field"><label>Altura libre mínima requerida bajo el colector (m)</label><input type="text" inputmode="decimal" id="al_hlib" value="${esc(st.hlib)}" placeholder="vacío: no se verifica"></div>
+        <div class="field"><label>Llenado máximo del colector y/D (–)</label><select id="al_fyD"><option value="0.5"${st.fyD === '0.5' ? ' selected' : ''}>0,50</option><option value="0.75"${st.fyD === '0.75' ? ' selected' : ''}>0,75</option><option value="0.94"${st.fyD === '0.94' ? ' selected' : ''}>0,94 (caudal máximo de Manning)</option></select></div>
       </div>
       <div id="al_col" style="overflow-x:auto"></div>
     </div>
@@ -59181,41 +59226,66 @@ function renderAguasLluvias(container) {
     const cans = R.tramos.map(t => {
       const r = t.r, cp = st.can[r.id] = st.can[r.id] || {};
       const Qmax = t.piezas.reduce((m, p) => Math.max(m, p.Qm || 0, p.Qp || 0), 0);
+      const mat = AL_NMAT[cp.mat] ? cp.mat : 'AG', forma = cp.forma === 'S' ? 'S' : 'R';
+      const b = parseFloat(cp.b) / 1000, h = parseFloat(cp.h) / 1000, iP = parseFloat(cp.i), bl = (parseFloat(st.bl) || 0) / 1000;
+      const cap = alCapCanaleta(forma, b, h, bl, iP, AL_NMAT[mat].n);
+      let est = '—';
+      if (iP === 0) est = '<span style="color:#dc2626">i = 0: Manning exige pendiente</span>';
+      else if (isFinite(cap.Q) && R.hayI) { const u = Qmax / cap.Q; est = `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`; }
+      else if (cap.y != null && !(cap.y > 0)) est = '<span style="color:#dc2626">bordo libre ≥ alto</span>';
+      t.cap = cap; t.Qmax = Qmax; t.mat = mat; t.forma = forma;
       return `<tr><td><b>${r.id}</b></td><td>${R.hayI ? n2(Qmax, 2) : '—'}</td>
-        <td><select data-can="${esc(r.id)}" data-p="forma" style="width:6.2rem"><option value="R"${cp.forma !== 'S' && cp.forma !== 'T' ? ' selected' : ''}>Rect.</option><option value="S"${cp.forma === 'S' ? ' selected' : ''}>Semicirc.</option><option value="T"${cp.forma === 'T' ? ' selected' : ''}>Trapez.</option></select></td>
+        <td><select data-can="${esc(r.id)}" data-p="mat" style="width:6.4rem">${[['AG', 'Acero galv.'], ['AP', 'Acero prep.'], ['PVC', 'PVC']].map(([k, t]) => `<option value="${k}"${mat === k ? ' selected' : ''}>${t}</option>`).join('')}</select></td>
+        <td><select data-can="${esc(r.id)}" data-p="forma" style="width:6.2rem"><option value="R"${forma === 'R' ? ' selected' : ''}>Rect.</option><option value="S"${forma === 'S' ? ' selected' : ''}>Semicirc.</option></select></td>
         <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="b" value="${esc(cp.b || '')}" style="width:3.3rem"></td>
-        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="h" value="${esc(cp.h || '')}" style="width:3.3rem"></td>
+        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="h" value="${esc(forma === 'S' ? '' : (cp.h || ''))}" style="width:3.3rem"${forma === 'S' ? ' disabled placeholder="b/2"' : ''}></td>
         <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="i" value="${esc(cp.i || '')}" style="width:3.3rem"></td>
-        <td class="al-pend">por verificar</td></tr>`;
+        <td>${isFinite(cap.Q) ? n2(cap.Q, 2) : '—'}</td><td>${est}</td></tr>`;
     }).join('');
     $('al_can').innerHTML = R.tramos.length ? `<table class="results"><tr><th>Canaleta</th><th>Tipo</th><th>L (m)</th><th>B trib. (m)</th><th>Salidas</th><th>Lmáx (m)</th><th>A (m²)</th><th>Qmáx (L/s)</th></tr>${cant}</table>
-      <table class="results" style="margin-top:.6rem"><tr><th>Canaleta</th><th>Qmáx (L/s)</th><th>Forma</th><th>b (mm)</th><th>h (mm)</th><th>i (‰)</th><th>Capacidad</th></tr>${cans}</table>
-      <div class="note al-web">L: largo de la canaleta. B trib.: ancho tributario del faldón en planta. Lmáx: mayor recorrido del agua hasta una salida. A: área tributaria. Qmáx: mayor caudal que llega a una salida por un lado. b, h: ancho y alto de la sección. i: pendiente longitudinal. Nombre: eje longitudinal · lado (i: nave izquierda, d: nave derecha; sin lado: limahoya) · ejes de marco. Las divisorias quedan a medio camino entre salidas consecutivas. Capacidad hidráulica de la sección: en preparación (EN 12056-3 y Manning, en verificación de la fuente).</div>` : '<div class="note">No hay canaletas: revise la geometría.</div>';
-    $('al_can').querySelectorAll('[data-can]').forEach(el => { const f = () => { (st.can[el.dataset.can] = st.can[el.dataset.can] || {})[el.dataset.p] = String(el.value).replace(',', '.'); guardar(); }; el.addEventListener('input', f); el.addEventListener('change', f); });
-    $('al_baj').innerHTML = R.bajadas.length ? `<table class="results"><tr><th>Bajada</th><th>Eje</th><th>Canaletas</th><th>Colectores</th><th>A (m²)</th><th>Q (L/s)</th><th>Sección</th><th>Capacidad</th></tr>
-      ${R.bajadas.map((b, i) => `<tr><td><b>B${i + 1}</b></td><td>${b.nombre}${b.fachada ? ' (fachada)' : ''}</td><td>${b.runs.join(', ') || '—'}</td><td>${b.llegan.map(c => 'C' + c).join(', ') || '—'}</td><td>${n2(b.A, 1)}</td><td>${R.hayI ? n2(b.Q, 2) : '—'}</td><td>—</td><td class="al-pend">por verificar</td></tr>`).join('')}</table>` : '<div class="note">Aún no hay bajadas: póngalas con clic en la planta.</div>';
+      <table class="results" style="margin-top:.6rem"><tr><th>Canaleta</th><th>Qmáx (L/s)</th><th>Material</th><th>Forma</th><th>b (mm)</th><th>h (mm)</th><th>i (‰)</th><th>Qc (L/s)</th><th>Uso</th></tr>${cans}</table>
+      <div class="note al-web">L: largo de la canaleta. B trib.: ancho tributario del faldón en planta. Lmáx: mayor recorrido del agua hasta una salida. A: área tributaria. Qmáx: mayor caudal que llega a una salida por un lado. b, h: ancho y alto de la sección (semicircular: b = diámetro). i: pendiente longitudinal. Qc: capacidad por Manning con altura de agua h − bordo libre. Uso: Qmáx / Qc. Nombre: eje longitudinal · lado (i: nave izquierda, d: nave derecha; sin lado: limahoya) · ejes de marco. Las divisorias quedan a medio camino entre salidas consecutivas. Capacidad: flujo uniforme de Manning con el caudal total que llega a la salida (criterio del calculista: no considera el flujo espacialmente variado). Una canaleta horizontal (i = 0) no se puede verificar con Manning.</div>` : '<div class="note">No hay canaletas: revise la geometría.</div>';
+    $('al_can').querySelectorAll('[data-can]').forEach(el => { const f = () => { (st.can[el.dataset.can] = st.can[el.dataset.can] || {})[el.dataset.p] = String(el.value).replace(',', '.'); guardar(); }; el.addEventListener('change', () => { f(); recalc(); }); });
+    const notasB = new Set();
+    $('al_baj').innerHTML = R.bajadas.length ? `<table class="results"><tr><th>Bajada</th><th>Eje</th><th>Canaletas</th><th>Colectores</th><th>A (m²)</th><th>Q (L/s)</th></tr>
+      ${R.bajadas.map((b, i) => `<tr><td><b>B${i + 1}</b></td><td>${b.nombre}${b.fachada ? ' (fachada)' : ''}</td><td>${b.runs.join(', ') || '—'}</td><td>${b.llegan.map(c => 'C' + c).join(', ') || '—'}</td><td>${n2(b.A, 1)}</td><td>${R.hayI ? n2(b.Q, 2) : '—'}</td></tr>`).join('')}</table>
+      <table class="results" style="margin-top:.6rem"><tr><th>Bajada</th><th>Q (L/s)</th><th>Material</th><th>Di (mm)</th><th>Qadm (L/s)</th><th>Uso</th></tr>
+      ${R.bajadas.map((b, i) => { const bp = st.bajp[b.key] = st.bajp[b.key] || {}; const mat = bp.mat === 'FF' ? 'FF' : 'PVC';
+        const cap = alCapBajada(mat, parseFloat(bp.D), st.rs); if (cap.nota) notasB.add(cap.nota);
+        const est = cap.fuera ? '<span style="color:#dc2626">Di fuera de la tabla (51 a 305 mm)</span>' : isFinite(cap.Q) && R.hayI ? (u => `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`)(b.Q / cap.Q) : '—';
+        b.cap = cap; b.mat = mat;
+        return `<tr><td><b>B${i + 1}</b></td><td>${R.hayI ? n2(b.Q, 2) : '—'}</td>
+          <td><select data-baj="${b.key}" data-p="mat"><option value="PVC"${mat === 'PVC' ? ' selected' : ''}>PVC</option><option value="FF"${mat === 'FF' ? ' selected' : ''}>Fierro fundido / acero</option></select></td>
+          <td><input type="text" inputmode="decimal" data-baj="${b.key}" data-p="D" value="${esc(bp.D || '')}" style="width:3.3rem"></td>
+          <td>${isFinite(cap.Q) ? n2(cap.Q, 2) : '—'}</td><td>${est}</td></tr>`; }).join('')}</table>
+      <div class="note al-web">Qadm: capacidad del tubo vertical según IAPMO/ASPE White Paper 2-2024, Tabla 2.2 (ecuación de NBS Monograph 31), para el llenado rs elegido, interpolada en escala logarítmica entre los diámetros de la tabla (2 a 12 pulgadas). Di: diámetro interior. Sección circular.${[...notasB].map(t => ' ' + t + '.').join('')}</div>` : '<div class="note">Aún no hay bajadas: póngalas con clic en la planta.</div>';
+    $('al_baj').querySelectorAll('[data-baj]').forEach(el => el.addEventListener('change', () => { (st.bajp[el.dataset.baj] = st.bajp[el.dataset.baj] || {})[el.dataset.p] = String(el.value).replace(',', '.'); recalc(); }));
     const sep = parseFloat(String(st.sep).replace(',', '.')) || 0, hlib = parseFloat(String(st.hlib).replace(',', '.'));
     $('al_col').innerHTML = R.cols.length ? `<table class="results"><tr><th>Colector</th><th>Recorrido</th><th>Destino</th><th>L (m)</th><th>Q (L/s)</th></tr>
       ${R.cols.map(cc => { const rec = cc.pts.map(key => { const [k, j] = key.split('|').map(Number); return g.letra(k) + '-' + (j + 1); }).join(' → ');
         return `<tr><td><b>C${cc.i + 1}</b></td><td>${rec}</td><td>${{ bajada: 'bajada', colector: 'otro colector', fachada: 'fachada' }[cc.destino] || '<span style="color:#dc2626">sin destino</span>'}</td><td>${n2(cc.L, 2)}</td><td>${R.hayI ? n2(cc.Q, 2) : '—'}</td></tr>`; }).join('')}</table>
-      <table class="results" style="margin-top:.6rem"><tr><th>Colector</th><th>Material</th><th>Di (mm)</th><th>i (‰)</th><th>Δz (m)</th><th>z extremo (m)</th><th>Altura libre</th><th>Capacidad</th></tr>
+      <table class="results" style="margin-top:.6rem"><tr><th>Colector</th><th>Material</th><th>Di (mm)</th><th>i (‰)</th><th>Δz (m)</th><th>z ext. (m)</th><th>H libre</th><th>Qc (L/s)</th><th>Uso</th></tr>
       ${R.cols.map(cc => {
         const c = cc.c, [k0] = (cc.pts[0] || '0|0').split('|').map(Number);
         const hAl = Math.min(...g.runs.filter(r => r.k === k0).map(r => r.h));
         const zFin = isFinite(cc.dz) && isFinite(hAl) ? hAl - sep - cc.dz : NaN;
         const ok = isFinite(hlib) && isFinite(zFin) ? (zFin >= hlib ? '<span style="color:#15803d">cumple</span>' : '<span style="color:#dc2626">no cumple</span>') : '—';
+        const mat = AL_NMAT[c.mat] && ['PVC', 'AS', 'FG'].includes(c.mat) ? c.mat : 'PVC', Dm = parseFloat(c.D) / 1000, fyD = parseFloat(st.fyD) || 0.5;
+        const sg = alSegmento(Dm / 2, fyD * Dm), Qc = alManning(sg.A, sg.P, AL_NMAT[mat].n, parseFloat(c.i) / 1000);
+        const est = isFinite(Qc) && R.hayI ? (u => `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`)(cc.Q / Qc) : '—';
+        cc.Qc = Qc; cc.mat = mat;
         return `<tr><td><b>C${cc.i + 1}</b></td>
-          <td><select data-col="${cc.i}" data-p="mat"><option${c.mat === 'PVC' ? ' selected' : ''}>PVC</option><option${c.mat === 'HDPE' ? ' selected' : ''}>HDPE</option><option value="Acero"${c.mat === 'Acero' ? ' selected' : ''}>Acero galv.</option></select></td>
+          <td><select data-col="${cc.i}" data-p="mat">${['PVC', 'AS', 'FG'].map(k => `<option value="${k}"${mat === k ? ' selected' : ''}>${AL_NMAT[k].txt}</option>`).join('')}</select></td>
           <td><input type="text" inputmode="decimal" data-col="${cc.i}" data-p="D" value="${esc(c.D || '')}" style="width:3.3rem"></td>
           <td><input type="text" inputmode="decimal" data-col="${cc.i}" data-p="i" value="${esc(c.i || '')}" style="width:3.3rem"></td>
-          <td>${n2(cc.dz, 3)}</td><td>${n2(zFin, 2)}</td><td>${ok}</td><td class="al-pend">por verificar</td></tr>`; }).join('')}</table>
-      <div class="note al-web">Di: diámetro interior. Δz: desnivel = L × i. z extremo: altura del extremo bajo = altura del alero de la canaleta de origen − separación − Δz; se compara con la altura libre requerida. Fachada: el colector llega a un muro exterior y baja por fachada.</div>` : '<div class="note">Sin colectores aéreos. Use «⟿ Colector aéreo» en la planta.</div>';
-    $('al_col').querySelectorAll('[data-col]').forEach(el => { const f = () => { st.col[+el.dataset.col][el.dataset.p] = String(el.value).replace(',', '.'); guardar(); if (el.dataset.p === 'i') recalc(); }; el.addEventListener('change', f); });
+          <td>${n2(cc.dz, 3)}</td><td>${n2(zFin, 2)}</td><td>${ok}</td><td>${isFinite(Qc) ? n2(Qc, 2) : '—'}</td><td>${est}</td></tr>`; }).join('')}</table>
+      <div class="note al-web">Di: diámetro interior. Δz: desnivel = L × i. z extremo: altura del extremo bajo = altura del alero de la canaleta de origen − separación − Δz; se compara con la altura libre requerida (H libre). Qc: capacidad por Manning a sección parcialmente llena con el llenado y/D elegido. Fachada: el colector llega a un muro exterior y baja por fachada.</div>` : '<div class="note">Sin colectores aéreos. Use «⟿ Colector aéreo» en la planta.</div>';
+    $('al_col').querySelectorAll('[data-col]').forEach(el => { const f = () => { st.col[+el.dataset.col][el.dataset.p] = String(el.value).replace(',', '.'); guardar(); recalc(); }; el.addEventListener('change', f); });
     container.querySelectorAll('.al-pend').forEach(td => { td.style.color = '#b45309'; td.style.fontSize = '.85rem'; });
   }
   function recalc() {
     st.vanos = $('al_vanos').value;
-    ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds'].forEach(p => { st[p] = $('al_' + p).value; });
+    ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'rs', 'fyD'].forEach(p => { st[p] = $('al_' + p).value; });
     const sv = st.met === 'serviu';
     container.querySelectorAll('.al-sv').forEach(e => { e.hidden = !sv; }); container.querySelectorAll('.al-man').forEach(e => { e.hidden = sv; });
     let idf = null;
@@ -59241,7 +59311,9 @@ function renderAguasLluvias(container) {
       <li>Áreas tributarias: dos aguas, media luz por canaleta; una agua, la luz completa hacia el lado bajo. Limahoya: suma de ambas naves.</li>
       <li>Intensidad: ${!R.hayI ? 'sin ingresar' : sv ? `I = ${n2(R.I, 1)} mm/h, T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min, por coeficientes de SERVIU Metropolitano, Cap. 5 «Diseño elementos urbanos de infraestructura de aguas lluvias», §5.4.2, con P10 = ${n2(+st.P10, 1)} mm (${esc(st.P10f || 'fuente sin indicar')})` : `I = ${n2(R.I, 1)} mm/h${st.T ? `, T = ${esc(st.T)} años` : ''}${st.dur ? `, duración ${esc(st.dur)} min` : ''}; fuente: ${esc(st.fuente || '(sin indicar)')}`}. C = ${n2(R.C, 2)}.</li>
       <li>Período de retorno (SERVIU Metropolitano, Cap. 5, §5.4.3): tormenta de diseño de 2 a 10 años según el estándar de servicio, y de verificación de 50 a 100 años. Duración mínima: 5 min (§5.4.4.1).</li>
-      <li>Capacidad de canaletas, bajadas y colectores: en preparación.</li></ul>`;
+      <li>Canaletas y colectores: Manning, Q = (1/n)·A·R<sup>2/3</sup>·i<sup>1/2</sup>. Valores de n: ${Object.keys(AL_NMAT).map(k => `${AL_NMAT[k].txt} n = ${vtTxt(AL_NMAT[k].n, 3)} (${AL_NMAT[k].ref})`).join('; ')}.</li>
+      <li>Bajadas: capacidad de tubo vertical de IAPMO/ASPE White Paper 2-2024 «Capacities of Stacks and Horizontal Drains in Storm Drainage Systems», Tabla 2.2, con rs = ${esc(st.rs)}.</li>
+      <li>No se verifica la capacidad de la boca de salida de la canaleta hacia la bajada.</li></ul>`;
     guardar();
   }
   // geometría desde Cargas de Galpón (lo último ingresado allí, guardado en el navegador)
@@ -59261,12 +59333,12 @@ function renderAguasLluvias(container) {
     while (st.naves.length < n) { const u = st.naves[st.naves.length - 1]; st.naves.push({ L: u.L, tipo: 'D', a: u.a, b: u.b, d: 1, h: nE }); }
     st.naves.length = n; dibujarNaves(); recalc();
   });
-  ['al_met', 'al_P10', 'al_P10f', 'al_Ts', 'al_Ds'].forEach(id => $(id).addEventListener('change', () => recalc()));
+  ['al_met', 'al_P10', 'al_P10f', 'al_Ts', 'al_Ds', 'al_bl', 'al_rs', 'al_fyD'].forEach(id => $(id).addEventListener('change', () => recalc()));
   ['al_vanos', 'al_I', 'al_T', 'al_dur', 'al_C', 'al_fuente', 'al_sep', 'al_hlib', 'al_P10', 'al_P10f'].forEach(id => $(id).addEventListener('input', () => { if (id === 'al_vanos') { recalc(); dibujarNaves(); } else recalc(); }));
   // guardado con «Guardar cálculo» y caché al cambiar de planilla
   root.__fsExtra = {
     capture: () => JSON.parse(JSON.stringify(st)),
-    restore: v => { st = Object.assign(alDefault(), v); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds'].forEach(p => { $('al_' + p).value = st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
+    restore: v => { st = Object.assign(alDefault(), v); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'rs', 'fyD'].forEach(p => { $('al_' + p).value = st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
   };
   NUEVO_HOOKS['aguas-lluvias'] = {
     guardar: () => JSON.parse(JSON.stringify(st)),
