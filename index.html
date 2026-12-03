@@ -58792,6 +58792,17 @@ function renderCargasGalpon(container) {
 const AL_LS = 'mesa_aguas_lluvias_v1';
 const AL_TIPO = { V: 'Limahoya', A: 'Alero exterior', M: 'Junto a muro' };
 const AL_COLOR = { V: '#0060c1', A: '#0891b2', M: '#7c3aed' };
+// SERVIU Metropolitano, Cap. 5 «Diseño elementos urbanos de infraestructura de aguas lluvias», §5.4.2:
+// P_D^T = C · CF_T · CDD · (CD1 · P_D10) para D < 1 h (ec. 5.4.2), I = P_D^T / D (ec. 5.4.3), C = 1,0.
+// Tabla 5.4-1 (CF_T), Tabla 5.4-2 (CD1 = coeficiente de 1 h: 0,19 con T = 2 y 5 años; 0,17 con T ≥ 10 años), Tabla 5.4-3 (CDD < 1 h).
+const AL_CF = { '2': 0.64, '5': 0.86, '10': 1.00, '20': 1.14, '50': 1.32, '100': 1.45, '200': 1.59 };
+const AL_CDD = { '5': 0.29, '10': 0.45, '15': 0.57, '20': 0.66, '30': 0.79, '40': 0.87, '50': 0.94, '60': 1.00 };
+function alIntensidadServiu(P10, T, D) {
+  const CF = AL_CF[String(T)], CDD = AL_CDD[String(D)], CD1 = +T <= 5 ? 0.19 : 0.17;
+  if (!(P10 > 0) || CF == null || CDD == null) return null;
+  const P = 1.0 * CF * CDD * CD1 * P10;
+  return { CF, CDD, CD1, P, I: P / (+D / 60) };
+}
 function alDefault() {
   return {
     vanos: '10×6',
@@ -58799,6 +58810,7 @@ function alDefault() {
       { L: 20, tipo: 'D', a: 6, b: 7.5, d: 1, h: 11 },
       { L: 15, tipo: 'U', a: 6, b: 7.2, d: 3, h: 9 }
     ],
+    met: 'serviu', P10: '', P10f: '', Ts: '10', Ds: '5',
     I: '', T: '', dur: '', fuente: '', C: '1',
     can: {},              // propiedades por canaleta (clave del tramo corrido): {forma, b, h, i, n}
     baj: [],              // nodos "k|j" con bajada
@@ -58864,7 +58876,7 @@ function alGeometria(st) {
 }
 // hidrología: áreas y caudales por salida (bajada o inicio de colector)
 function alCalcular(st, g) {
-  const I = parseFloat(String(st.I).replace(',', '.')), C = parseFloat(String(st.C).replace(',', '.')) || 1;
+  const I = st.met === 'serviu' ? parseFloat(st.Icalc) : parseFloat(String(st.I).replace(',', '.')), C = parseFloat(String(st.C).replace(',', '.')) || 1;
   const hayI = I > 0;
   const q = A => hayI ? C * I * A / 3600 : NaN;           // L/s
   const baj = new Set(st.baj), sal = new Set(st.baj);
@@ -58934,6 +58946,7 @@ function renderAguasLluvias(container) {
       <h1>Aguas Lluvias de Techos — Canaletas, Bajadas y Evacuación Aérea</h1>
       <div class="sub">Galpón de 1 a 3 naves sobre una grilla común de ejes, con naves de distinto largo y desfasadas: canaletas de alero, limahoya y junto a muro, bajadas y colectores aéreos, con caudal por método racional.</div>
     </div>
+    <style>#al_root table.results th,#al_root table.results td{white-space:nowrap;padding:.3rem .45rem;font-size:.84rem}#al_root table.results input,#al_root table.results select{padding:.15rem .3rem;font-size:.84rem;min-width:0}</style>
     <div data-fs-extra="al" id="al_root">
     <div class="panel">
       <h3>1 · Geometría</h3>
@@ -58948,13 +58961,19 @@ function renderAguasLluvias(container) {
     <div class="panel">
       <h3>2 · Lluvia de diseño</h3>
       <div class="field-grid">
-        <div class="field"><label>Intensidad I (mm/h)</label><input type="text" inputmode="decimal" id="al_I" value="${esc(st.I)}"></div>
-        <div class="field"><label>Período de retorno T (años)</label><input type="text" inputmode="decimal" id="al_T" value="${esc(st.T)}"></div>
-        <div class="field"><label>Duración (min)</label><input type="text" inputmode="decimal" id="al_dur" value="${esc(st.dur)}"></div>
+        <div class="field" style="grid-column:1/-1"><label>Origen de la intensidad</label><select id="al_met" style="width:100%;max-width:none;text-align:left"><option value="serviu"${st.met === 'serviu' ? ' selected' : ''}>Coeficientes SERVIU Metropolitano (P10 de isoyetas DGA) — Región Metropolitana</option><option value="man"${st.met !== 'serviu' ? ' selected' : ''}>Ingreso directo (curva IDF de estación DGA o estudio hidrológico)</option></select></div>
+        <div class="field al-sv"><label>P10: precipitación diaria máx. de 10 años (mm)</label><input type="text" inputmode="decimal" id="al_P10" value="${esc(st.P10)}"></div>
+        <div class="field al-sv" style="grid-column:1/-1"><label>Fuente de P10 (obligatoria)</label><input type="text" id="al_P10f" value="${esc(st.P10f)}" placeholder="Ej.: isoyetas DGA (Fig. 5.4-1 SERVIU RM), coordenadas del sitio" style="width:100%;max-width:none"></div>
+        <div class="field al-sv"><label>Período de retorno T (años)</label><select id="al_Ts">${Object.keys(AL_CF).map(t => `<option${String(st.Ts) === t ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div class="field al-sv"><label>Duración D (min)</label><select id="al_Ds">${Object.keys(AL_CDD).map(d => `<option${String(st.Ds) === d ? ' selected' : ''}>${d}</option>`).join('')}</select></div>
+        <div class="field al-man"><label>Intensidad I (mm/h)</label><input type="text" inputmode="decimal" id="al_I" value="${esc(st.I)}"></div>
+        <div class="field al-man"><label>Período de retorno T (años)</label><input type="text" inputmode="decimal" id="al_T" value="${esc(st.T)}"></div>
+        <div class="field al-man"><label>Duración (min)</label><input type="text" inputmode="decimal" id="al_dur" value="${esc(st.dur)}"></div>
+        <div class="field al-man" style="grid-column:1/-1"><label>Fuente de la intensidad (obligatoria)</label><input type="text" id="al_fuente" value="${esc(st.fuente)}" placeholder="Ej.: curva IDF DGA, estación …, T = … años, duración … min" style="width:100%;max-width:none"></div>
         <div class="field"><label>Coeficiente de escorrentía C (–)</label><input type="text" inputmode="decimal" id="al_C" value="${esc(st.C)}"></div>
-        <div class="field" style="grid-column:1/-1"><label>Fuente de la intensidad (obligatoria)</label><input type="text" id="al_fuente" value="${esc(st.fuente)}" placeholder="Ej.: curva IDF DGA, estación …, T = … años, duración … min" style="width:100%;max-width:none"></div>
       </div>
-      <div class="note al-web">La intensidad depende del lugar: ingrese la de la curva intensidad-duración-frecuencia de la estación más cercana e indique la fuente. C = 1,0 corresponde a una cubierta impermeable (metálica).</div>
+      <div id="al_idf" style="margin-top:.5rem"></div>
+      <div class="note al-web">Coeficientes SERVIU Metropolitano: válidos para la Región Metropolitana. Fuera de ella use «Ingreso directo» con la curva IDF de la estación DGA más cercana o un estudio hidrológico. C = 1,0 corresponde a una cubierta impermeable (metálica).</div>
     </div>
     <div class="panel">
       <h3>3 · Planta del techo — canaletas, bajadas y evacuación aérea</h3>
@@ -59000,12 +59019,12 @@ function renderAguasLluvias(container) {
   function dibujarNaves() {
     const g = alGeometria(st), nE = g.nE;
     const opE = v => Array.from({ length: nE }, (_, j) => `<option value="${j + 1}"${+v === j + 1 ? ' selected' : ''}>${j + 1}</option>`).join('');
-    $('al_naves').innerHTML = `<table class="results"><tr><th>Nave</th><th>Luz entre ejes (m)</th><th>Techo</th><th>Alero / h eje izquierdo (m)</th><th>Cumbrera / h eje derecho (m)</th><th>Desde eje de marco</th><th>Hasta eje de marco</th></tr>
-      ${st.naves.map((s, k) => `<tr><td>${k + 1} (ejes ${g.letra(k)}–${g.letra(k + 1)})</td>
-        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="L" value="${esc(s.L)}"></td>
-        <td><select data-nv="${k}" data-p="tipo" style="min-width:8.5rem"><option value="D"${s.tipo === 'D' ? ' selected' : ''}>Dos aguas</option><option value="U"${s.tipo === 'U' ? ' selected' : ''}>Una agua</option></select></td>
-        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="a" value="${esc(s.a)}"></td>
-        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="b" value="${esc(s.b)}"></td>
+    $('al_naves').innerHTML = `<table class="results"><tr><th>Nave</th><th>Luz (m)</th><th>Techo</th><th>Alero / h izq. (m)</th><th>Cumbrera / h der. (m)</th><th>Desde eje</th><th>Hasta eje</th></tr>
+      ${st.naves.map((s, k) => `<tr><td>${k + 1} (${g.letra(k)}–${g.letra(k + 1)})</td>
+        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="L" value="${esc(s.L)}" style="width:3.8rem"></td>
+        <td><select data-nv="${k}" data-p="tipo" style="min-width:7.2rem"><option value="D"${s.tipo === 'D' ? ' selected' : ''}>Dos aguas</option><option value="U"${s.tipo === 'U' ? ' selected' : ''}>Una agua</option></select></td>
+        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="a" value="${esc(s.a)}" style="width:3.8rem"></td>
+        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="b" value="${esc(s.b)}" style="width:3.8rem"></td>
         <td><select data-nv="${k}" data-p="d">${opE(s.d)}</select></td>
         <td><select data-nv="${k}" data-p="h">${opE(s.h)}</select></td></tr>`).join('')}</table>
       <div class="note al-web">Dos aguas: altura de alero y de cumbrera (cumbrera al centro). Una agua: altura en el eje izquierdo y en el derecho; desagua hacia el lado más bajo. «Desde / hasta eje» permite naves de distinto largo y desfasadas sobre la misma grilla de marcos.</div>`;
@@ -59158,37 +59177,46 @@ function renderAguasLluvias(container) {
       return `<tr><td><b>${r.id}</b></td><td><span style="display:inline-block;width:10px;height:10px;background:${AL_COLOR[r.tipo]};margin-right:4px"></span>${AL_TIPO[r.tipo]}</td>
         <td>${n2(Lr, 2)}</td><td>${n2(r.ancho, 2)}</td><td>${t.outs.length ? t.outs.map(j => g.letra(r.k) + '-' + (j + 1)).join(', ') : '<span style="color:#dc2626">—</span>'}</td>
         <td>${n2(Lmax, 2)}</td><td>${n2(t.piezas.reduce((a, p) => a + p.A, 0), 1)}</td><td>${R.hayI ? n2(Qmax, 2) : '—'}</td>
-        <td><select data-can="${esc(r.id)}" data-p="forma"><option value="R"${cp.forma !== 'S' && cp.forma !== 'T' ? ' selected' : ''}>Rectangular</option><option value="S"${cp.forma === 'S' ? ' selected' : ''}>Semicircular</option><option value="T"${cp.forma === 'T' ? ' selected' : ''}>Trapezoidal</option></select></td>
-        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="b" value="${esc(cp.b || '')}" style="width:4.5rem"></td>
-        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="h" value="${esc(cp.h || '')}" style="width:4.5rem"></td>
-        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="i" value="${esc(cp.i || '')}" style="width:4.5rem"></td>
+        <td><select data-can="${esc(r.id)}" data-p="forma"><option value="R"${cp.forma !== 'S' && cp.forma !== 'T' ? ' selected' : ''}>Rect.</option><option value="S"${cp.forma === 'S' ? ' selected' : ''}>Semicirc.</option><option value="T"${cp.forma === 'T' ? ' selected' : ''}>Trapez.</option></select></td>
+        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="b" value="${esc(cp.b || '')}" style="width:3.8rem"></td>
+        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="h" value="${esc(cp.h || '')}" style="width:3.8rem"></td>
+        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="i" value="${esc(cp.i || '')}" style="width:3.8rem"></td>
         <td class="al-pend">por verificar</td></tr>`;
     }).join('');
-    $('al_can').innerHTML = R.tramos.length ? `<table class="results"><tr><th>Canaleta</th><th>Tipo</th><th>Largo (m)</th><th>Ancho tributario en planta (m)</th><th>Salidas</th><th>Recorrido máx. hasta la salida (m)</th><th>Área tributaria (m²)</th><th>Q máx. que llega a una salida (L/s)</th><th>Forma</th><th>Ancho b (mm)</th><th>Alto h (mm)</th><th>Pendiente (‰)</th><th>Capacidad</th></tr>${cant}</table>
-      <div class="note al-web">Nombre: eje longitudinal · lado (i: nave izquierda, d: nave derecha; sin lado: limahoya) · ejes de marco. Las divisorias quedan a medio camino entre salidas consecutivas. Capacidad hidráulica de la sección: en preparación (EN 12056-3 y Manning, en verificación de la fuente).</div>` : '<div class="note">No hay canaletas: revise la geometría.</div>';
+    $('al_can').innerHTML = R.tramos.length ? `<table class="results"><tr><th>Canaleta</th><th>Tipo</th><th>L (m)</th><th>B trib. (m)</th><th>Salidas</th><th>Lmáx (m)</th><th>A (m²)</th><th>Qmáx (L/s)</th><th>Forma</th><th>b (mm)</th><th>h (mm)</th><th>i (‰)</th><th>Capacidad</th></tr>${cant}</table>
+      <div class="note al-web">L: largo de la canaleta. B trib.: ancho tributario del faldón en planta. Lmáx: mayor recorrido del agua hasta una salida. A: área tributaria. Qmáx: mayor caudal que llega a una salida por un lado. b, h: ancho y alto de la sección. i: pendiente longitudinal. Nombre: eje longitudinal · lado (i: nave izquierda, d: nave derecha; sin lado: limahoya) · ejes de marco. Las divisorias quedan a medio camino entre salidas consecutivas. Capacidad hidráulica de la sección: en preparación (EN 12056-3 y Manning, en verificación de la fuente).</div>` : '<div class="note">No hay canaletas: revise la geometría.</div>';
     $('al_can').querySelectorAll('[data-can]').forEach(el => { const f = () => { (st.can[el.dataset.can] = st.can[el.dataset.can] || {})[el.dataset.p] = String(el.value).replace(',', '.'); guardar(); }; el.addEventListener('input', f); el.addEventListener('change', f); });
-    $('al_baj').innerHTML = R.bajadas.length ? `<table class="results"><tr><th>Bajada</th><th>Ubicación (eje)</th><th>Recibe canaletas</th><th>Recibe colectores</th><th>Área tributaria (m²)</th><th>Q (L/s)</th><th>Diámetro / sección</th><th>Capacidad</th></tr>
+    $('al_baj').innerHTML = R.bajadas.length ? `<table class="results"><tr><th>Bajada</th><th>Eje</th><th>Canaletas</th><th>Colectores</th><th>A (m²)</th><th>Q (L/s)</th><th>Sección</th><th>Capacidad</th></tr>
       ${R.bajadas.map((b, i) => `<tr><td><b>B${i + 1}</b></td><td>${b.nombre}${b.fachada ? ' (fachada)' : ''}</td><td>${b.runs.join(', ') || '—'}</td><td>${b.llegan.map(c => 'C' + c).join(', ') || '—'}</td><td>${n2(b.A, 1)}</td><td>${R.hayI ? n2(b.Q, 2) : '—'}</td><td>—</td><td class="al-pend">por verificar</td></tr>`).join('')}</table>` : '<div class="note">Aún no hay bajadas: póngalas con clic en la planta.</div>';
     const sep = parseFloat(String(st.sep).replace(',', '.')) || 0, hlib = parseFloat(String(st.hlib).replace(',', '.'));
-    $('al_col').innerHTML = R.cols.length ? `<table class="results"><tr><th>Colector</th><th>Recorrido</th><th>Destino</th><th>Largo (m)</th><th>Q acumulado (L/s)</th><th>Material</th><th>Diámetro interior (mm)</th><th>Pendiente (‰)</th><th>Desnivel total (m)</th><th>Altura del extremo bajo (m)</th><th>Altura libre</th><th>Capacidad</th></tr>
+    $('al_col').innerHTML = R.cols.length ? `<table class="results"><tr><th>Colector</th><th>Recorrido</th><th>Destino</th><th>L (m)</th><th>Q (L/s)</th><th>Material</th><th>Di (mm)</th><th>i (‰)</th><th>Δz (m)</th><th>z extremo (m)</th><th>Altura libre</th><th>Capacidad</th></tr>
       ${R.cols.map(cc => {
         const c = cc.c, [k0] = (cc.pts[0] || '0|0').split('|').map(Number);
         const hAl = Math.min(...g.runs.filter(r => r.k === k0).map(r => r.h));
         const zFin = isFinite(cc.dz) && isFinite(hAl) ? hAl - sep - cc.dz : NaN;
         const ok = isFinite(hlib) && isFinite(zFin) ? (zFin >= hlib ? '<span style="color:#15803d">cumple</span>' : '<span style="color:#dc2626">no cumple</span>') : '—';
         const rec = cc.pts.map(key => { const [k, j] = key.split('|').map(Number); return g.letra(k) + '-' + (j + 1); }).join(' → ');
-        return `<tr><td><b>C${cc.i + 1}</b></td><td>${rec}</td><td>${{ bajada: 'bajada', colector: 'otro colector', fachada: 'muro exterior (bajada por fachada)' }[cc.destino] || '<span style="color:#dc2626">sin destino</span>'}</td><td>${n2(cc.L, 2)}</td><td>${R.hayI ? n2(cc.Q, 2) : '—'}</td>
-          <td><select data-col="${cc.i}" data-p="mat"><option${c.mat === 'PVC' ? ' selected' : ''}>PVC</option><option${c.mat === 'HDPE' ? ' selected' : ''}>HDPE</option><option value="Acero"${c.mat === 'Acero' ? ' selected' : ''}>Acero galvanizado</option></select></td>
-          <td><input type="text" inputmode="decimal" data-col="${cc.i}" data-p="D" value="${esc(c.D || '')}" style="width:4.5rem"></td>
-          <td><input type="text" inputmode="decimal" data-col="${cc.i}" data-p="i" value="${esc(c.i || '')}" style="width:4.5rem"></td>
+        return `<tr><td><b>C${cc.i + 1}</b></td><td>${rec}</td><td>${{ bajada: 'bajada', colector: 'otro colector', fachada: 'fachada' }[cc.destino] || '<span style="color:#dc2626">sin destino</span>'}</td><td>${n2(cc.L, 2)}</td><td>${R.hayI ? n2(cc.Q, 2) : '—'}</td>
+          <td><select data-col="${cc.i}" data-p="mat"><option${c.mat === 'PVC' ? ' selected' : ''}>PVC</option><option${c.mat === 'HDPE' ? ' selected' : ''}>HDPE</option><option value="Acero"${c.mat === 'Acero' ? ' selected' : ''}>Acero galv.</option></select></td>
+          <td><input type="text" inputmode="decimal" data-col="${cc.i}" data-p="D" value="${esc(c.D || '')}" style="width:3.8rem"></td>
+          <td><input type="text" inputmode="decimal" data-col="${cc.i}" data-p="i" value="${esc(c.i || '')}" style="width:3.8rem"></td>
           <td>${n2(cc.dz, 3)}</td><td>${n2(zFin, 2)}</td><td>${ok}</td><td class="al-pend">por verificar</td></tr>`; }).join('')}</table>
-      <div class="note al-web">Desnivel = largo × pendiente. Altura del extremo bajo = altura del alero de la canaleta de origen − separación − desnivel; se compara con la altura libre requerida.</div>` : '<div class="note">Sin colectores aéreos. Use «⟿ Colector aéreo» en la planta.</div>';
+      <div class="note al-web">Di: diámetro interior. Δz: desnivel = L × i. z extremo: altura del extremo bajo = altura del alero de la canaleta de origen − separación − Δz; se compara con la altura libre requerida. Fachada: el colector llega a un muro exterior y baja por fachada.</div>` : '<div class="note">Sin colectores aéreos. Use «⟿ Colector aéreo» en la planta.</div>';
     $('al_col').querySelectorAll('[data-col]').forEach(el => { const f = () => { st.col[+el.dataset.col][el.dataset.p] = String(el.value).replace(',', '.'); guardar(); if (el.dataset.p === 'i') recalc(); }; el.addEventListener('change', f); });
     container.querySelectorAll('.al-pend').forEach(td => { td.style.color = '#b45309'; td.style.fontSize = '.85rem'; });
   }
   function recalc() {
     st.vanos = $('al_vanos').value;
-    ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib'].forEach(p => { st[p] = $('al_' + p).value; });
+    ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds'].forEach(p => { st[p] = $('al_' + p).value; });
+    const sv = st.met === 'serviu';
+    container.querySelectorAll('.al-sv').forEach(e => { e.hidden = !sv; }); container.querySelectorAll('.al-man').forEach(e => { e.hidden = sv; });
+    let idf = null;
+    if (sv) {
+      idf = alIntensidadServiu(parseFloat(String(st.P10).replace(',', '.')), st.Ts, st.Ds);
+      st.Icalc = idf ? +idf.I.toFixed(2) : '';
+      $('al_idf').innerHTML = idf ? `<table class="results"><tr><th>CF<sub>T</sub> (T = ${st.Ts} años)</th><th>CD<sub>1h</sub></th><th>CDD (D = ${st.Ds} min)</th><th>P<sub>D</sub><sup>T</sup> (mm)</th><th>I (mm/h)</th></tr><tr><td>${n2(idf.CF, 2)}</td><td>${n2(idf.CD1, 2)}</td><td>${n2(idf.CDD, 2)}</td><td>${n2(idf.P, 2)}</td><td><b>${n2(idf.I, 1)}</b></td></tr></table>
+        <div class="note">P<sub>D</sub><sup>T</sup> = C · CF<sub>T</sub> · CDD · CD<sub>1h</sub> · P10 = 1,0 · ${n2(idf.CF, 2)} · ${n2(idf.CDD, 2)} · ${n2(idf.CD1, 2)} · ${n2(+st.P10, 1)} = ${n2(idf.P, 2)} mm; I = P / D = ${n2(idf.P, 2)} / (${st.Ds}/60) = ${n2(idf.I, 1)} mm/h (SERVIU Metropolitano, Cap. 5, ec. 5.4.2 y 5.4.3; Tablas 5.4-1, 5.4-2 y 5.4-3).</div>` : '';
+    } else $('al_idf').innerHTML = '';
     const g = alGeometria(st);
     // limpiar nodos fuera de la grilla
     const valido = key => { const [k, j] = key.split('|').map(Number); return k < g.nL && j < g.nE; };
@@ -59197,13 +59225,14 @@ function renderAguasLluvias(container) {
     const R = alCalcular(st, g);
     planta(g, R); corte(g); tablas(g, R);
     const errs = [...g.err, ...R.err];
-    if (!R.hayI) errs.push('Falta la intensidad de lluvia I (mm/h): los caudales quedan en blanco.');
-    else if (!String(st.fuente).trim()) errs.push('Indique la fuente de la intensidad de lluvia.');
+    if (!R.hayI) errs.push(sv ? 'Falta P10 (mm): los caudales quedan en blanco.' : 'Falta la intensidad de lluvia I (mm/h): los caudales quedan en blanco.');
+    else if (sv ? !String(st.P10f).trim() : !String(st.fuente).trim()) errs.push(sv ? 'Indique la fuente de P10.' : 'Indique la fuente de la intensidad de lluvia.');
     $('al_errores').innerHTML = errs.length ? `<div class="panel" style="border-left:4px solid #dc2626"><h3>Revisar</h3><ul style="margin:.2rem 0 0 1.1rem">${errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : '';
     $('al_not').innerHTML = `<ul style="margin:.2rem 0 0 1.1rem">
       <li>Caudal por método racional: Q = C · I · A / 3600, con Q en L/s, I en mm/h y A en m² (área del faldón en proyección horizontal).</li>
       <li>Áreas tributarias: dos aguas, media luz por canaleta; una agua, la luz completa hacia el lado bajo. Limahoya: suma de ambas naves.</li>
-      <li>Intensidad: ${R.hayI ? `I = ${n2(R.I, 1)} mm/h${st.T ? `, T = ${esc(st.T)} años` : ''}${st.dur ? `, duración ${esc(st.dur)} min` : ''}; fuente: ${esc(st.fuente || '(sin indicar)')}` : 'sin ingresar'}. C = ${n2(R.C, 2)}.</li>
+      <li>Intensidad: ${!R.hayI ? 'sin ingresar' : sv ? `I = ${n2(R.I, 1)} mm/h, T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min, por coeficientes de SERVIU Metropolitano, Cap. 5 «Diseño elementos urbanos de infraestructura de aguas lluvias», §5.4.2, con P10 = ${n2(+st.P10, 1)} mm (${esc(st.P10f || 'fuente sin indicar')})` : `I = ${n2(R.I, 1)} mm/h${st.T ? `, T = ${esc(st.T)} años` : ''}${st.dur ? `, duración ${esc(st.dur)} min` : ''}; fuente: ${esc(st.fuente || '(sin indicar)')}`}. C = ${n2(R.C, 2)}.</li>
+      <li>Período de retorno (SERVIU Metropolitano, Cap. 5, §5.4.3): tormenta de diseño de 2 a 10 años según el estándar de servicio, y de verificación de 50 a 100 años. Duración mínima: 5 min (§5.4.4.1).</li>
       <li>Capacidad de canaletas, bajadas y colectores: en preparación.</li></ul>`;
     guardar();
   }
@@ -59224,11 +59253,12 @@ function renderAguasLluvias(container) {
     while (st.naves.length < n) { const u = st.naves[st.naves.length - 1]; st.naves.push({ L: u.L, tipo: 'D', a: u.a, b: u.b, d: 1, h: nE }); }
     st.naves.length = n; dibujarNaves(); recalc();
   });
-  ['al_vanos', 'al_I', 'al_T', 'al_dur', 'al_C', 'al_fuente', 'al_sep', 'al_hlib'].forEach(id => $(id).addEventListener('input', () => { if (id === 'al_vanos') { recalc(); dibujarNaves(); } else recalc(); }));
+  ['al_met', 'al_P10', 'al_P10f', 'al_Ts', 'al_Ds'].forEach(id => $(id).addEventListener('change', () => recalc()));
+  ['al_vanos', 'al_I', 'al_T', 'al_dur', 'al_C', 'al_fuente', 'al_sep', 'al_hlib', 'al_P10', 'al_P10f'].forEach(id => $(id).addEventListener('input', () => { if (id === 'al_vanos') { recalc(); dibujarNaves(); } else recalc(); }));
   // guardado con «Guardar cálculo» y caché al cambiar de planilla
   root.__fsExtra = {
     capture: () => JSON.parse(JSON.stringify(st)),
-    restore: v => { st = Object.assign(alDefault(), v); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib'].forEach(p => { $('al_' + p).value = st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
+    restore: v => { st = Object.assign(alDefault(), v); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds'].forEach(p => { $('al_' + p).value = st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
   };
   NUEVO_HOOKS['aguas-lluvias'] = {
     guardar: () => JSON.parse(JSON.stringify(st)),
