@@ -59283,6 +59283,31 @@ function renderAguasLluvias(container) {
     $('al_col').querySelectorAll('[data-col]').forEach(el => { const f = () => { st.col[+el.dataset.col][el.dataset.p] = String(el.value).replace(',', '.'); guardar(); recalc(); }; el.addEventListener('change', f); });
     container.querySelectorAll('.al-pend').forEach(td => { td.style.color = '#b45309'; td.style.fontSize = '.85rem'; });
   }
+  // hojas de impresión / PDF (sin notas de uso del programa)
+  function imprimir(g, R, sv, idf) {
+    const rr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-input" colspan="3">${v}</td></tr>`;
+    const uso = (q, c) => isFinite(c) && isFinite(q) && c > 0 ? `${n2(q / c * 100, 0)} % ${q <= c ? 'cumple' : 'NO CUMPLE'}` : '—';
+    const datos = `<div class="xlsx-title-bar">DATOS DE ENTRADA</div><table class="xlsx-table"><tbody>
+      ${rr('Vanos entre ejes de marcos', `${esc(st.vanos)} → ${g.nE} ejes, largo total ${n2(g.Y[g.Y.length - 1], 2)} m`)}
+      ${g.naves.map((n, k) => rr(`Nave ${k + 1} (ejes ${g.letra(k)}–${g.letra(k + 1)})`, `luz ${n2(n.L, 2)} m; ${n.tipo === 'D' ? `dos aguas, alero ${n2(n.a, 2)} m, cumbrera ${n2(n.b, 2)} m` : `una agua, h izq. ${n2(n.a, 2)} m, h der. ${n2(n.b, 2)} m`}; pendiente ${n2(n.pend * 100, 1)} %; desde eje ${n.d + 1} hasta eje ${n.h + 1}`)).join('')}
+      ${rr('Intensidad de lluvia', !R.hayI ? '—' : sv ? `I = ${n2(R.I, 1)} mm/h (T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min; SERVIU Metropolitano Cap. 5 §5.4.2, P10 = ${n2(+st.P10, 1)} mm, ${esc(st.P10f)})` : `I = ${n2(R.I, 1)} mm/h${st.T ? ` (T = ${esc(st.T)} años` : ''}${st.dur ? `, D = ${esc(st.dur)} min` : ''}${st.T ? ')' : ''}; ${esc(st.fuente)}`)}
+      ${rr('Coeficiente de escorrentía', `C = ${n2(R.C, 2)}`)}
+      ${rr('Bordo libre de canaletas', `${n2(parseFloat(st.bl) || 0, 0)} mm`)}
+      ${rr('Llenado de bajadas / colectores', `rs = ${esc(st.rs)} / y/D = ${n2(parseFloat(st.fyD), 2)}`)}
+    </tbody></table>`;
+    const svgP = ($('al_svgPlanta') || {}).outerHTML || '', svgC = ($('al_esq') || {}).innerHTML || '';
+    const tCan1 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Canaleta</th><th>Tipo</th><th>L (m)</th><th>B trib. (m)</th><th>Salidas</th><th>Lmáx (m)</th><th>A (m²)</th><th>Qmáx (L/s)</th></tr>${R.tramos.map(t => { const r = t.r; return `<tr><td>${r.id}</td><td>${{ V: 'Limahoya', A: 'Alero', M: 'Junto a muro' }[r.tipo]}</td><td>${n2(g.Y[r.b] - g.Y[r.a], 2)}</td><td>${n2(r.ancho, 2)}</td><td>${t.outs.map(j => g.letra(r.k) + '-' + (j + 1)).join(', ') || '—'}</td><td>${n2(t.piezas.reduce((m, p) => Math.max(m, p.Lm, p.Lp), 0), 2)}</td><td>${n2(t.piezas.reduce((a, p) => a + p.A, 0), 1)}</td><td>${n2(t.Qmax, 2)}</td></tr>`; }).join('')}</table>`;
+    const tCan2 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Canaleta</th><th>Material (n)</th><th>Sección</th><th>i (‰)</th><th>y útil (mm)</th><th>Qc (L/s)</th><th>Qmáx (L/s)</th><th>Uso</th></tr>${R.tramos.map(t => { const cp = st.can[t.r.id] || {}; return `<tr><td>${t.r.id}</td><td>${AL_NMAT[t.mat].txt} (${vtTxt(AL_NMAT[t.mat].n, 3)})</td><td>${t.forma === 'S' ? `semicircular Ø ${esc(cp.b || '—')} mm` : `rectangular ${esc(cp.b || '—')} × ${esc(cp.h || '—')} mm`}</td><td>${esc(cp.i || '—')}</td><td>${t.cap && isFinite(t.cap.y) ? n2(t.cap.y * 1000, 0) : '—'}</td><td>${t.cap ? n2(t.cap.Q, 2) : '—'}</td><td>${n2(t.Qmax, 2)}</td><td>${uso(t.Qmax, t.cap && t.cap.Q)}</td></tr>`; }).join('')}</table>`;
+    const tBaj = `<table class="xlsx-table xlsx-calc-table"><tr><th>Bajada</th><th>Eje</th><th>Recibe</th><th>A (m²)</th><th>Q (L/s)</th><th>Material</th><th>Di (mm)</th><th>Qadm (L/s)</th><th>Uso</th></tr>${R.bajadas.map((b, i) => `<tr><td>B${i + 1}</td><td>${b.nombre}${b.fachada ? ' (fachada)' : ''}</td><td>${[...b.runs, ...b.llegan.map(c => 'C' + c)].join(', ') || '—'}</td><td>${n2(b.A, 1)}</td><td>${n2(b.Q, 2)}</td><td>${b.mat === 'FF' ? 'Fierro fundido / acero' : 'PVC'}</td><td>${esc((st.bajp[b.key] || {}).D || '—')}</td><td>${b.cap ? n2(b.cap.Q, 2) : '—'}</td><td>${uso(b.Q, b.cap && b.cap.Q)}</td></tr>`).join('')}</table>`;
+    const tCol = R.cols.length ? `<table class="xlsx-table xlsx-calc-table"><tr><th>Colector</th><th>Recorrido</th><th>Destino</th><th>L (m)</th><th>Material (n)</th><th>Di (mm)</th><th>i (‰)</th><th>Δz (m)</th><th>Q (L/s)</th><th>Qc (L/s)</th><th>Uso</th></tr>${R.cols.map(cc => `<tr><td>C${cc.i + 1}</td><td>${cc.pts.map(key => { const [k, j] = key.split('|').map(Number); return g.letra(k) + '-' + (j + 1); }).join(' → ')}</td><td>${{ bajada: 'bajada', colector: 'otro colector', fachada: 'fachada' }[cc.destino] || '—'}</td><td>${n2(cc.L, 2)}</td><td>${cc.mat ? AL_NMAT[cc.mat].txt + ' (' + vtTxt(AL_NMAT[cc.mat].n, 3) + ')' : '—'}</td><td>${esc(cc.c.D || '—')}</td><td>${esc(cc.c.i || '—')}</td><td>${n2(cc.dz, 3)}</td><td>${n2(cc.Q, 2)}</td><td>${n2(cc.Qc, 2)}</td><td>${uso(cc.Q, cc.Qc)}</td></tr>`).join('')}</table>` : '';
+    const notas = $('al_not').innerHTML;
+    const secs = [['PLANTA DEL TECHO — CANALETAS, BAJADAS Y COLECTORES', `<div style="text-align:center">${svgP}</div><div style="text-align:center">${svgC}</div>`],
+      ['CANALETAS — ÁREAS Y CAUDALES', tCan1], ['CANALETAS — CAPACIDAD (MANNING)', tCan2], ['BAJADAS', tBaj]];
+    if (tCol) secs.push(['EVACUACIÓN AÉREA — COLECTORES', tCol]);
+    const calc = `<div class="xlsx-title-bar">CÁLCULO</div>` + secs.map(([t, h], i) => `<div class="xlsx-section">${i + 1}. ${t}</div>${h}`).join('') + `<div class="xlsx-section">${secs.length + 1}. NOTAS</div><div style="font-size:.85em">${notas}</div>`;
+    const res = `<div class="xlsx-title-bar">RESUMEN</div>${tCan2}${tBaj}${tCol}`;
+    xlsxSetPrintSheets(datos, calc, res);
+  }
   function recalc() {
     st.vanos = $('al_vanos').value;
     ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'rs', 'fyD'].forEach(p => { st[p] = $('al_' + p).value; });
@@ -59301,7 +59326,7 @@ function renderAguasLluvias(container) {
     st.baj = st.baj.filter(valido); st.proh = st.proh.filter(valido); st.col = st.col.filter(c => (c.pts || []).every(valido));
     $('al_vanosNota').textContent = `${g.nE} ejes de marco · largo total ${n2(g.Y[g.Y.length - 1], 2)} m · ancho total ${n2(g.X[g.X.length - 1], 2)} m`;
     const R = alCalcular(st, g);
-    planta(g, R); corte(g); tablas(g, R);
+    planta(g, R); corte(g); tablas(g, R); try { imprimir(g, R, sv, idf); } catch (e) {}
     const errs = [...g.err, ...R.err];
     if (!R.hayI) errs.push(sv ? 'Falta P10 (mm): los caudales quedan en blanco.' : 'Falta la intensidad de lluvia I (mm/h): los caudales quedan en blanco.');
     else if (sv ? !String(st.P10f).trim() : !String(st.fuente).trim()) errs.push(sv ? 'Indique la fuente de P10.' : 'Indique la fuente de la intensidad de lluvia.');
