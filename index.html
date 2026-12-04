@@ -59669,7 +59669,7 @@ function renderAguasLluvias(container) {
         const mat = AL_NMAT[c.mat] && ['PVC', 'AS', 'FG'].includes(c.mat) ? c.mat : 'PVC', Dm = parseFloat(c.D) / 1000, fyD = parseFloat(st.fyD) || 0.5;
         const sg = alSegmento(Dm / 2, fyD * Dm), Qc = alManning(sg.A, sg.P, AL_NMAT[mat].n, parseFloat(c.i) / 1000);
         const est = isFinite(Qc) && R.hayI ? (u => `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`)(cc.Q / Qc) : '—';
-        cc.Qc = Qc; cc.mat = mat;
+        cc.Qc = Qc; cc.mat = mat; cc.zFin = zFin; cc.hlib = hlib;
         return `<tr><td><b>C${cc.i + 1}</b></td>
           <td><select data-col="${cc.i}" data-p="mat">${['PVC', 'AS', 'FG'].map(k => `<option value="${k}"${mat === k ? ' selected' : ''}>${AL_NMAT[k].txt}</option>`).join('')}</select></td>
           <td><input type="text" inputmode="decimal" data-col="${cc.i}" data-p="D" value="${esc(c.D || '')}" style="width:3.3rem"></td>
@@ -59815,6 +59815,61 @@ function renderAguasLluvias(container) {
       recalc();
     });
   }
+  // ---- diagnóstico para 🛠 Rediseño: qué falla y qué falta, elemento por elemento ----
+  let alDiagCtx = null;
+  function alDiag() {
+    if (!alDiagCtx) return [];
+    const { R, errs } = alDiagCtx, out = [], pct = u => `${n2(u * 100, 0)} %`;
+    errs.forEach(e => out.push({ el: 'Datos', falla: e, falta: 'Complete o corrija el dato indicado.' }));
+    if (!R.hayI) return out;
+    const nM = t => AL_NMAT[t.mat] ? AL_NMAT[t.mat].n : 0.012;
+    R.tramos.forEach(t => {
+      const c = t.cap || {}, cp = st.can[t.r.id] || {};
+      if (c.cat) {
+        if (c.u > 1) out.push({ el: `Canaleta ${t.r.id}`, falla: `Uso ${pct(c.u)}: el perfil ${c.cat[0]} no alcanza (catálogo ${n2(c.cat[2], 2)} / ${n2(c.cat[3], 2)} L/s; llega ${n2(t.Qmax, 2)} L/s).`, falta: 'Elija un perfil de mayor capacidad o agregue una bajada intermedia para dividir el caudal.' });
+        return;
+      }
+      if (t.forma === 'L' && !(parseFloat(cp.A) > 0 && parseFloat(cp.P) > 0)) { out.push({ el: `Canaleta ${t.r.id}`, falla: 'Forma libre sin área ni perímetro mojado.', falta: 'Ingrese A (cm²) y P (cm), o use «Verificar geometría».' }); return; }
+      if (t.forma !== 'L' && !(parseFloat(cp.b) > 0) || t.forma === 'R' && !(parseFloat(cp.h) > 0)) { out.push({ el: `Canaleta ${t.r.id}`, falla: 'Sección sin dimensiones.', falta: `Ingrese b y h. Sección mínima con b/h elegida: ${t.secMin || '—'} mm.` }); return; }
+      if (!isFinite(c.Qgob)) { out.push({ el: `Canaleta ${t.r.id}`, falla: t.forma === 'L' ? 'Forma libre sin pendiente: no hay método de capacidad.' : 'No se pudo calcular la capacidad (revancha ≥ alto o L/W fuera de rango).', falta: t.forma === 'L' ? 'Dé pendiente (i > 0) o use sección rectangular o semicircular.' : `Aumente la altura o agregue bajadas para acortar el largo de drenaje. Sección mínima: ${t.secMin || '—'} mm.` }); return; }
+      if (c.u > 1) {
+        const f = [`Uso ${pct(c.u)}: llega ${n2(t.Qmax, 2)} L/s y la capacidad es ${n2(c.Qgob, 2)} L/s (rige ${c.met === 'EN' ? 'UNE-EN 12056-3' : 'Manning'}).`];
+        if (isFinite(t.fsReq) && isFinite(t.fsProp) && t.fsProp < t.fsReq) f.push(`A·R²ᐟ³ = ${n2(t.fsProp * AL_FS_CM, 0)} < ${n2(t.fsReq * AL_FS_CM, 0)} cm⁸ᐟ³ requerido.`);
+        const g = [];
+        if (t.secMin && t.secMin !== '—') g.push(`Sección mínima con b/h = ${String(parseFloat(String(st.bh || '2').replace(',', '.')) || 2).replace('.', ',')}: ${t.secMin} mm.`);
+        if (c.met === 'EN' && c.en && c.en.FL < 1) g.push(`El largo de drenaje reduce la capacidad (F_L = ${n2(c.en.FL, 2)}): una bajada intermedia la recupera.`);
+        if (c.met === 'Manning') g.push('Rige Manning: aumentar la pendiente o el tirante (h − bordo libre) sube la capacidad.');
+        g.push('O agregue una bajada intermedia para dividir el caudal.');
+        out.push({ el: `Canaleta ${t.r.id}`, falla: f.join(' '), falta: g.join(' ') });
+      }
+    });
+    R.bajadas.forEach((b, i) => {
+      const cap = b.cap || {}, bp = st.bajp[b.key] || {};
+      const mín = () => { const ls = b.mat === 'PVC' ? AL_PVC_DI.map(([De, e, nch]) => ({ Di: De - 2 * e, t: `PVC De ${De} × ${vtTxt(e, 1)} mm (NCh ${nch}), Di ${vtTxt(De - 2 * e, 1)} mm` })) : Object.keys(AL_BAJ_TAB.FF[st.rs] || AL_BAJ_TAB.FF['1/3']).map(Number).map(d => ({ Di: d * 25.4, t: `${d}" (Di ${vtTxt(d * 25.4, 0)} mm)` })); const o = ls.find(x => { const q = alCapBajada(b.mat, x.Di, st.rs).Q; return isFinite(q) && q >= b.Q; }); return o ? o.t : null; };
+      if (!(parseFloat(bp.D) > 0)) { const m = mín(); out.push({ el: `Bajada B${i + 1}`, falla: 'Sin diámetro.', falta: m ? `Diámetro mínimo: ${m}.` : 'Ingrese el diámetro.' }); return; }
+      if (cap.fuera) { out.push({ el: `Bajada B${i + 1}`, falla: 'Di fuera de la tabla IAPMO/ASPE (51 a 305 mm).', falta: 'Use un diámetro dentro del rango.' }); return; }
+      if (isFinite(cap.Q) && b.Q > cap.Q) { const m = mín(); out.push({ el: `Bajada B${i + 1}`, falla: `Uso ${pct(b.Q / cap.Q)}: llega ${n2(b.Q, 2)} L/s y admite ${n2(cap.Q, 2)} L/s (rs = ${esc(st.rs)}).`, falta: `${m ? `Diámetro mínimo: ${m}.` : 'Ningún diámetro de la tabla alcanza.'} O agregue otra bajada para repartir el caudal.` }); }
+    });
+    R.cols.forEach(cc => {
+      const id = `Colector C${cc.i + 1}`;
+      if (isFinite(cc.Qc) && cc.Q > cc.Qc) {
+        const fyD = parseFloat(st.fyD) || 0.5, n = AL_NMAT[cc.mat].n, i = parseFloat(cc.c.i) / 1000;
+        const o = AL_PVC_DI.find(([De, e]) => { const Dm = (De - 2 * e) / 1000, sg = alSegmento(Dm / 2, fyD * Dm); return alManning(sg.A, sg.P, n, i) >= cc.Q; });
+        out.push({ el: id, falla: `Uso ${pct(cc.Q / cc.Qc)}: llega ${n2(cc.Q, 2)} L/s y admite ${n2(cc.Qc, 2)} L/s (Manning, y/D = ${vtTxt(fyD, 2)}).`, falta: `${o ? `Diámetro mínimo con la misma pendiente: PVC De ${o[0]} (Di ${vtTxt(o[0] - 2 * o[1], 1)} mm).` : 'Ningún PVC de la lista alcanza con esa pendiente.'} También sirve aumentar la pendiente o el llenado y/D.` });
+      }
+      if (isFinite(cc.zFin) && isFinite(cc.hlib) && cc.zFin < cc.hlib) out.push({ el: id, falla: `Altura libre insuficiente: el extremo queda a ${n2(cc.zFin, 2)} m y se exigen ${n2(cc.hlib, 2)} m.`, falta: 'Reduzca la pendiente o el largo del colector, baje antes a una bajada intermedia o reduzca la separación bajo el alero.' });
+    });
+    if (R.poz) {
+      R.poz.errP.forEach(e => out.push({ el: 'Pozos', falla: String(e).replace(/<[^>]+>/g, ''), falta: 'Complete o corrija el dato del panel 7.' }));
+      R.poz.res.forEach(o => {
+        o.err.forEach(e => out.push({ el: `Pozo P${o.i + 1}`, falla: String(e).replace(/&lt;/g, '<'), falta: /bajadas/.test(e) ? 'Asigne bajadas al pozo o elimínelo.' : /niveles/.test(e) ? 'Aumente los niveles de cubos o marque planta libre.' : /napa/.test(e) ? 'Reduzca niveles o recubrimiento, o use otra disposición final.' : 'Aumente la superficie de paredes (más módulos en planta).' }));
+        if (o.b && !o.b.ok && !o.b.sinVaciar) out.push({ el: `Pozo P${o.i + 1}`, falla: `Volumen ${n2(o.b.Vpozo, 2)} m³ menor que el requerido ${n2(o.b.Vreq, 2)} m³.`, falta: 'Deje nx y ny en blanco para el diseño automático, o aumente módulos o niveles.' });
+      });
+    }
+    return out;
+  }
+  window.REDISENO_DIAG = window.REDISENO_DIAG || {};
+  window.REDISENO_DIAG['aguas-lluvias'] = alDiag;
   // ---- alternativas con explicación para cada dato de entrada (lista desplegable propia, texto pequeño) ----
   // PVC sanitario: diámetro exterior y espesor medio de Petroflex, «Tabla de dimensiones según NCh 1635 of.94» (gris) y «NCh 2252 of.96» (blanco, clase 1); Di = De − 2·e
   const AL_PVC_DI = [[40, 2.2, '1635'], [50, 2.2, '1635'], [75, 2.2, '1635'], [110, 2.7, '1635'], [160, 3.8, '1635'], [200, 4.6, '2252'], [250, 5.6, '2252']];
@@ -59993,6 +60048,7 @@ function renderAguasLluvias(container) {
     const R = alCalcular(st, g);
     planta(g, R); corte(g); tablas(g, R); pozos(g, R); try { imprimir(g, R, sv, idf); } catch (e) {}
     const errs = [...g.err, ...R.err];
+    alDiagCtx = { R, errs };
     if (!R.hayI) errs.push(gu ? (!st.ciu ? 'Elija la ciudad: los caudales quedan en blanco.' : 'La ciudad elegida no tiene P24 en la Tabla 3.1.2.2: ingréselo con su fuente.') : sv ? 'Falta P10 (mm): los caudales quedan en blanco.' : 'Falta la intensidad de lluvia I (mm/h): los caudales quedan en blanco.');
     else if (gu ? (!st.Iguia.tab && !String(st.P24gf).trim()) : sv ? !String(st.P10f).trim() : !String(st.fuente).trim()) errs.push(gu ? 'Indique la fuente de P24 ingresado.' : sv ? 'Indique la fuente de P10.' : 'Indique la fuente de la intensidad de lluvia.');
     $('al_errores').innerHTML = errs.length ? `<div class="panel" style="border-left:4px solid #dc2626"><h3>Revisar</h3><ul style="margin:.2rem 0 0 1.1rem">${errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : '';
@@ -65555,7 +65611,15 @@ route();
   @media print{#solOv{display:none!important}.esq-estado{display:none!important}}`;
   document.head.appendChild(css);
 
+  function diagHtml() {
+    const fn = window.REDISENO_DIAG && window.REDISENO_DIAG[herr()]; let d = [];
+    try { d = fn ? fn() || [] : []; } catch (e) { d = []; }
+    if (!d.length) return '';
+    return `<p class="sol-tit rojo" style="margin-top:6px">Diagnóstico: qué falla y qué falta (${d.length})</p><table class="falla-tbl" style="table-layout:auto"><tr><th style="text-align:left">Elemento</th><th style="text-align:left">Qué falla</th><th style="text-align:left">Qué falta o cómo corregir</th></tr>${d.slice(0, 40).map(x => `<tr><td style="white-space:nowrap;vertical-align:top"><b>${esc(x.el)}</b></td><td style="white-space:normal;overflow:visible;text-overflow:clip;max-width:none;font-size:.8rem;line-height:1.3;vertical-align:top">${esc(x.falla)}</td><td style="white-space:normal;overflow:visible;text-overflow:clip;max-width:none;font-size:.8rem;line-height:1.3;vertical-align:top;color:#1f2937">${esc(x.falta)}</td></tr>`).join('')}</table>`;
+  }
   function fallasHtml(f) {
+    const dg = diagHtml();
+    if (dg) return (f.n ? `<p class="sol-tit rojo">${f.n === 1 ? '1 verificación no cumple' : f.n + ' verificaciones no cumplen'}</p>` : '') + dg;
     if (f.n === 0) return `<p class="sol-ok">${cumpleAlgo() ? 'Diseño OK — todas las verificaciones cumplen.' : 'No se detectan verificaciones con NO CUMPLE en esta planilla.'}</p>`;
     return `<p class="sol-tit rojo">${f.n === 1 ? '1 verificación no cumple' : f.n + ' verificaciones no cumplen'}</p><table class="falla-tbl">${f.items.slice(0, 12).map(t => { const m = t.match(/^(.*?)(NO CUMPLE.*|INESTABLE.*|FUERA DE RANGO.*|B'≤0.*)$/i); const a = m ? m[1].trim() : t, e = m ? m[2].replace(/\s+/g, ' ').trim() : ''; return `<tr><td title="${esc(t)}">${esc(a || e)}</td><td class="e">${esc(a ? e : '')}</td></tr>`; }).join('')}</table>`;
   }
@@ -65586,7 +65650,7 @@ route();
     const actual = c => c.tipo === 'select' ? c.el.options[c.el.selectedIndex].text : crudo(c.el);
     ov.innerHTML = `<div id="solBox" role="dialog" aria-label="Rediseño">
       <div class="sol-row" style="justify-content:space-between;flex-wrap:nowrap"><button id="solAmp" class="sol-dk" title="Volver a la ventana completa">⤢</button><span class="sol-nodk" style="width:62px"></span><h2>Rediseño</h2><button id="solX">Cerrar</button></div>
-      ${f.n === 0 ? `<p class="sol-ok">${cumpleAlgo() ? 'Todas las verificaciones de esta planilla cumplen. No hay nada que corregir.' : 'No se detectan verificaciones con NO CUMPLE en esta planilla.'}</p>` :
+      ${f.n === 0 && diagHtml() ? `<div id="solFallas">${fallasHtml(f)}</div>` : f.n === 0 ? `<p class="sol-ok">${cumpleAlgo() ? 'Todas las verificaciones de esta planilla cumplen. No hay nada que corregir.' : 'No se detectan verificaciones con NO CUMPLE en esta planilla.'}</p>` :
       `<div id="solFallas">${fallasHtml(f)}</div>
       <p class="sol-sub sol-c sol-intro">El asistente prueba cada variable marcada, una a la vez, y busca el valor factible más cercano al actual con el que toda la planilla queda CUMPLE: calidades de material que existen (NCh170, NCh203, NCh204, ASTM), diámetros y espesores comerciales, cantidades enteras y dimensiones en módulos constructivos, sin salir de ×½ – ×2 del valor actual. Las cargas y los datos del sitio quedan fuera por defecto; los factores normativos, propiedades del material y datos del suelo no se proponen. Las dimensiones que modifican el proyecto se muestran aparte, en amarillo. Al terminar se restauran tus valores.</p>
       <details class="sol-intro"><summary>Variables que se pueden modificar (${usables.filter(c => c.def).length} de ${usables.length} marcadas)</summary>
