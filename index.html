@@ -59082,6 +59082,32 @@ const AL_PZ_CIU = (() => {
 })();
 // Tabla 3.1.2.5 (CD para lluvias de menos de 1 h, válida para todo el territorio nacional)
 const AL_PZ_CD1 = { m5: 0.31, m10: 0.46, m20: 0.64, m30: 0.76, m40: 0.86 };
+// Tabla 3.1.2.4 (Guía MINVU 1996), CF para T = 20, 50, 100 y 200 años (DGA «Precipitaciones máximas de 1, 2 y 3 días»; Chiloé al sur: promedios Manual de Carreteras MOP)
+const AL_PZ_CFX = {
+  'Copiapó': [1.30, 1.71, 2.01, 2.31], 'Vallenar': [1.24, 1.55, 1.78, 2.01], 'La Serena': [1.19, 1.44, 1.62, 1.80], 'Ovalle': [1.28, 1.69, 2.03, 2.37],
+  'Illapel': [1.20, 1.47, 1.69, 1.91], 'Valparaíso': [1.17, 1.39, 1.56, 1.73], 'Los Andes': [1.18, 1.43, 1.61, 1.79], 'San Antonio': [1.17, 1.39, 1.56, 1.73],
+  'Santiago': [1.18, 1.43, 1.63, 1.83], 'Rancagua': [1.13, 1.31, 1.43, 1.55], 'Talca': [1.14, 1.33, 1.48, 1.63], 'Curicó': [1.14, 1.33, 1.48, 1.63],
+  'Linares': [1.14, 1.33, 1.48, 1.63], 'Constitución': [1.14, 1.33, 1.48, 1.63], 'Concepción': [1.14, 1.32, 1.46, 1.60], 'Chillán': [1.11, 1.25, 1.35, 1.45],
+  'Temuco': [1.12, 1.27, 1.39, 1.51], 'Puerto Montt': [1.10, 1.22, 1.31, 1.40], 'Valdivia': [1.11, 1.24, 1.34, 1.44]
+};
+const AL_PZ_CFSUR = [1.14, 1.31, 1.44, 1.57];
+function alCFciu(c, T) {
+  if (!c) return NaN; T = String(T);
+  if (T === '2') return c[2][0]; if (T === '5') return c[2][1]; if (T === '10') return 1;
+  const i = ['20', '50', '100', '200'].indexOf(T); if (i < 0) return NaN;
+  return (AL_PZ_CFX[c[0]] || AL_PZ_CFSUR)[i];
+}
+// intensidad por ciudad (Guía MINVU 1996, ec. 3.1.2.1): P1 = 1,1·CD_1h^24·CF_T·P24^10; P_D = P1·CD_D^1 (Tabla 3.1.2.5); I = P_D / D
+// CF_T: Tabla 3.1.2.4 (T = 2 a 200 años; T = 10 años: CF = 1, base de P24^10)
+const AL_GU_D = { '5': 'm5', '10': 'm10', '20': 'm20', '30': 'm30', '40': 'm40', '60': null };
+function alIntensidadGuia(ciu, P24in, T, D) {
+  const c = AL_PZ_CIU.find(x => x[0] === ciu); if (!c) return null;
+  const P24 = P24in > 0 ? P24in : c[3] ? c[3][0] : NaN; if (!(P24 > 0)) return { c, P24: NaN };
+  const CF = alCFciu(c, T), CD24 = c[1][0];
+  const k = AL_GU_D[D]; const CDD = k ? AL_PZ_CD1[k] : 1;
+  const P1 = 1.1 * CD24 * CF * P24, P = P1 * CDD;
+  return { c, P24, P24tab: !(P24in > 0), CF, CD24, CDD, P1, P, I: P / (parseFloat(D) / 60) };
+}
 function alPzCdCiudad(c) { const o = Object.assign({}, AL_PZ_CD1); AL_PZ_THOR.forEach((h, i) => { o['h' + h] = c[1][i]; }); return o; }
 const AL_PZ_CDEJ = { m5: 0.307, m10: 0.460, m20: 0.642, m30: 0.764, m40: 0.858, h1: 0.125, h2: 0.19, h4: 0.31, h6: 0.42, h8: 0.51, h10: 0.59, h12: 0.66, h14: 0.73, h18: 0.85 };
 // Factor de seguridad Cs (Guía p. 172, Azzout y otros 1994): [calidad buena][tratamiento][mantención regular]
@@ -59146,7 +59172,7 @@ function alDefault() {
       { L: 20, tipo: 'D', a: 6, b: 7.5, d: 1, h: 11 },
       { L: 15, tipo: 'U', a: 6, b: 7.2, d: 3, h: 9 }
     ],
-    met: 'serviu', P10: '', P10f: '', Ts: '10', Ds: '5',
+    met: 'serviu', P10: '', P10f: '', Ts: '10', Ds: '5', ciu: '', P24g: '', P24gf: '', Tg: '10', Dg: '5',
     I: '', T: '', dur: '', fuente: '', C: '1',
     can: {},              // propiedades por canaleta (clave del tramo corrido): {forma, b, h, i, n}
     baj: [],              // nodos "k|j" con bajada
@@ -59218,7 +59244,7 @@ function alGeometria(st) {
 }
 // hidrología: áreas y caudales por salida (bajada o inicio de colector)
 function alCalcular(st, g) {
-  const I = st.met === 'serviu' ? parseFloat(st.Icalc) : parseFloat(String(st.I).replace(',', '.')), C = parseFloat(String(st.C).replace(',', '.')) || 1;
+  const I = st.met !== 'man' ? parseFloat(st.Icalc) : parseFloat(String(st.I).replace(',', '.')), C = parseFloat(String(st.C).replace(',', '.')) || 1;
   const hayI = I > 0;
   const q = A => hayI ? C * I * A / 3600 : NaN;           // L/s
   const baj = new Set(st.baj), sal = new Set(st.baj);
@@ -59303,11 +59329,16 @@ function renderAguasLluvias(container) {
     <div class="panel">
       <h3>2 · Lluvia de diseño</h3>
       <div class="field-grid">
-        <div class="field" style="grid-column:1/-1"><label>Origen de la intensidad</label><select id="al_met" style="width:100%;max-width:none;text-align:left"><option value="serviu"${st.met === 'serviu' ? ' selected' : ''}>Coeficientes SERVIU Metropolitano (P10 de isoyetas DGA) — Región Metropolitana</option><option value="man"${st.met !== 'serviu' ? ' selected' : ''}>Ingreso directo (curva IDF de estación DGA o estudio hidrológico)</option></select></div>
+        <div class="field" style="grid-column:1/-1"><label>Origen de la intensidad</label><select id="al_met" style="width:100%;max-width:none;text-align:left"><option value="serviu"${st.met === 'serviu' ? ' selected' : ''}>Coeficientes SERVIU Metropolitano (P10 de isoyetas DGA) — Región Metropolitana</option><option value="guia"${st.met === 'guia' ? ' selected' : ''}>Coeficientes por ciudad, Copiapó a Puerto Williams (Guía MINVU 1996, P24 DGA)</option><option value="man"${st.met === 'man' ? ' selected' : ''}>Ingreso directo (curva IDF de estación DGA o estudio hidrológico)</option></select></div>
         <div class="field al-sv"><label>P10: precipitación diaria máx. de 10 años (mm)</label><input type="text" inputmode="decimal" id="al_P10" value="${esc(st.P10)}"></div>
         <div class="field al-sv" style="grid-column:1/-1"><label>Fuente de P10 (obligatoria)</label><input type="text" id="al_P10f" value="${esc(st.P10f)}" placeholder="Ej.: isoyetas DGA (Fig. 5.4-1 SERVIU RM), coordenadas del sitio" style="width:100%;max-width:none"></div>
         <div class="field al-sv"><label>Período de retorno T (años)</label><select id="al_Ts">${Object.keys(AL_CF).map(t => `<option${String(st.Ts) === t ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
         <div class="field al-sv"><label>Duración D (min)</label><select id="al_Ds">${Object.keys(AL_CDD).map(d => `<option${String(st.Ds) === d ? ' selected' : ''}>${d}</option>`).join('')}</select></div>
+        <div class="field al-gu"><label>Ciudad (Guía MINVU 1996)</label><select id="al_ciu"><option value="">— elija —</option>${AL_PZ_CIU.map(c => `<option${st.ciu === c[0] ? ' selected' : ''}>${c[0]}</option>`).join('')}</select></div>
+        <div class="field al-gu"><label>P<sub>24</sub><sup>10</sup>: lluvia diaria máx. 10 años (mm)</label><input type="text" inputmode="decimal" id="al_P24g" value="${esc(st.P24g)}"></div>
+        <div class="field al-gu"><label>Período de retorno T (años)</label><select id="al_Tg">${['2', '5', '10', '20', '50', '100', '200'].map(t => `<option${String(st.Tg) === t ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div class="field al-gu"><label>Duración D (min)</label><select id="al_Dg">${Object.keys(AL_GU_D).map(d => `<option${String(st.Dg) === d ? ' selected' : ''}>${d}</option>`).join('')}</select></div>
+        <div class="field al-gu" style="grid-column:1/-1"><label>Fuente de P<sub>24</sub> (solo si la ingresa usted)</label><input type="text" id="al_P24gf" value="${esc(st.P24gf)}" placeholder="Ej.: mapa de isoyetas DGA, estación …" style="width:100%;max-width:none"></div>
         <div class="field al-man"><label>Intensidad I (mm/h)</label><input type="text" inputmode="decimal" id="al_I" value="${esc(st.I)}"></div>
         <div class="field al-man"><label>Período de retorno T (años)</label><input type="text" inputmode="decimal" id="al_T" value="${esc(st.T)}"></div>
         <div class="field al-man"><label>Duración (min)</label><input type="text" inputmode="decimal" id="al_dur" value="${esc(st.dur)}"></div>
@@ -59315,7 +59346,7 @@ function renderAguasLluvias(container) {
         <div class="field"><label>Coeficiente de escorrentía C (–)</label><input type="text" inputmode="decimal" id="al_C" value="${esc(st.C)}"></div>
       </div>
       <div id="al_idf" style="margin-top:.5rem"></div>
-      <div class="note al-web">Coeficientes SERVIU Metropolitano: válidos para la Región Metropolitana. Fuera de ella use «Ingreso directo» con la curva IDF de la estación DGA más cercana o un estudio hidrológico. C = 1,0 corresponde a una cubierta impermeable (metálica).</div>
+      <div class="note al-web">Coeficientes SERVIU Metropolitano: válidos para la Región Metropolitana. Coeficientes por ciudad: CD, CF y P<sub>24</sub> de la Guía MINVU 1996 (Tablas 3.1.2.2 a 3.1.2.5) para 27 ciudades; T de 2 a 200 años (CF de la Tabla 3.1.2.4). Si la ciudad no tiene P<sub>24</sub> en la tabla, ingréselo con su fuente. Fuera de estas opciones use «Ingreso directo» con la curva IDF de la estación DGA más cercana o un estudio hidrológico. C = 1,0 corresponde a una cubierta impermeable (metálica).</div>
     </div>
     <div class="panel">
       <h3>3 · Planta del techo — canaletas, bajadas y evacuación aérea</h3>
@@ -59327,7 +59358,7 @@ function renderAguasLluvias(container) {
         <button type="button" class="al-modo" data-m="del">⌫ Quitar colector</button>
         <span id="al_colMsg" style="font-size:.88rem;color:#b45309"></span>
       </div>
-      <div id="al_planta" style="overflow-x:auto"></div>
+      <div id="al_esqPlanta"><div id="al_planta" style="overflow-x:auto"></div></div>
       <div class="note al-web">Bajada: clic sobre una canaleta, en un eje de marco (otro clic la quita). Prohibido: marca ejes donde no puede ir bajada (portones, accesos). Colector aéreo: clic en la salida de una canaleta y luego en cada eje por donde pasa; doble clic termina. Debe terminar en una bajada, en un muro exterior (baja por fachada) o sobre otro colector.</div>
       <div id="al_corteWrap" style="margin-top:.6rem"><div id="al_esq"></div></div>
     </div>
@@ -59351,7 +59382,8 @@ function renderAguasLluvias(container) {
       <div id="al_col" style="overflow-x:auto"></div>
     </div>
     <div class="panel">
-      <h3>7 · Pozos de infiltración con cubos de drenaje</h3>
+      <h3>7 · Disposición final de las aguas lluvias</h3>
+      <div id="al_disp"></div>
       <div id="al_poz" style="overflow-x:auto"></div>
     </div>
     </div>
@@ -59453,7 +59485,7 @@ function renderAguasLluvias(container) {
     s += `<path d="M${lx},${ly - 8} L${lx + 10},${ly + 2} M${lx + 10},${ly - 8} L${lx},${ly + 2}" stroke="#dc2626" stroke-width="2"/><text x="${lx + 15}" y="${ly}">Prohibido</text>`; lx += 72;
     s += `<line x1="${lx}" y1="${ly - 8}" x2="${lx}" y2="${ly + 2}" stroke="#0f766e" stroke-width="1.6"/><text x="${lx + 5}" y="${ly}">Divisoria</text>`;
     s += `</g></svg>`;
-    $('al_planta').innerHTML = s;
+    $('al_planta').innerHTML = s; $('al_esqPlanta').dataset.esqLateral = s.replace(/\sid="[^"]*"/g, '');   // copia sin ids para el esquema lateral
     const svg = $('al_svgPlanta');
     const nodo = ev => {
       const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
@@ -59648,14 +59680,33 @@ function renderAguasLluvias(container) {
     container.querySelectorAll('.al-pend').forEach(td => { td.style.color = '#b45309'; td.style.fontSize = '.85rem'; });
   }
   // 7 · pozos de infiltración con cubos de drenaje (Guía MINVU 1996, §4.2.3)
+  const AL_DISP = {
+    pozos: ['Pozos de infiltración con cubos de drenaje (Guía MINVU 1996 §4.2.3)', '', ''],
+    cauce: ['Descarga a cauce, canal o fuente abierta', 'Descarga a un cauce, canal o cuerpo de agua: no se calculan pozos. Los cauces naturales y artificiales están regidos por el Código de Aguas; la descarga puede requerir autorización de la DGA o de la DOH y la conformidad del propietario o administrador del canal (asociación de canalistas). Verifique la cota del receptor, la protección contra erosión en la descarga y el nivel de crecida del receptor.', 'Ej.: canal …, descarga en cota …, autorización …'],
+    red: ['Red pública de aguas lluvias o colector existente', 'Descarga a la red de aguas lluvias: no se calculan pozos. La conexión requiere la factibilidad y aprobación del SERVIU o del municipio, que fijan el caudal máximo admisible; si es menor que el caudal del techo, se necesita regulación (estanque o pozo).', 'Ej.: colector SERVIU Ø …, cámara …, factibilidad N° …'],
+    sup: ['Escurrimiento superficial a terreno o pavimento propio', 'El agua escurre sobre el terreno o pavimento del predio: no se calculan pozos. Evite descargar sobre la vía pública o predios vecinos y verifique la normativa local, las pendientes y la capacidad de infiltración del terreno.', 'Ej.: zona de jardín de … m², pendiente …'],
+    otro: ['Otra disposición', 'Otra disposición: descríbala abajo. No se calculan pozos.', 'Describa el receptor y su justificación']
+  };
   function pozos(g, R) {
     const z = st.poz, num = v => parseFloat(String(v == null ? '' : v).replace(',', '.'));
-    const T = z.T === '5' ? '5' : '10';
+    // disposición final: solo «pozos» despliega el cálculo de infiltración
+    if (z.disp == null) z.disp = z.list.length ? 'pozos' : '';
+    const DISP = AL_DISP;
+    const dispH = `<div class="field-grid"><div class="field" style="grid-column:1/-1"><label>¿Dónde descargan las bajadas y colectores?</label><select id="al_dispSel" style="width:100%;max-width:none;text-align:left"><option value=""${!z.disp ? ' selected' : ''}>— Elegir —</option>${Object.keys(DISP).map(k => `<option value="${k}"${z.disp === k ? ' selected' : ''}>${DISP[k][0]}</option>`).join('')}</select></div>${z.disp && z.disp !== 'pozos' ? `<div class="field" style="grid-column:1/-1"><label>Receptor y condiciones de descarga</label><input type="text" id="al_dispTxt" value="${esc(z.dispTxt || '')}" placeholder="${esc(DISP[z.disp][2])}" style="width:100%;max-width:none"></div>` : ''}</div>`;
+    const dispBox = $('al_disp'); if (dispBox.__h !== dispH) { dispBox.__h = dispH; dispBox.innerHTML = dispH; }
+    $('al_dispSel').onchange = e => { z.disp = e.target.value; recalc(); };
+    if ($('al_dispTxt')) { $('al_dispTxt').oninput = e => { z.dispTxt = e.target.value.trim(); guardar(); }; $('al_dispTxt').onchange = () => setTimeout(recalc, 0); }
+    if (z.disp !== 'pozos') {
+      R.poz = null;
+      $('al_poz').innerHTML = z.disp ? `<div class="note al-web">${DISP[z.disp][1]}</div>` : '<div class="note al-web">Elija la disposición final. El cálculo de pozos de infiltración solo se despliega si elige «Pozos de infiltración».</div>';
+      return;
+    }
+    const T = ['2', '5', '10', '20', '50', '100'].includes(z.T) ? z.T : '10';
     const ciu = AL_PZ_CIU.find(c => c[0] === z.ciu) || null, man = z.ciu === 'man';
     const P24tab = ciu && ciu[3] ? ciu[3][0] : NaN;
     const P24 = num(z.P24) > 0 ? num(z.P24) : P24tab > 0 ? P24tab : (st.met === 'serviu' ? num(st.P10) : NaN);
     const P24org = num(z.P24) > 0 ? 'ingresada' : P24tab > 0 ? 'tabla' : (st.met === 'serviu' && num(st.P10) > 0 ? 'panel2' : '');
-    const CF = num(z.CF) > 0 ? num(z.CF) : ciu ? (T === '5' ? ciu[2][1] : 1) : AL_CF[T];
+    const CF = num(z.CF) > 0 ? num(z.CF) : ciu ? alCFciu(ciu, T) : AL_CF[T];
     const cd = {}; if (ciu) Object.assign(cd, alPzCdCiudad(ciu)); else Object.keys(AL_PZ_CDEJ).forEach(k => { cd[k] = num(z.cd[k]); });
     const cdOk = Object.values(cd).every(v => v > 0);
     const f = num(z.f), p = num(z.p), napa = num(z.napa), rec = num(z.rec) >= 0 ? num(z.rec) : 0;
@@ -59703,7 +59754,7 @@ function renderAguasLluvias(container) {
     const cdv = k => ciu ? vtTxt(cd[k], 2) : null;
     const cdIn = (k, w) => ciu ? `<td>${cdv(k)}</td>` : `<td><input type="text" inputmode="decimal" data-pzcd="${k}" value="${esc(z.cd[k])}" style="width:${w}"></td>`;
     let h = `<div class="field-grid">
-      <div class="field" style="grid-column:1/-1"><label>Período de retorno de diseño (Guía p. 169)</label><select data-pz="T" style="width:100%;max-width:none;text-align:left">${opt('5', T, 'T = 5 años — aguas abajo existe una red de drenaje desarrollada')}${opt('10', T, 'T = 10 años — aguas abajo no existe una red de drenaje desarrollada')}</select></div>
+      <div class="field" style="grid-column:1/-1"><label>Período de retorno de diseño (Guía p. 169)</label><select data-pz="T" style="width:100%;max-width:none;text-align:left">${opt('2', T, 'T = 2 años — menor que la Guía (solo con justificación)')}${opt('5', T, 'T = 5 años — aguas abajo existe una red de drenaje desarrollada (Guía)')}${opt('10', T, 'T = 10 años — aguas abajo no existe una red de drenaje desarrollada (Guía)')}${opt('20', T, 'T = 20 años — mayor que la Guía, por exigencia del mandante')}${opt('50', T, 'T = 50 años — verificación (SERVIU RM §5.4.3)')}${opt('100', T, 'T = 100 años — verificación, instalaciones críticas')}</select></div>
       <div class="field" style="grid-column:1/-1"><label>Coeficientes de duración y frecuencia (Guía MINVU 1996, Tablas 3.1.2.3 a 3.1.2.5)</label><select data-pz="ciu" style="width:100%;max-width:none;text-align:left"><option value=""${!ciu && !man ? ' selected' : ''}>— Elegir ciudad —</option>${AL_PZ_CIU.map(c => opt(c[0], z.ciu, `${c[0]} — CD 1 h = ${vtTxt(c[1][0], 2)}; CF5 = ${vtTxt(c[2][1], 2)}${c[3] ? `; P24 10 años = ${vtTxt(c[3][0], 1)} mm` : ''}${c[4] && c[4].startsWith('CD:') ? ' (**)' : ''}`)).join('')}${opt('man', z.ciu, 'Otros coeficientes (ingreso manual con su fuente)')}</select></div>
       <div class="field"><label>P<sub>24</sub><sup>10</sup>: lluvia diaria máx. de 10 años (mm)</label><input type="text" inputmode="decimal" data-pz="P24" value="${esc(z.P24)}" placeholder="${P24tab > 0 ? '= ' + vtTxt(P24tab, 1) + ' (tabla)' : st.met === 'serviu' && num(st.P10) > 0 ? '= P10: ' + esc(st.P10) : ''}"></div>
       <div class="field"><label>Coeficiente de frecuencia CF<sub>T</sub> (–)</label><input type="text" inputmode="decimal" data-pz="CF" value="${esc(z.CF)}" placeholder="${vtTxt(ciu ? (T === '5' ? ciu[2][1] : 1) : AL_CF[T], 2)}${ciu ? ' (tabla)' : ''}"></div>
@@ -59776,7 +59827,15 @@ function renderAguasLluvias(container) {
     const H = n => 0.425 + 0.405 * (n - 1);
     if (id === 'al_n') return [['1', '1 nave', 'Galpón de una sola nave.'], ['2', '2 naves', 'Dos naves adosadas; la línea común lleva limahoya o canaleta junto a muro.'], ['3', '3 naves', 'Tres naves adosadas.']].map(([v, t, d]) => ({ v, t, d }));
     if (el.dataset.nv != null && P === 'tipo') return [{ v: 'D', t: 'Dos aguas', d: 'Cumbrera al centro de la luz: cada faldón desagua a su alero (media luz por canaleta).' }, { v: 'U', t: 'Una agua', d: 'Un solo faldón: desagua completo hacia el lado más bajo (luz completa a una canaleta).' }];
-    if (id === 'al_met') return [{ v: 'serviu', t: 'Coeficientes SERVIU Metropolitano', d: 'Proyectos en la Región Metropolitana: P10 de las isoyetas DGA (SERVIU RM Fig. 5.4-1) con CF y CD de SERVIU RM Cap. 5, §5.4.2.' }, { v: 'man', t: 'Ingreso directo', d: 'Fuera de la RM: intensidad de la curva IDF de la estación DGA más cercana o de un estudio hidrológico, con su fuente.' }];
+    if (id === 'al_met') return [{ v: 'serviu', t: 'Coeficientes SERVIU Metropolitano', d: 'Proyectos en la Región Metropolitana: P10 de las isoyetas DGA (SERVIU RM Fig. 5.4-1) con CF y CD de SERVIU RM Cap. 5, §5.4.2.' }, { v: 'guia', t: 'Coeficientes por ciudad', d: 'Guía MINVU 1996 ec. 3.1.2.1 con CD, CF y P24 tabulados para 27 ciudades (Copiapó a Puerto Williams); T = 2, 5 o 10 años; D = 5 a 60 min.' }, { v: 'man', t: 'Ingreso directo', d: 'Otra localidad: intensidad de la curva IDF de la estación DGA más cercana o de un estudio hidrológico, con su fuente.' }];
+    if (id === 'al_dispSel') return Object.keys(AL_DISP).map(k => ({ v: k, t: AL_DISP[k][0], d: k === 'pozos' ? 'El agua se infiltra en el terreno; se calculan los pozos con cubos de drenaje según la Guía MINVU 1996.' : AL_DISP[k][1].split('. ').slice(0, 2).join('. ') + '.' }));
+    if (id === 'al_ciu') return AL_PZ_CIU.map(c => ({ v: c[0], t: `${c[0]} — P24 ${c[3] ? vtTxt(c[3][0], 1) + ' mm' : 'sin dato'}`, d: `CD 1 h = ${vtTxt(c[1][0], 2)}; CF2 = ${vtTxt(c[2][0], 2)}, CF5 = ${vtTxt(c[2][1], 2)}, CF100 = ${vtTxt(alCFciu(c, '100'), 2)}${c[3] && c[3][1] ? '; estación ' + c[3][1] : ''}${c[4] ? '. ' + c[4] : ''}. Guía MINVU 1996, Tablas 3.1.2.2–3.1.2.4.` }));
+    if (id === 'al_Tg') { const c = AL_PZ_CIU.find(x => x[0] === st.ciu); return [['2', 'Diseño', 'SERVIU RM §5.4.3: tormenta de diseño de 2 a 10 años según el estándar de servicio.'], ['5', 'Diseño', 'Dentro del rango de diseño de 2 a 10 años (§5.4.3).'], ['10', 'Diseño, estándar mayor', 'Límite superior del rango de diseño; usual en techos de galpones. CF = 1 (base de P24^10).'], ['20', 'Entre diseño y verificación', 'Sobre el rango de diseño; por exigencia del mandante o instalaciones sensibles al agua.'], ['50', 'Verificación', 'SERVIU RM §5.4.3: verificación con 50 a 100 años.'], ['100', 'Verificación', 'Límite superior de verificación (§5.4.3); instalaciones críticas.'], ['200', 'Fuera de rango', 'Sobre el rango de verificación; solo con justificación.']].map(([v, t, d]) => ({ v, t: `T = ${v} años — ${t}${c ? ` (CF = ${vtTxt(alCFciu(c, v), 2)})` : ''}`, d })); }
+    if (id === 'al_Dg') return Object.keys(AL_GU_D).map(v => ({ v, t: `D = ${v} min — CD = ${vtTxt(AL_GU_D[v] ? AL_PZ_CD1[AL_GU_D[v]] : 1, 2)}`, d: v === '5' ? 'Duración mínima usual en techos (tiempo de concentración corto); da la mayor intensidad.' : 'Usar si el tiempo de concentración es de esta duración o mayor. Guía Tabla 3.1.2.5.' }));
+    if (id === 'al_T') return [['2', 'Diseño', 'SERVIU RM §5.4.3: tormenta de diseño de 2 a 10 años según el estándar de servicio.'], ['5', 'Diseño', 'Dentro del rango de diseño de 2 a 10 años (§5.4.3).'], ['10', 'Diseño, estándar mayor', 'Límite superior del rango de diseño (§5.4.3); usual en techos de galpones.'], ['20', 'Entre diseño y verificación', 'Sobre el rango de diseño (§5.4.3); por exigencia del mandante.'], ['50', 'Verificación', 'SERVIU RM §5.4.3: verificación con 50 a 100 años.'], ['100', 'Verificación', 'Límite superior de verificación (§5.4.3); para instalaciones críticas.']].map(([v, t, d]) => ({ v, t: `T = ${v} años — ${t}`, d }));
+    if (id === 'al_dur') return [['5', 'Duración mínima (SERVIU RM §5.4.4.1). En techos el tiempo de concentración es corto, por lo que da la mayor intensidad y es la usual.'], ['10', 'Techos grandes o con recorridos largos de agua en el faldón.'], ['15', 'Solo si el tiempo de concentración calculado llega a 15 min.'], ['20', 'Tiempo de concentración de 20 min o más.'], ['30', 'Tiempo de concentración de 30 min o más.'], ['60', 'Lluvia de 1 h: tiempos de concentración largos o verificación de volúmenes.']].map(([v, d]) => ({ v, t: `D = ${v} min`, d }));
+    if (id === 'al_fuente') { const T = st.T || '…', D = st.dur || '…'; return [{ v: `Curva IDF DGA, estación …, T = ${T} años, D = ${D} min`, t: 'Curva IDF de estación DGA', d: 'Intensidad leída de la curva intensidad-duración-frecuencia de la estación pluviográfica DGA más cercana. Complete el nombre de la estación.' }, { v: `Guía MINVU 1996 «Técnicas alternativas para soluciones de aguas lluvias en sectores urbanos», ec. 3.1.2.1, ciudad …, T = ${T} años, D = ${D} min`, t: 'Guía MINVU 1996 (coeficientes por ciudad)', d: 'Calculada con CD, CF y P24 de las Tablas 3.1.2.2 a 3.1.2.5. La opción «Coeficientes por ciudad» la calcula automáticamente.' }, { v: `SERVIU Metropolitano, Cap. 5, §5.4.2 (P10 de isoyetas DGA), T = ${T} años, D = ${D} min`, t: 'SERVIU Metropolitano', d: 'Región Metropolitana. La opción «Coeficientes SERVIU Metropolitano» la calcula automáticamente.' }, { v: `Estudio hidrológico del proyecto (autor, fecha), T = ${T} años, D = ${D} min`, t: 'Estudio hidrológico del proyecto', d: 'Intensidad entregada por un estudio específico del sitio. Indique autor y fecha.' }]; }
+    if (id === 'al_P24gf') return [{ v: 'Mapa de isoyetas DGA de lluvia diaria máxima de 10 años, coordenadas …', t: 'Isoyetas DGA', d: 'Valor leído en el mapa de isoyetas de la DGA para el sitio. Complete las coordenadas.' }, { v: 'Estación DGA …, lluvia diaria máxima de 10 años (análisis de frecuencia)', t: 'Estación DGA', d: 'Valor de la estadística de la estación DGA más cercana. Complete el nombre de la estación.' }];
     if (id === 'al_P10') return [{ v: '71', t: '71,0 mm — Santiago (Quinta Normal)', d: 'Lluvia diaria máxima de 10 años, Guía MINVU 1996, Tabla 3.1.2.2 (DGA 1994). En otro punto de la RM, lea la isoyeta DGA del sitio (SERVIU RM Fig. 5.4-1).' }];
     if (id === 'al_Ts') return [['2', 'Diseño', 'SERVIU RM §5.4.3: la tormenta de diseño se toma entre 2 y 10 años según el estándar de servicio.'], ['5', 'Diseño', 'Dentro del rango de diseño de 2 a 10 años (§5.4.3).'], ['10', 'Diseño, estándar mayor', 'Límite superior del rango de diseño (§5.4.3).'], ['20', 'Entre diseño y verificación', 'Sobre el rango de diseño y bajo el de verificación (§5.4.3).'], ['50', 'Verificación', 'SERVIU RM §5.4.3: verificación con 50 a 100 años.'], ['100', 'Verificación', 'Límite superior del rango de verificación (§5.4.3).'], ['200', 'Fuera de rango', 'Sobre el rango de verificación de §5.4.3; usar solo con justificación.']].map(([v, t, d]) => ({ v, t: `T = ${v} años — ${t}`, d }));
     if (id === 'al_Ds') return Object.keys(AL_CDD).map(v => ({ v, t: `D = ${v} min — CDD = ${vtTxt(AL_CDD[v], 2)}`, d: v === '5' ? 'Duración mínima admitida (SERVIU RM §5.4.4.1); da la mayor intensidad.' : 'Usar cuando el tiempo de concentración calculado sea de esta duración o mayor.' }));
@@ -59792,7 +59851,7 @@ function renderAguasLluvias(container) {
     if (el.dataset.col != null && P === 'D') return alPvcItems(false);
     if (el.dataset.col != null && P === 'mat') return ['PVC', 'AS', 'FG'].map(k => ({ v: k, t: `${AL_NMAT[k].txt} — n = ${vtTxt(AL_NMAT[k].n, 3)}`, d: `Rugosidad de Manning: ${AL_NMAT[k].ref}.` }));
     if (id === 'al_fyD') return [{ v: '0.5', t: 'y/D = 0,50', d: 'Agua hasta la mitad del diámetro: deja la mitad superior libre.' }, { v: '0.75', t: 'y/D = 0,75', d: 'Agua hasta tres cuartos del diámetro.' }, { v: '0.94', t: 'y/D = 0,94', d: 'Altura con la que Manning da el caudal máximo en un tubo circular; sin holgura.' }];
-    if (pz === 'T') return [{ v: '5', t: 'T = 5 años', d: 'Guía MINVU 1996 p. 169: aguas abajo existe una red de drenaje desarrollada.' }, { v: '10', t: 'T = 10 años', d: 'Guía p. 169: aguas abajo no existe una red de drenaje desarrollada. La autoridad municipal o el SERVIU pueden exigir otro período.' }];
+    if (pz === 'T') { const c = AL_PZ_CIU.find(x => x[0] === z.ciu), cf = v => c ? ` (CF = ${vtTxt(alCFciu(c, v), 2)})` : ''; return [{ v: '2', t: `T = 2 años${cf('2')}`, d: 'Menor que lo indicado por la Guía; solo para obras provisorias o con justificación.' }, { v: '5', t: `T = 5 años — recomendado si hay red aguas abajo${cf('5')}`, d: 'Guía MINVU 1996 p. 169: aguas abajo existe una red de drenaje desarrollada.' }, { v: '10', t: `T = 10 años — recomendado sin red aguas abajo${cf('10')}`, d: 'Guía p. 169: aguas abajo no existe una red de drenaje desarrollada. La autoridad municipal o el SERVIU pueden exigir otro período.' }, { v: '20', t: `T = 20 años${cf('20')}`, d: 'Mayor que la Guía: por exigencia del mandante o cuando el rebalse del pozo dañe instalaciones.' }, { v: '50', t: `T = 50 años${cf('50')}`, d: 'Verificación (SERVIU RM §5.4.3: 50 a 100 años); pozo más grande.' }, { v: '100', t: `T = 100 años${cf('100')}`, d: 'Verificación para instalaciones críticas; el pozo crece mucho.' }]; }
     if (pz === 'ciu') return [{ v: '', t: '— Elegir ciudad —', d: 'Sin coeficientes: no se calcula.' }].concat(AL_PZ_CIU.map(c => ({ v: c[0], t: c[0], d: `CD 1 h = ${vtTxt(c[1][0], 2)}; CD 6 h = ${vtTxt(c[1][3], 2)}; CF5 = ${vtTxt(c[2][1], 2)}${c[3] ? `; P24 10 años = ${vtTxt(c[3][0], 1)} mm (${c[3][1] || 'Tabla 3.1.2.2'})` : '; sin P24 en la Tabla 3.1.2.2'}${c[4] ? '. ' + c[4] : ''}.` })), [{ v: 'man', t: 'Otros coeficientes', d: 'Ingreso manual de los CD con su fuente (estudio pluviográfico del lugar).' }]);
     if (pz === 'P24') { const c = AL_PZ_CIU.find(c => c[0] === z.ciu), o = [{ v: '', t: 'Vacío — usar el valor de tabla', d: 'Toma la P24 de la ciudad elegida (Tabla 3.1.2.2) o, si no hay, la P10 del panel 2.' }]; if (c && c[3]) o.push({ v: String(c[3][0]), t: `${vtTxt(c[3][0], 1)} mm — ${c[0]}`, d: `Estación ${c[3][1] || '—'}; Guía MINVU 1996 Tabla 3.1.2.2 (DGA 1994).` }); if (parseFloat(st.P10) > 0) o.push({ v: String(st.P10), t: `${st.P10} mm — P10 del panel 2`, d: `Fuente indicada: ${st.P10f || '—'}.` }); return o; }
     if (pz === 'CF') { const c = AL_PZ_CIU.find(c => c[0] === z.ciu), o = [{ v: '', t: 'Vacío — usar el valor de tabla', d: 'CF de la ciudad elegida (Guía Tabla 3.1.2.4) para el T del pozo.' }]; if (c) o.push({ v: String(c[2][1]), t: `CF5 = ${vtTxt(c[2][1], 2)} — ${c[0]}`, d: 'Lluvia de 5 años / lluvia de 10 años, Tabla 3.1.2.4.' }, { v: '1', t: 'CF10 = 1,00', d: 'Por definición, para T = 10 años.' }); return o; }
@@ -59811,6 +59870,17 @@ function renderAguasLluvias(container) {
   const altSel = el => { if (el.id) return '#' + el.id; const at = [...el.attributes].filter(a => a.name.startsWith('data-')).map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join(''); return at ? el.tagName.toLowerCase() + at : null; };
   function alAltMark() {
     root.querySelectorAll('input,select').forEach(el => { if (!el.classList.contains('al-alt') && alAltItems(el)) el.classList.add('al-alt'); });
+    // campos de texto: ensanchar (hacia la izquierda, quedan alineados a la derecha) para que se lea el texto guía o el valor, hasta 15rem
+    const cv = alAltMark.cv || (alAltMark.cv = document.createElement('canvas').getContext('2d'));
+    root.querySelectorAll('input[type="text"]').forEach(el => {
+      if (!el.offsetParent) return;
+      const cs = getComputedStyle(el); cv.font = cs.font;
+      const txt = Math.max(cv.measureText(el.placeholder || '').width, cv.measureText(el.value || '').width);
+      const extra = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + (el.getBoundingClientRect().width - el.clientWidth) + 6;
+      const need = Math.min(Math.ceil(txt + extra), 17 * parseFloat(getComputedStyle(document.documentElement).fontSize));
+      const base = el.__alW || (el.__alW = el.getBoundingClientRect().width);
+      if (need > base + 0.5) { el.style.minWidth = need + 'px'; } else if (el.style.minWidth) el.style.minWidth = '';
+    });
     if (altDown && !altDown.el.isConnected && Date.now() - altDown.t < 800) {
       const n = altDown.sel && root.querySelector(altDown.sel); altDown = null;
       if (n && !n.disabled) setTimeout(() => { n.focus(); if (n.tagName === 'SELECT' && n.classList.contains('al-alt')) { altAbrir(n); if (altPop) altPop.__el = n; } }, 0);
@@ -59851,6 +59921,7 @@ function renderAguasLluvias(container) {
   document.addEventListener('keydown', function alAltEsc(ev) { if (!root.isConnected) { document.removeEventListener('keydown', alAltEsc); return; } if (ev.key === 'Escape') altCerrar(); });
   window.addEventListener('scroll', function alAltScroll(ev) { if (!root.isConnected) { window.removeEventListener('scroll', alAltScroll, true); return; } if (!altPop || ev.target === altPop || altPop.contains(ev.target)) return; const r = altPop.__el && altPop.__el.getBoundingClientRect(); if (!r || r.bottom < 0 || r.top > window.innerHeight) { altCerrar(); return; } altPop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 440)) + 'px'; altPop.style.top = Math.min(r.bottom + 2, window.innerHeight - 60) + 'px'; altPop.style.maxHeight = Math.max(160, window.innerHeight - r.bottom - 16) + 'px'; }, true);
   // hojas de impresión / PDF (sin notas de uso del programa)
+  const alTxtGuia = I => { const q = st.Iguia; if (!q) return '—'; return `I = ${n2(I, 1)} mm/h, T = ${esc(st.Tg)} años, D = ${esc(st.Dg)} min, ${esc(q.ciu)}: Guía MINVU 1996 ec. 3.1.2.1 con P<sub>24</sub><sup>10</sup> = ${n2(q.P24, 1)} mm (${q.tab ? `Tabla 3.1.2.2, DGA 1994${q.est ? ', ' + esc(q.est) : ''}` : esc(st.P24gf || 'fuente sin indicar')}), CF<sub>T</sub> = ${n2(q.CF, 2)} (Tabla 3.1.2.4), CD<sub>1h</sub><sup>24</sup> = ${n2(q.CD24, 2)} (Tabla 3.1.2.3), CD<sub>D</sub><sup>1</sup> = ${n2(q.CDD, 2)} (Tabla 3.1.2.5)`; };
   function imprimir(g, R, sv, idf) {
     const PZ = R.poz;
     const rr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-input" colspan="3">${v}</td></tr>`;
@@ -59858,11 +59929,12 @@ function renderAguasLluvias(container) {
     const datos = `<div class="xlsx-title-bar">DATOS DE ENTRADA</div><table class="xlsx-table"><tbody>
       ${rr('Vanos entre ejes de marcos', `${esc(st.vanos)} → ${g.nE} ejes, largo total ${n2(g.Y[g.Y.length - 1], 2)} m`)}
       ${g.naves.map((n, k) => rr(`Nave ${k + 1} (ejes ${g.letra(k)}–${g.letra(k + 1)})`, `luz ${n2(n.L, 2)} m; ${n.tipo === 'D' ? `dos aguas, alero ${n2(n.a, 2)} m, cumbrera ${n2(n.b, 2)} m` : `una agua, h izq. ${n2(n.a, 2)} m, h der. ${n2(n.b, 2)} m`}; pendiente ${n2(n.pend * 100, 1)} %; desde eje ${n.d + 1} hasta eje ${n.h + 1}`)).join('')}
-      ${rr('Intensidad de lluvia', !R.hayI ? '—' : sv ? `I = ${n2(R.I, 1)} mm/h (T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min; SERVIU Metropolitano Cap. 5 §5.4.2, P10 = ${n2(+st.P10, 1)} mm, ${esc(st.P10f)})` : `I = ${n2(R.I, 1)} mm/h${st.T ? ` (T = ${esc(st.T)} años` : ''}${st.dur ? `, D = ${esc(st.dur)} min` : ''}${st.T ? ')' : ''}; ${esc(st.fuente)}`)}
+      ${rr('Intensidad de lluvia', !R.hayI ? '—' : st.met === 'guia' ? alTxtGuia(R.I) : sv ? `I = ${n2(R.I, 1)} mm/h (T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min; SERVIU Metropolitano Cap. 5 §5.4.2, P10 = ${n2(+st.P10, 1)} mm, ${esc(st.P10f)})` : `I = ${n2(R.I, 1)} mm/h${st.T ? ` (T = ${esc(st.T)} años` : ''}${st.dur ? `, D = ${esc(st.dur)} min` : ''}${st.T ? ')' : ''}; ${esc(st.fuente)}`)}
       ${rr('Coeficiente de escorrentía', `C = ${n2(R.C, 2)}`)}
       ${rr('Bordo libre de canaletas', `${n2(parseFloat(st.bl) || 0, 0)} mm`)}
       ${rr('Relación b/h de diseño de canaletas', vtTxt(parseFloat(String(st.bh || '2').replace(',', '.')) || 2, 2))}
       ${rr('Llenado de bajadas / colectores', `rs = ${esc(st.rs)} / y/D = ${n2(parseFloat(st.fyD), 2)}`)}
+      ${st.poz.disp && st.poz.disp !== 'pozos' ? rr('Disposición final de las aguas lluvias', `${esc(AL_DISP[st.poz.disp][0])}${st.poz.dispTxt ? ': ' + esc(st.poz.dispTxt) : ''}`) : ''}
       ${PZ && PZ.res.length ? `${rr('Pozos: lluvia de diseño', `T = ${PZ.T} años; P<sub>24</sub><sup>10</sup> = ${n2(PZ.P24, 1)} mm (${PZ.P24org === 'ingresada' ? esc(st.poz.P24f) : PZ.P24org === 'tabla' ? `Guía Tabla 3.1.2.2, DGA 1994${PZ.ciu[3][1] ? ', estación ' + PZ.ciu[3][1] : ''}` : esc(st.P10f)}); CF<sub>T</sub> = ${n2(PZ.CF, 2)}; coeficientes: ${PZ.fuenteLl || '—'}`)}
       ${rr('Pozos: suelo y napa', `f = ${n2(PZ.f, 1)} mm/h${st.poz.ff ? ` (${esc(st.poz.ff)})` : ''}; napa máx. estacional ${isFinite(PZ.napa) ? n2(PZ.napa, 2) + ' m' : 'no indicada'}; recubrimiento ${n2(PZ.rec, 2)} m`)}
       ${rr('Pozos: relleno y seguridad', `cubos de drenaje BAEX 0,745 × 0,395 × 0,425 m (+0,405 m por nivel); p = ${n2(PZ.p, 2)}${st.poz.pf ? ` (${esc(st.poz.pf)})` : ''}; Cs = ${PZ.Cs ? n2(PZ.Cs, 2) : 'no instalar'} (agua de buena calidad: ${st.poz.cal}; tratamiento: ${st.poz.trat}; mantención regular: ${st.poz.mant})`)}` : ''}
@@ -59893,16 +59965,26 @@ function renderAguasLluvias(container) {
   }
   function recalc() {
     st.vanos = $('al_vanos').value;
-    ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'bh', 'rs', 'fyD'].forEach(p => { st[p] = $('al_' + p).value; });
+    ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'ciu', 'P24g', 'P24gf', 'Tg', 'Dg', 'bl', 'bh', 'rs', 'fyD'].forEach(p => { st[p] = $('al_' + p).value; });
     const sv = st.met === 'serviu';
-    container.querySelectorAll('.al-sv').forEach(e => { e.hidden = !sv; }); container.querySelectorAll('.al-man').forEach(e => { e.hidden = sv; });
-    let idf = null;
-    if (sv) {
+    const gu = st.met === 'guia', man = st.met === 'man';
+    container.querySelectorAll('.al-sv').forEach(e => { e.hidden = !sv; }); container.querySelectorAll('.al-man').forEach(e => { e.hidden = !man; }); container.querySelectorAll('.al-gu').forEach(e => { e.hidden = !gu; });
+    let idf = null, igu = null;
+    if (gu) {
+      igu = alIntensidadGuia(st.ciu, parseFloat(String(st.P24g).replace(',', '.')), st.Tg, st.Dg);
+      const ok = igu && isFinite(igu.I);
+      st.Icalc = ok ? +igu.I.toFixed(2) : '';
+      const c = igu && igu.c;
+      $('al_P24g').placeholder = c && c[3] ? `= ${vtTxt(c[3][0], 1)} (tabla)` : c ? 'sin dato en tabla: ingréselo' : '';
+      $('al_idf').innerHTML = ok ? `<table class="results"><tr><th>P<sub>24</sub><sup>10</sup> (mm)</th><th>CF<sub>T</sub> (T = ${st.Tg})</th><th>CD<sub>1h</sub><sup>24</sup></th><th>P<sub>1h</sub> (mm)</th><th>CD<sub>D</sub><sup>1</sup> (D = ${st.Dg} min)</th><th>P<sub>D</sub> (mm)</th><th>I (mm/h)</th></tr><tr><td>${n2(igu.P24, 1)}</td><td>${n2(igu.CF, 2)}</td><td>${n2(igu.CD24, 2)}</td><td>${n2(igu.P1, 2)}</td><td>${n2(igu.CDD, 2)}</td><td>${n2(igu.P, 2)}</td><td><b>${n2(igu.I, 1)}</b></td></tr></table>
+        <div class="note">P<sub>1h</sub> = 1,1 · CD<sub>1h</sub><sup>24</sup> · CF<sub>T</sub> · P<sub>24</sub><sup>10</sup> = 1,1 · ${n2(igu.CD24, 2)} · ${n2(igu.CF, 2)} · ${n2(igu.P24, 1)} = ${n2(igu.P1, 2)} mm; P<sub>D</sub> = P<sub>1h</sub> · CD<sub>D</sub><sup>1</sup> = ${n2(igu.P, 2)} mm; I = P<sub>D</sub> / D = ${n2(igu.I, 1)} mm/h. Guía MINVU 1996, ec. 3.1.2.1; CD<sub>1h</sub><sup>24</sup> de la Tabla 3.1.2.3 (Varas y Sánchez 1984)${c[4] ? ` (${esc(c[4])})` : ''}; CD<sub>D</sub><sup>1</sup> de la Tabla 3.1.2.5; CF de la Tabla 3.1.2.4; P<sub>24</sub><sup>10</sup> ${igu.P24tab ? `de la Tabla 3.1.2.2 (DGA 1994${c[3][1] ? ', estación ' + esc(c[3][1]) : ''})` : `ingresado (${esc(st.P24gf || 'fuente sin indicar')})`}.</div>` : '';
+    } else if (sv) {
       idf = alIntensidadServiu(parseFloat(String(st.P10).replace(',', '.')), st.Ts, st.Ds);
       st.Icalc = idf ? +idf.I.toFixed(2) : '';
       $('al_idf').innerHTML = idf ? `<table class="results"><tr><th>CF<sub>T</sub> (T = ${st.Ts} años)</th><th>CD<sub>1h</sub></th><th>CDD (D = ${st.Ds} min)</th><th>P<sub>D</sub><sup>T</sup> (mm)</th><th>I (mm/h)</th></tr><tr><td>${n2(idf.CF, 2)}</td><td>${n2(idf.CD1, 2)}</td><td>${n2(idf.CDD, 2)}</td><td>${n2(idf.P, 2)}</td><td><b>${n2(idf.I, 1)}</b></td></tr></table>
         <div class="note">P<sub>D</sub><sup>T</sup> = C · CF<sub>T</sub> · CDD · CD<sub>1h</sub> · P10 = 1,0 · ${n2(idf.CF, 2)} · ${n2(idf.CDD, 2)} · ${n2(idf.CD1, 2)} · ${n2(+st.P10, 1)} = ${n2(idf.P, 2)} mm; I = P / D = ${n2(idf.P, 2)} / (${st.Ds}/60) = ${n2(idf.I, 1)} mm/h (SERVIU Metropolitano, Cap. 5, ec. 5.4.2 y 5.4.3; Tablas 5.4-1, 5.4-2 y 5.4-3).</div>` : '';
     } else $('al_idf').innerHTML = '';
+    st.Iguia = igu && isFinite(igu.I) ? { ciu: st.ciu, P24: igu.P24, tab: igu.P24tab, est: igu.P24tab && igu.c[3] ? igu.c[3][1] : '', CF: igu.CF, CD24: igu.CD24, CDD: igu.CDD } : null;
     const g = alGeometria(st);
     // limpiar nodos fuera de la grilla
     const valido = key => { const [k, j] = key.split('|').map(Number); return k < g.nL && j < g.nE; };
@@ -59911,13 +59993,13 @@ function renderAguasLluvias(container) {
     const R = alCalcular(st, g);
     planta(g, R); corte(g); tablas(g, R); pozos(g, R); try { imprimir(g, R, sv, idf); } catch (e) {}
     const errs = [...g.err, ...R.err];
-    if (!R.hayI) errs.push(sv ? 'Falta P10 (mm): los caudales quedan en blanco.' : 'Falta la intensidad de lluvia I (mm/h): los caudales quedan en blanco.');
-    else if (sv ? !String(st.P10f).trim() : !String(st.fuente).trim()) errs.push(sv ? 'Indique la fuente de P10.' : 'Indique la fuente de la intensidad de lluvia.');
+    if (!R.hayI) errs.push(gu ? (!st.ciu ? 'Elija la ciudad: los caudales quedan en blanco.' : 'La ciudad elegida no tiene P24 en la Tabla 3.1.2.2: ingréselo con su fuente.') : sv ? 'Falta P10 (mm): los caudales quedan en blanco.' : 'Falta la intensidad de lluvia I (mm/h): los caudales quedan en blanco.');
+    else if (gu ? (!st.Iguia.tab && !String(st.P24gf).trim()) : sv ? !String(st.P10f).trim() : !String(st.fuente).trim()) errs.push(gu ? 'Indique la fuente de P24 ingresado.' : sv ? 'Indique la fuente de P10.' : 'Indique la fuente de la intensidad de lluvia.');
     $('al_errores').innerHTML = errs.length ? `<div class="panel" style="border-left:4px solid #dc2626"><h3>Revisar</h3><ul style="margin:.2rem 0 0 1.1rem">${errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : '';
     $('al_not').innerHTML = `<ul style="margin:.2rem 0 0 1.1rem">
       <li>Caudal por método racional: Q = C · I · A / 3600, con Q en L/s, I en mm/h y A en m² (área del faldón en proyección horizontal).</li>
       <li>Áreas tributarias: dos aguas, media luz por canaleta; una agua, la luz completa hacia el lado bajo. Limahoya: suma de ambas naves.</li>
-      <li>Intensidad: ${!R.hayI ? 'sin ingresar' : sv ? `I = ${n2(R.I, 1)} mm/h, T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min, por coeficientes de SERVIU Metropolitano, Cap. 5 «Diseño elementos urbanos de infraestructura de aguas lluvias», §5.4.2, con P10 = ${n2(+st.P10, 1)} mm (${esc(st.P10f || 'fuente sin indicar')})` : `I = ${n2(R.I, 1)} mm/h${st.T ? `, T = ${esc(st.T)} años` : ''}${st.dur ? `, duración ${esc(st.dur)} min` : ''}; fuente: ${esc(st.fuente || '(sin indicar)')}`}. C = ${n2(R.C, 2)}.</li>
+      <li>Intensidad: ${!R.hayI ? 'sin ingresar' : gu ? alTxtGuia(R.I) : sv ? `I = ${n2(R.I, 1)} mm/h, T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min, por coeficientes de SERVIU Metropolitano, Cap. 5 «Diseño elementos urbanos de infraestructura de aguas lluvias», §5.4.2, con P10 = ${n2(+st.P10, 1)} mm (${esc(st.P10f || 'fuente sin indicar')})` : `I = ${n2(R.I, 1)} mm/h${st.T ? `, T = ${esc(st.T)} años` : ''}${st.dur ? `, duración ${esc(st.dur)} min` : ''}; fuente: ${esc(st.fuente || '(sin indicar)')}`}. C = ${n2(R.C, 2)}.</li>
       <li>Período de retorno (SERVIU Metropolitano, Cap. 5, §5.4.3): tormenta de diseño de 2 a 10 años según el estándar de servicio, y de verificación de 50 a 100 años. Duración mínima: 5 min (§5.4.4.1).</li>
       <li>Canaletas: UNE-EN 12056-3, con las expresiones de HR Wallingford SR 620 (2003), Sección 6: Q<sub>N</sub> = 3,48·10⁻⁵·F<sub>D</sub>·F<sub>S</sub>·A<sub>E</sub><sup>1,25</sup> en alero y 3,89·10⁻⁵·F<sub>D</sub>·F<sub>S</sub>·A<sub>W</sub><sup>1,25</sup> en limahoya o junto a muro (semicircular: 2,78·10⁻⁵ y 3,09·10⁻⁵), F<sub>D</sub> = (W/T)<sup>0,25</sup>, F<sub>S</sub> = 1 (rectangular), revancha de la Tabla 5, Q<sub>C</sub> = 0,9·F<sub>L</sub>·Q<sub>N</sub> con F<sub>L</sub> de las ec. 6.8, 6.9 y 6.11 según L/W, con L = largo de drenaje desde la salida hasta la divisoria o el extremo.</li>
       <li>Factor de sección para flujo uniforme: Manning reordenado, A·R<sup>2/3</sup> = Q·n/i<sup>1/2</sup>, con R = A/P (área mojada / perímetro mojado). Cualquier forma de canaleta cumple Manning si el A·R<sup>2/3</sup> de su sección mojada (hasta h − bordo libre) es mayor o igual que el requerido; solo se aplica con pendiente (i > 0). La sección mínima se busca en pasos de 5 mm de alto, con b = (b/h)·h redondeado a 5 mm, y cumple UNE-EN 12056-3 y, con pendiente, Manning.</li>
@@ -59925,7 +60007,7 @@ function renderAguasLluvias(container) {
       <li>Bajadas: capacidad de tubo vertical de IAPMO/ASPE White Paper 2-2024 «Capacities of Stacks and Horizontal Drains in Storm Drainage Systems», Tabla 2.2, con rs = ${esc(st.rs)}.</li>
       <li>Perfiles de catálogo: capacidades de Marley Alutec, Product Brochure, «Gutter flow rates», pp. 54–55, con salida en el extremo (aporte por un lado) o al centro (aporte por ambos lados); la bajada indicada es la del catálogo.</li>
       <li>No se verifica la capacidad de la boca de salida de la canaleta hacia la bajada (salvo en perfiles de catálogo, donde la tabla la incluye). Canaletas trapezoidales y con quiebres > 10° no están consideradas.</li>
-      ${st.poz.list.length ? `<li>Pozos de infiltración: MINVU, «Técnicas Alternativas para Soluciones de Aguas Lluvias en Sectores Urbanos. Guía de Diseño» (1996, aprobada por D.S. N° 3 V. y U. de 1997), §4.2.3. Volumen afluente acumulado V<sub>afl</sub>(t) = 0,00125·C·A·P<sub>t</sub><sup>T</sup>, que incluye el factor 1,25 (ec. 4.2.3.1); caudal infiltrado Q<sub>i</sub> = 0,001·C<sub>s</sub>·f·S, con S la superficie de paredes sin el fondo (ec. 4.2.3.3, p. 171); tiempo de llenado cuando Q<sub>e</sub> = Q<sub>i máx</sub>, interpolando linealmente como en el ejemplo de la p. 181 (ec. 4.2.3.8 y 4.2.3.9); V<sub>alm</sub> = V<sub>afl</sub>(t<sub>ll</sub>) − 0,5·Q<sub>i máx</sub>·t<sub>ll</sub> (ec. 4.2.3.10); V<sub>pozo</sub> = V<sub>alm</sub>/p (ec. 4.2.3.11). Factor C<sub>s</sub> según Azzout y otros (1994), p. 172.</li>
+      ${st.poz.disp === 'pozos' && st.poz.list.length ? `<li>Pozos de infiltración: MINVU, «Técnicas Alternativas para Soluciones de Aguas Lluvias en Sectores Urbanos. Guía de Diseño» (1996, aprobada por D.S. N° 3 V. y U. de 1997), §4.2.3. Volumen afluente acumulado V<sub>afl</sub>(t) = 0,00125·C·A·P<sub>t</sub><sup>T</sup>, que incluye el factor 1,25 (ec. 4.2.3.1); caudal infiltrado Q<sub>i</sub> = 0,001·C<sub>s</sub>·f·S, con S la superficie de paredes sin el fondo (ec. 4.2.3.3, p. 171); tiempo de llenado cuando Q<sub>e</sub> = Q<sub>i máx</sub>, interpolando linealmente como en el ejemplo de la p. 181 (ec. 4.2.3.8 y 4.2.3.9); V<sub>alm</sub> = V<sub>afl</sub>(t<sub>ll</sub>) − 0,5·Q<sub>i máx</sub>·t<sub>ll</sub> (ec. 4.2.3.10); V<sub>pozo</sub> = V<sub>alm</sub>/p (ec. 4.2.3.11). Factor C<sub>s</sub> según Azzout y otros (1994), p. 172.</li>
       <li>Lluvia acumulada (Guía ec. 4.2.3.13): P<sub>t</sub><sup>T</sup> = 1,1·CD<sub>t</sub><sup>24</sup>·CF<sub>T</sub>·P<sub>24</sub><sup>10</sup> para 1 h ≤ t ≤ 24 h, y P<sub>t</sub><sup>T</sup> = P<sub>1</sub><sup>T</sup>·CD<sub>t</sub><sup>1</sup> para t &lt; 1 h (Guía ec. 3.1.2.1; CD de 1 a 24 h de la Tabla 3.1.2.3, Varas y Sánchez 1984; CD menor de 1 h de la Tabla 3.1.2.5; CF de la Tabla 3.1.2.4; P<sub>24</sub><sup>10</sup> de la Tabla 3.1.2.2, DGA 1994, o de los mapas DGA). Período de retorno: 5 años si aguas abajo hay red de drenaje desarrollada, 10 años si no la hay (p. 169).</li>
       <li>Condiciones de la Guía (pp. 168 y 170): tasa de infiltración ≥ 20 mm/h (o permeabilidad ≥ 10⁻⁵ m/s) y sin estrato impermeable a menos de 1 m bajo el fondo; distancia mínima de 1 m entre el fondo y el nivel máximo estacional de la napa (si es menor, es pozo de inyección y no se calcula aquí). La tasa f se obtiene con el ensayo del cilindro excavado, a la profundidad del fondo (p. 169). El relleno debe envolverse con geotextil de permeabilidad ≥ 10 veces la del terreno (p. 171). Se recomienda una cámara de rebase antes del pozo (p. 173).</li>
       <li>Cubos de drenaje: dimensiones y apilamiento según la ficha técnica del Cubo BAEX (módulo simple 0,745 × 0,395 × 0,425 m; 0,405 m por cada nivel adicional). La resistencia de los módulos y el recubrimiento mínimo deben verificarse con la ficha del fabricante para las cargas del lugar.</li>` : ''}</ul>`;
@@ -59948,12 +60030,12 @@ function renderAguasLluvias(container) {
     while (st.naves.length < n) { const u = st.naves[st.naves.length - 1]; st.naves.push({ L: u.L, tipo: 'D', a: u.a, b: u.b, d: 1, h: nE }); }
     st.naves.length = n; dibujarNaves(); recalc();
   });
-  ['al_met', 'al_P10', 'al_P10f', 'al_Ts', 'al_Ds', 'al_bl', 'al_bh', 'al_rs', 'al_fyD'].forEach(id => $(id).addEventListener('change', () => recalc()));
+  ['al_met', 'al_P10', 'al_P10f', 'al_Ts', 'al_Ds', 'al_ciu', 'al_P24g', 'al_P24gf', 'al_Tg', 'al_Dg', 'al_bl', 'al_bh', 'al_rs', 'al_fyD'].forEach(id => $(id).addEventListener('change', () => recalc()));
   ['al_vanos', 'al_I', 'al_T', 'al_dur', 'al_C', 'al_fuente', 'al_sep', 'al_hlib', 'al_P10', 'al_P10f'].forEach(id => $(id).addEventListener('input', () => { if (id === 'al_vanos') { recalc(); dibujarNaves(); } else recalc(); }));
   // guardado con «Guardar cálculo» y caché al cambiar de planilla
   root.__fsExtra = {
     capture: () => JSON.parse(JSON.stringify(st)),
-    restore: v => { st = Object.assign(alDefault(), v); st.poz = alPzMerge(v && v.poz); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'bh', 'rs', 'fyD'].forEach(p => { $('al_' + p).value = st[p] == null ? '' : st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
+    restore: v => { st = Object.assign(alDefault(), v); st.poz = alPzMerge(v && v.poz); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'ciu', 'P24g', 'P24gf', 'Tg', 'Dg', 'bl', 'bh', 'rs', 'fyD'].forEach(p => { $('al_' + p).value = st[p] == null ? '' : st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
   };
   NUEVO_HOOKS['aguas-lluvias'] = {
     guardar: () => JSON.parse(JSON.stringify(st)),
