@@ -59397,6 +59397,15 @@ function renderAguasLluvias(container) {
     <div id="printSheetCompleto"></div><div id="printSheetResumen"></div>`;
   const $ = id => document.getElementById(id);
   const root = $('al_root');
+  // botones «Proponer»: se activan en mousedown (antes del blur, que re-renderiza las tablas) y usan el cálculo vigente
+  const alPropAct = {};
+  document.addEventListener('mousedown', function alPropDown(ev) {
+    if (!root.isConnected) { document.removeEventListener('mousedown', alPropDown, true); return; }
+    const b = ev.target.closest && ev.target.closest('[data-alprop]'); if (!b || !root.contains(b)) return;
+    ev.preventDefault(); const k = b.dataset.alprop;
+    const ae = document.activeElement; if (ae && ae !== document.body && root.contains(ae)) ae.blur();
+    setTimeout(() => { const f = alPropAct[k]; if (f && alDiagCtx) f(alDiagCtx.R); }, 0);
+  }, true);
   $('al_n').value = String(st.naves.length);
 
   function guardar() {
@@ -59405,7 +59414,7 @@ function renderAguasLluvias(container) {
   function dibujarNaves() {
     const g = alGeometria(st), nE = g.nE;
     const opE = v => Array.from({ length: nE }, (_, j) => `<option value="${j + 1}"${+v === j + 1 ? ' selected' : ''}>${j + 1}</option>`).join('');
-    $('al_naves').innerHTML = `<table class="results"><tr><th>Nave</th><th>Luz (m)</th><th>Techo</th><th>Alero/h izq. (m)</th><th>Cumbrera/h der. (m)</th><th>Cumbrera desde eje izq. (m)</th><th>Desde eje</th><th>Hasta eje</th></tr>
+    $('al_naves').style.overflowX = 'auto'; $('al_naves').innerHTML = `<table class="results"><tr><th>Nave</th><th>Luz (m)</th><th>Techo</th><th title="Dos aguas: altura de alero. Una agua: altura en el eje izquierdo">h<sub>1</sub> (m)</th><th title="Dos aguas: altura de cumbrera. Una agua: altura en el eje derecho">h<sub>2</sub> (m)</th><th title="Distancia de la cumbrera desde el eje izquierdo de la nave">c (m)</th><th>Desde</th><th>Hasta</th></tr>
       ${st.naves.map((s, k) => `<tr><td>${k + 1} (${g.letra(k)}–${g.letra(k + 1)})</td>
         <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="L" value="${esc(s.L)}" style="width:3.3rem"></td>
         <td><select data-nv="${k}" data-p="tipo" style="min-width:7.2rem"><option value="D"${s.tipo === 'D' ? ' selected' : ''}>Dos aguas</option><option value="U"${s.tipo === 'U' ? ' selected' : ''}>Una agua</option></select></td>
@@ -59414,7 +59423,7 @@ function renderAguasLluvias(container) {
         <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="c" value="${esc(s.tipo === 'D' ? (s.c || '') : '')}" placeholder="${s.tipo === 'D' ? 'centro' : '—'}" style="width:3.3rem"${s.tipo === 'D' ? '' : ' disabled'}></td>
         <td><select data-nv="${k}" data-p="d" style="width:4rem">${opE(s.d)}</select></td>
         <td><select data-nv="${k}" data-p="h" style="width:4rem">${opE(s.h)}</select></td></tr>`).join('')}</table>
-      <div class="note al-web">Dos aguas: altura de alero y de cumbrera; la cumbrera va al centro salvo que indique su distancia desde el eje izquierdo de la nave. Una agua: altura en el eje izquierdo y en el derecho; desagua hacia el lado más bajo. «Desde / hasta eje» permite naves de distinto largo y desfasadas sobre la misma grilla de marcos.</div>`;
+      <div class="note al-web">h<sub>1</sub>, h<sub>2</sub>: dos aguas, altura de alero y de cumbrera; una agua, altura en el eje izquierdo y en el derecho. c: distancia de la cumbrera desde el eje izquierdo de la nave (vacío = centro). Dos aguas: la cumbrera va al centro salvo que indique c. Una agua: altura en el eje izquierdo y en el derecho; desagua hacia el lado más bajo. «Desde / hasta eje» permite naves de distinto largo y desfasadas sobre la misma grilla de marcos.</div>`;
     $('al_naves').querySelectorAll('[data-nv]').forEach(el => {
       const f = () => { const s = st.naves[+el.dataset.nv], p = el.dataset.p; s[p] = (p === 'tipo') ? el.value : String(el.value).replace(',', '.'); recalc(); if (p === 'tipo') dibujarNaves(); };
       el.addEventListener('input', f); el.addEventListener('change', f);
@@ -59614,14 +59623,14 @@ function renderAguasLluvias(container) {
         else if (forma === 'S') { const y = b / 2 - bl; if (y > 0) { const g = alSegmento(b / 2, y); fsProp = alFS(g.A, g.P); } }
         else { const y = h - bl; if (y > 0) fsProp = alFS(b * y, b + 2 * y); }
       }
-      let secMin = '—';
+      let secMin = '—'; t.secB = t.secH = NaN;
       if (!cat && forma !== 'L' && Qmax > 0 && R.hayI) {
         const rbh = parseFloat(String(st.bh || '2').replace(',', '.'));
         for (let hm = 20; hm <= 1000; hm += 5) {
           const bS = forma === 'S' ? 2 * hm : Math.ceil((rbh > 0 ? rbh : 2) * hm / 5) * 5, hS = forma === 'S' ? hm : hm;
           const QMn = alCapCanaleta(forma, bS / 1000, hS / 1000, bl, iP, nM).Q;
           const us = usoSec(forma, bS / 1000, hS / 1000, QMn);
-          if (!us.av && isFinite(us.Qgob) && us.u <= 1) { secMin = forma === 'S' ? `Ø ${bS}` : `${bS} × ${hS}`; break; }
+          if (!us.av && isFinite(us.Qgob) && us.u <= 1) { secMin = forma === 'S' ? `Ø ${bS}` : `${bS} × ${hS}`; t.secB = bS; t.secH = hS; break; }
         }
         if (secMin === '—') secMin = '> 1000 mm';
       }
@@ -59664,6 +59673,16 @@ function renderAguasLluvias(container) {
     alVgCtx = { tramos: R.tramos, st, cb: () => { guardar(); recalc(); } };
     alVgInit();
     $('al_can').querySelectorAll('[data-can]').forEach(el => { const f = () => { (st.can[el.dataset.can] = st.can[el.dataset.can] || {})[el.dataset.p] = String(el.value).replace(',', '.'); guardar(); }; el.addEventListener('change', () => { f(); recalc(); }); });
+    // Propuesta automática (pedido de ING, 04-12-2026): sección mínima que cumple con la relación b/h de diseño (b/h = 2: sección
+    // rectangular de máxima eficiencia hidráulica de Manning) y la pendiente ingresada; el usuario puede modificarla después.
+    if (R.tramos.some(t => isFinite(t.secB))) {
+      $('al_can').insertAdjacentHTML('beforeend', `<div class="al-web" style="margin:.5rem 0 .2rem"><button type="button" class="btn-add" id="al_canProp" data-alprop="can">⚙ Proponer secciones</button> <span style="font-size:.8rem;color:#475569">Aplica a cada canaleta (rectangular o semicircular) la sección mínima que cumple con b/h = ${esc(String(st.bh || '2'))} y su pendiente; luego puede modificarla.</span></div>`);
+      alPropAct.can = R => {
+        const ap = [];
+        R.tramos.forEach(t => { if (!isFinite(t.secB)) return; const cp = st.can[t.r.id] = st.can[t.r.id] || {}; cp.b = String(t.secB); if (t.forma !== 'S') cp.h = String(t.secH); ap.push(`${t.r.id}: ${t.secMin}`); });
+        guardar(); recalc(); if (typeof fsToast === 'function') fsToast(ap.length ? 'Secciones propuestas (mm): ' + ap.join(' · ') : 'Sin canaletas para proponer.');
+      };
+    }
     const notasB = new Set();
     $('al_baj').innerHTML = R.bajadas.length ? `<table class="results"><tr><th>Bajada</th><th>Eje</th><th>Canaletas</th><th>Colectores</th><th>A (m²)</th><th>Q (L/s)</th></tr>
       ${R.bajadas.map((b, i) => `<tr><td><b>B${i + 1}</b></td><td>${b.nombre}${b.fachada ? ' (fachada)' : ''}</td><td>${b.runs.join(', ') || '—'}</td><td>${b.llegan.map(c => 'C' + c).join(', ') || '—'}</td><td>${n2(b.A, 1)}</td><td>${R.hayI ? n2(b.Q, 2) : '—'}</td></tr>`).join('')}</table>
@@ -59678,8 +59697,21 @@ function renderAguasLluvias(container) {
           <td>${isFinite(cap.Q) ? n2(cap.Q, 2) : '—'}</td><td>${est}</td></tr>`; }).join('')}</table>
       <div class="note al-web">Qadm: capacidad del tubo vertical según IAPMO/ASPE White Paper 2-2024, Tabla 2.2 (ecuación de NBS Monograph 31), para el llenado rs elegido, interpolada en escala logarítmica entre los diámetros de la tabla (2 a 12 pulgadas). Di: diámetro interior. Sección circular.${[...notasB].map(t => ' ' + t + '.').join('')}</div>` : '<div class="note">Aún no hay bajadas: póngalas con clic en la planta.</div>';
     $('al_baj').querySelectorAll('[data-baj]').forEach(el => el.addEventListener('change', () => { (st.bajp[el.dataset.baj] = st.bajp[el.dataset.baj] || {})[el.dataset.p] = String(el.value).replace(',', '.'); recalc(); }));
+    if (R.bajadas.length && R.hayI) {
+      $('al_baj').insertAdjacentHTML('beforeend', `<div class="al-web" style="margin:.5rem 0 .2rem"><button type="button" class="btn-add" id="al_bajProp" data-alprop="baj">⚙ Proponer diámetros</button> <span style="font-size:.8rem;color:#475569">Aplica a cada bajada el menor diámetro comercial de su material que admite su caudal con rs = ${esc(st.rs)}; luego puede modificarlo.</span></div>`);
+      alPropAct.baj = R => {
+        const ap = [];
+        R.bajadas.forEach((b, i) => {
+          const bp = st.bajp[b.key] = st.bajp[b.key] || {}, mat = bp.mat === 'FF' ? 'FF' : 'PVC';
+          const ls = mat === 'PVC' ? AL_PVC_DI.map(([De, e]) => ({ Di: +(De - 2 * e).toFixed(1), t: `PVC ${De}` })) : Object.keys(AL_BAJ_TAB.FF[st.rs] || AL_BAJ_TAB.FF['1/3']).map(Number).sort((x, y) => x - y).map(d => ({ Di: +(d * 25.4).toFixed(1), t: `${d}"` }));
+          const o = ls.find(x => { const q = alCapBajada(mat, x.Di, st.rs).Q; return isFinite(q) && q >= b.Q; });
+          if (o) { bp.D = String(o.Di); ap.push(`B${i + 1}: ${o.t} (Di ${vtTxt(o.Di, 1)})`); } else ap.push(`B${i + 1}: ningún diámetro alcanza, agregue bajadas`);
+        });
+        guardar(); recalc(); if (typeof fsToast === 'function') fsToast('Diámetros propuestos: ' + ap.join(' · '));
+      };
+    }
     const sep = parseFloat(String(st.sep).replace(',', '.')) || 0, hlib = parseFloat(String(st.hlib).replace(',', '.'));
-    $('al_col').innerHTML = R.cols.length ? `<table class="results"><tr><th>Colector</th><th>Recorrido</th><th>Destino</th><th>L (m)</th><th>Q (L/s)</th></tr>
+    $('al_col').innerHTML = R.cols.length ? `<style>#al_col table.al-cen th,#al_col table.al-cen td{text-align:center}</style><table class="results al-cen"><tr><th>Colector</th><th>Recorrido</th><th>Destino</th><th>L (m)</th><th>Q (L/s)</th></tr>
       ${R.cols.map(cc => { const rec = cc.pts.map(key => { const [k, j] = key.split('|').map(Number); return g.letra(k) + '-' + (j + 1); }).join(' → ');
         return `<tr><td><b>C${cc.i + 1}</b></td><td>${rec}</td><td>${{ bajada: 'bajada', colector: 'otro colector', fachada: 'fachada' }[cc.destino] || '<span style="color:#dc2626">sin destino</span>'}</td><td>${n2(cc.L, 2)}</td><td>${R.hayI ? n2(cc.Q, 2) : '—'}</td></tr>`; }).join('')}</table>
       <table class="results" style="margin-top:.6rem"><tr><th>Colector</th><th>Material</th><th>Di (mm)</th><th>i (‰)</th><th>Δz (m)</th><th>z ext. (m)</th><th>H libre</th><th>Qc (L/s)</th><th>Uso</th></tr>
@@ -59699,6 +59731,33 @@ function renderAguasLluvias(container) {
           <td>${n2(cc.dz, 3)}</td><td>${n2(zFin, 2)}</td><td>${ok}</td><td>${isFinite(Qc) ? n2(Qc, 2) : '—'}</td><td>${est}</td></tr>`; }).join('')}</table>
       <div class="note al-web">Di: diámetro interior. Δz: desnivel = L × i. z extremo: altura del extremo bajo = altura del alero de la canaleta de origen − separación − Δz; se compara con la altura libre requerida (H libre). Qc: capacidad por Manning a sección parcialmente llena con el llenado y/D elegido. Fachada: el colector llega a un muro exterior y baja por fachada.</div>` : '<div class="note">Sin colectores aéreos. Use «⟿ Colector aéreo» en la planta.</div>';
     $('al_col').querySelectorAll('[data-col]').forEach(el => { const f = () => { st.col[+el.dataset.col][el.dataset.p] = String(el.value).replace(',', '.'); guardar(); recalc(); }; el.addEventListener('change', f); });
+    // Colectores: con la pendiente fijada se propone el diámetro, o con el diámetro fijado se propone la pendiente (Manning a sección parcial, y/D elegido)
+    if (R.cols.length && R.hayI) {
+      $('al_col').insertAdjacentHTML('beforeend', `<div class="al-web" style="margin:.5rem 0 .2rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center"><button type="button" class="btn-add" id="al_colPropD" data-alprop="colD">⚙ Proponer Di (pendiente fijada)</button><button type="button" class="btn-add" id="al_colPropI" data-alprop="colI">⚙ Proponer pendiente (Di fijado)</button><span style="font-size:.8rem;color:#475569">Lo usual es fijar la pendiente y calcular el diámetro. Di: menor PVC comercial que admite el caudal. Pendiente: mínima, redondeada hacia arriba a 0,5 ‰. Luego puede modificarlos.</span></div>`);
+      const fyD = () => parseFloat(st.fyD) || 0.5;
+      alPropAct.colD = R => {
+        const ap = [];
+        R.cols.forEach(cc => {
+          const c = st.col[cc.i], i = parseFloat(c.i) / 1000, n = AL_NMAT[cc.mat].n, tag = `C${cc.i + 1}`;
+          if (!(i > 0)) { ap.push(`${tag}: fije primero la pendiente`); return; }
+          if (cc.mat !== 'PVC') { let Dm = 0.02; while (Dm < 1) { const sg = alSegmento(Dm / 2, fyD() * Dm); if (alManning(sg.A, sg.P, n, i) >= cc.Q) break; Dm += 0.001; } ap.push(`${tag}: Di mínimo ${vtTxt(Dm * 1000, 0)} mm (elija el tubo comercial de ${AL_NMAT[cc.mat].txt} igual o mayor)`); return; }
+          const o = AL_PVC_DI.find(([De, e]) => { const Dm = (De - 2 * e) / 1000, sg = alSegmento(Dm / 2, fyD() * Dm); return alManning(sg.A, sg.P, n, i) >= cc.Q; });
+          if (o) { c.D = String(+(o[0] - 2 * o[1]).toFixed(1)); ap.push(`${tag}: PVC ${o[0]} (Di ${vtTxt(o[0] - 2 * o[1], 1)} mm)`); } else ap.push(`${tag}: ningún PVC de la lista alcanza; aumente la pendiente`);
+        });
+        guardar(); recalc(); if (typeof fsToast === 'function') fsToast('Diámetros propuestos: ' + ap.join(' · '));
+      };
+      alPropAct.colI = R => {
+        const ap = [];
+        R.cols.forEach(cc => {
+          const c = st.col[cc.i], Dm = parseFloat(c.D) / 1000, n = AL_NMAT[cc.mat].n, tag = `C${cc.i + 1}`;
+          if (!(Dm > 0)) { ap.push(`${tag}: fije primero el diámetro`); return; }
+          const sg = alSegmento(Dm / 2, fyD() * Dm), k = cc.Q / 1000 * n / (sg.A * Math.pow(sg.A / sg.P, 2 / 3));
+          const iR = Math.max(0.5, Math.ceil(k * k * 1000 * 2) / 2);
+          c.i = String(iR); ap.push(`${tag}: ${vtTxt(iR, 1)} ‰${iR > 20 ? ' (alta: conviene mayor Di)' : ''}`);
+        });
+        guardar(); recalc(); if (typeof fsToast === 'function') fsToast('Pendientes propuestas: ' + ap.join(' · ') + '. Revise la altura libre al extremo.');
+      };
+    }
     container.querySelectorAll('.al-pend').forEach(td => { td.style.color = '#b45309'; td.style.fontSize = '.85rem'; });
   }
   // 7 · pozos de infiltración con cubos de drenaje (Guía MINVU 1996, §4.2.3)
@@ -59932,11 +59991,16 @@ function renderAguasLluvias(container) {
     if (el.dataset.can != null && P === 'mat') return ['AG', 'AP', 'PVC'].map(k => ({ v: k, t: `${AL_NMAT[k].txt} — n = ${vtTxt(AL_NMAT[k].n, 3)}`, d: `Rugosidad de Manning: ${AL_NMAT[k].ref}.` }));
     if (el.dataset.can != null && P === 'forma') return [{ v: 'R', t: 'Rectangular', d: 'Canaleta plegada a medida: ingrese el ancho b y el alto h.' }, { v: 'S', t: 'Semicircular', d: 'Ingrese el diámetro como b; el alto es b/2. UNE-EN 12056-3 usa el coeficiente de sección semicircular.' }, { v: 'C', t: 'Perfil de catálogo', d: 'Perfiles Marley Alutec (pp. 54–55): la capacidad sale del catálogo, con salida en el extremo o al centro.' }, { v: 'L', t: 'Forma libre', d: 'Cualquier geometría (trapecio, cajón con pestañas, forma de arquitectura): ingrese el área y el perímetro mojados. Se verifica solo por Manning, A·R^(2/3) ≥ Q·n/√i; requiere pendiente.' }];
     if (id === 'al_bh') return [{ v: '1', t: 'b/h = 1 — cuadrada', d: 'Sección más alta: mayor tirante y mejor factor F_D de UNE-EN 12056-3 (F_D crece con W/T); ocupa menos ancho.' }, { v: '1.5', t: 'b/h = 1,5', d: 'Intermedia: equilibra ancho en el alero y altura de plegado.' }, { v: '2', t: 'b/h = 2 — óptima por Manning', d: 'Para un área dada, el rectángulo de menor perímetro mojado (mayor R = A/P) tiene b = 2·y. Con bordo libre, y = h − bordo.' }, { v: '3', t: 'b/h = 3 — ancha y baja', d: 'Para limahoyas o donde la altura es limitada por la arquitectura; requiere más área.' }, { v: '4', t: 'b/h = 4', d: 'Muy plana: capacidad EN 12056-3 menor por F_D; úsela solo si la altura está restringida.' }];
-    if (el.dataset.can != null && P === 'i') return [{ v: '0', t: '0 ‰ — a nivel', d: 'Capacidad solo por UNE-EN 12056-3 (canaleta sin pendiente).' }, { v: '4', t: '4 ‰', d: 'Desde 4 ‰, en canaletas largas (L/W > 200) UNE-EN 12056-3 aumenta la capacidad por 1,10 + 0,075·(i − 4). Con pendiente se calcula también Manning y manda la menor.' }, { v: '10', t: '10 ‰', d: 'Pendiente máxima considerada por UNE-EN 12056-3 para ese aumento; sobre 10 ‰ la planilla avisa.' }];
-    if (id === 'al_rs') return [{ v: '1/3', t: 'rs = 1/3 — recomendado para bajadas de PVC', d: 'Llenado máximo según ASPE y único valor tabulado para PVC en IAPMO/ASPE WP 2-2024, Tabla 2.2. Con 7/24 o 1/4 el PVC se calcula con la columna de fierro fundido (menor capacidad). Recomendación de criterio: la fuente no prioriza entre los tres valores.' }, { v: '7/24', t: 'rs = 7/24 — recomendado para fierro fundido o acero', d: 'Criterio del National Standard Plumbing Code (NSPC), intermedio entre 1/3 y 1/4; deja margen respecto del máximo de ASPE. Recomendación de criterio: la fuente no prioriza entre los tres valores.' }, { v: '1/4', t: 'rs = 1/4 — holgura adicional', d: 'Criterio de Dawson y Kalinske, el más conservador. Útil con riesgo de hojas u obstrucción, o en techos sin rebalse.' }];
+    if (el.dataset.can != null && P === 'i') return [['0', 'a nivel', 'Capacidad solo por UNE-EN 12056-3 (canaleta sin pendiente). La forma libre no admite 0 ‰.'], ['2', '', 'Bajo 4 ‰ UNE-EN 12056-3 toma la canaleta como horizontal (sin aumento); además se calcula Manning y manda la menor.'], ['3', '', 'Igual que 2 ‰: horizontal para UNE-EN 12056-3, más Manning.'], ['4', 'mínimo para aumento EN', 'Desde 4 ‰, en canaletas largas (L/W > 200) UNE-EN 12056-3 aumenta la capacidad por 1,10 + 0,075·(i − 4). Con pendiente se calcula también Manning y manda la menor.'], ['5', '', 'Aumento EN 1,10 + 0,075·(5 − 4) = 1,175 en canaletas largas; más Manning.'], ['6', '', 'Aumento EN 1,25 en canaletas largas; más Manning.'], ['8', '', 'Aumento EN 1,40 en canaletas largas; más Manning.'], ['10', 'máximo EN', 'Pendiente máxima considerada por UNE-EN 12056-3 para el aumento (1,55).'], ['15', 'sobre el rango EN', 'Sobre 10 ‰ el aumento EN se mantiene en el de 10 ‰ y la planilla avisa; Manning sí usa la pendiente real. Verifique el desnivel disponible en el largo de la canaleta.']].map(([v, t, d]) => ({ v, t: `${v} ‰${t ? ' — ' + t : ''}`, d: d + ' Puede escribir cualquier otro valor.' }));
+    if (id === 'al_rs') return [{ v: '1/3', t: 'rs = 1/3 — recomendado en PVC con alero exterior', d: 'Máxima capacidad (ASPE; único valor tabulado para PVC en IAPMO/ASPE WP 2-2024, Tabla 2.2): menos bajadas o de menor diámetro. Conviene cuando un rebalse cae hacia afuera sin daño (alero exterior) y hay mantención. Ej.: PVC 110 ≈ 11,8 L/s.' }, { v: '7/24', t: 'rs = 7/24 — recomendado en limahoyas, junto a muro o fierro fundido/acero', d: 'Criterio NSPC: unos 20 % menos de capacidad que 1/3 (ej.: PVC 110 ≈ 9,4 L/s). Deja margen cuando un rebalse entraría al edificio (limahoya, canaleta junto a muro o parapeto). Con PVC se usa la columna de fierro fundido.' }, { v: '1/4', t: 'rs = 1/4 — holgura máxima', d: 'Dawson y Kalinske: unos 38 % menos de capacidad que 1/3 (ej.: PVC 110 ≈ 7,3 L/s); más bajadas o mayores. Para árboles cercanos con riesgo de hojas, techos sin salida de rebalse o recintos donde una filtración es crítica.' }].map(o => (o.d += ' Recomendación de criterio: la fuente no prioriza entre los tres valores.', o));
     if (el.dataset.baj != null && P === 'mat') return [{ v: 'PVC', t: 'PVC', d: 'Tabla IAPMO/ASPE para PVC (pared lisa); solo con rs = 1/3.' }, { v: 'FF', t: 'Fierro fundido / acero', d: 'Tabla IAPMO/ASPE para fierro fundido; con rs = 1/3, 7/24 o 1/4.' }];
     if (el.dataset.baj != null && P === 'D') return alPvcItems(true);
-    if (el.dataset.col != null && P === 'D') return alPvcItems(false);
+    if (el.dataset.col != null && P === 'D') { const cc = alDiagCtx && alDiagCtx.R.cols.find(x => x.i === +el.dataset.col), c = st.col[+el.dataset.col] || {}, i = parseFloat(c.i) / 1000, fy = parseFloat(st.fyD) || 0.5;
+      return alPvcItems(false).map(it => { if (!cc || !(i > 0) || !(cc.Q > 0)) return it; const Dm = +it.v / 1000, sg = alSegmento(Dm / 2, fy * Dm), Q = alManning(sg.A, sg.P, AL_NMAT[cc.mat].n, i); return Object.assign({}, it, { d: `Con i = ${vtTxt(i * 1000, 1)} ‰ admite ${n2(Q, 2)} L/s; llegan ${n2(cc.Q, 2)} L/s → ${Q >= cc.Q ? 'cumple' : 'no cumple'} (uso ${n2(cc.Q / Q * 100, 0)} %). ` + it.d }); }); }
+    if (el.dataset.col != null && P === 'i') { const cc = alDiagCtx && alDiagCtx.R.cols.find(x => x.i === +el.dataset.col), c = st.col[+el.dataset.col] || {}, Dm = parseFloat(c.D) / 1000, fy = parseFloat(st.fyD) || 0.5;
+      let iMin = NaN; if (cc && Dm > 0 && cc.Q > 0) { const sg = alSegmento(Dm / 2, fy * Dm), k = cc.Q / 1000 * AL_NMAT[cc.mat].n / (sg.A * Math.pow(sg.A / sg.P, 2 / 3)); iMin = k * k * 1000; }
+      const pre = isFinite(iMin) ? `Con Di = ${vtTxt(Dm * 1000, 1)} mm la pendiente mínima es ${vtTxt(iMin, 2)} ‰. ` : '';
+      return ['5', '10', '15', '20'].map(v => ({ v, t: `${v} ‰${isFinite(iMin) ? (+v >= iMin ? ' — cumple' : ' — no cumple') : ''}`, d: pre + `Desnivel ${v} mm por metro de colector; más pendiente da más capacidad pero baja el extremo (revise la altura libre).` })); }
     if (el.dataset.col != null && P === 'mat') return ['PVC', 'AS', 'FG'].map(k => ({ v: k, t: `${AL_NMAT[k].txt} — n = ${vtTxt(AL_NMAT[k].n, 3)}`, d: `Rugosidad de Manning: ${AL_NMAT[k].ref}.` }));
     if (id === 'al_fyD') return [{ v: '0.5', t: 'y/D = 0,50', d: 'Agua hasta la mitad del diámetro: deja la mitad superior libre.' }, { v: '0.75', t: 'y/D = 0,75', d: 'Agua hasta tres cuartos del diámetro.' }, { v: '0.94', t: 'y/D = 0,94', d: 'Altura con la que Manning da el caudal máximo en un tubo circular; sin holgura.' }];
     if (pz === 'T') { const c = AL_PZ_CIU.find(x => x[0] === z.ciu), cf = v => c ? ` (CF = ${vtTxt(alCFciu(c, v), 2)})` : ''; return [{ v: '2', t: `T = 2 años${cf('2')}`, d: 'Menor que lo indicado por la Guía; solo para obras provisorias o con justificación.' }, { v: '5', t: `T = 5 años — recomendado si hay red aguas abajo${cf('5')}`, d: 'Guía MINVU 1996 p. 169: aguas abajo existe una red de drenaje desarrollada.' }, { v: '10', t: `T = 10 años — recomendado sin red aguas abajo${cf('10')}`, d: 'Guía p. 169: aguas abajo no existe una red de drenaje desarrollada. La autoridad municipal o el SERVIU pueden exigir otro período.' }, { v: '20', t: `T = 20 años${cf('20')}`, d: 'Mayor que la Guía: por exigencia del mandante o cuando el rebalse del pozo dañe instalaciones.' }, { v: '50', t: `T = 50 años${cf('50')}`, d: 'Verificación (SERVIU RM §5.4.3: 50 a 100 años); pozo más grande.' }, { v: '100', t: `T = 100 años${cf('100')}`, d: 'Verificación para instalaciones críticas; el pozo crece mucho.' }]; }
@@ -59960,6 +60024,20 @@ function renderAguasLluvias(container) {
     root.querySelectorAll('input,select').forEach(el => { if (!el.classList.contains('al-alt') && alAltItems(el)) el.classList.add('al-alt'); });
     // campos de texto: ensanchar (hacia la izquierda, quedan alineados a la derecha) para que se lea el texto guía o el valor, hasta 15rem
     const cv = alAltMark.cv || (alAltMark.cv = document.createElement('canvas').getContext('2d'));
+    // campos y listas cuyo texto no cabe: primero se achica la letra (hasta 10,5 px), luego se ensancha (pedido de ING, 04-12-2026)
+    root.querySelectorAll('select, input[type="text"]').forEach(el => {
+      if (!el.offsetParent) return;
+      const sel = el.tagName === 'SELECT';
+      const txtOf = () => sel ? ((el.options[el.selectedIndex] || {}).text || '') : el.value || el.placeholder || '';
+      const t0 = txtOf(); if (!t0) { if (el.__alFs) { el.style.fontSize = ''; el.__alFs = 0; } return; }
+      if (el.__alFs) el.style.fontSize = '';
+      const cs = getComputedStyle(el), f0 = parseFloat(cs.fontSize);
+      const avail = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - (sel ? 22 : 0);
+      cv.font = cs.font; const w0 = cv.measureText(t0).width;
+      if (w0 > avail + 0.5 && avail > 0) { const f = Math.max(10.5, Math.min(f0, f0 * avail / w0)); if (f < f0 - 0.2) { el.style.fontSize = f.toFixed(1) + 'px'; el.__alFs = f; } }
+      else el.__alFs = 0;
+      if (sel) { const cs2 = getComputedStyle(el); cv.font = cs2.font; const need = Math.ceil(cv.measureText(t0).width + parseFloat(cs2.paddingLeft) + parseFloat(cs2.paddingRight) + 22); const base = el.__alW || (el.__alW = el.getBoundingClientRect().width); if (need > base + 0.5) { el.style.minWidth = Math.min(need, 17 * parseFloat(getComputedStyle(document.documentElement).fontSize)) + 'px'; el.__alMW = 1; } else if (el.__alMW) { el.style.minWidth = ''; el.__alMW = 0; } }
+    });
     root.querySelectorAll('input[type="text"]').forEach(el => {
       if (!el.offsetParent) return;
       const cs = getComputedStyle(el); cv.font = cs.font;
