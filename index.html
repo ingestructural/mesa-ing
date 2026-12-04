@@ -2596,14 +2596,14 @@ function injectSaveBar(main){
    clase .btn-add ni empieza con «+» (fsBuildAddButtonMap prueba esos botones al restaurar). */
 var NUEVO_EXCLUIR = ['estudio-fuego', 'biblioteca-normas'];   // Estudio de fuego: ING lo está trabajando (2026-11-26); Biblioteca: no tiene datos de cálculo
 var NUEVO_ROTULO = {
-  'cargas-galpon':'Nuevo proyecto', 'cargas-puentes':'Nuevo proyecto', 'combinaciones-carga':'Nuevo proyecto',
+  'aguas-lluvias':'Nuevo proyecto', 'cargas-galpon':'Nuevo proyecto', 'cargas-puentes':'Nuevo proyecto', 'combinaciones-carga':'Nuevo proyecto',
   'distribucion-sismica':'Nuevo proyecto', 'sismo':'Nuevo proyecto', 'sismo-nch2369':'Nuevo proyecto',
   'viento':'Nuevo proyecto', 'pavimentos':'Nuevo proyecto',
   'combustible':'Nuevo estudio', 'proteccion-fuego':'Nuevo estudio', 'fuego-losas':'Nuevo estudio',
   'sobreancho-madera-fuego':'Nuevo estudio', 'asimilacion-fuego':'Nuevo estudio', 'muros-transformadores':'Nuevo estudio'
 };
 // planillas que además guardan sus datos en el navegador (se reponen al recargar la Mesa)
-var NUEVO_LS = { 'cargas-galpon':['mesa_cargas_galpon_v1'], 'combinaciones-carga':['mesa_combinaciones_v1'] };
+var NUEVO_LS = { 'aguas-lluvias':['mesa_aguas_lluvias_v1'], 'cargas-galpon':['mesa_cargas_galpon_v1'], 'combinaciones-carga':['mesa_combinaciones_v1'] };
 // planillas con datos en variables globales (fuera de los campos): {guardar() → copia, reiniciar(), reponer(copia)}
 var NUEVO_HOOKS = {};
 function nuevoRotulo(id){ return NUEVO_ROTULO[id] || 'Nuevo cálculo'; }
@@ -3038,6 +3038,9 @@ const TOOLS = [
     desc:'Cargas de diseño de puentes de un tramo (losa sobre vigas de acero, HA o pretensadas; losa maciza; pasarela): DC y DW, HL-93 con camión HS20-44 + 20 % (MC 3.1000), impacto, factores de distribución con regla de la palanca, sección rígida y esviaje, franja equivalente, peatonal, frenado, centrífuga, viento, temperatura, sismo por coeficiente sísmico del MC y combinaciones LRFD, con memoria de cálculo.',
     tag:'MC Vol. 3 · AASHTO LRFD', calc:'cargasPuentes' },
 
+  { id:'aguas-lluvias', cat:'Hidráulica', name:'Aguas Lluvias de Techos — Canaletas, Bajadas y Evacuación Aérea', file:null,
+    desc:'Galpón de 1 a 3 naves sobre una grilla común de ejes (naves de distinto largo y desfasadas): canaletas de alero, limahoya y junto a muro, bajadas y colectores aéreos puestos con clic en la planta, áreas tributarias y caudales por método racional.',
+    tag:'Método racional · EN 12056-3', calc:'aguasLluvias' },
   { id:'cuerda-vida', cat:'Protección contra caídas', name:'Cuerda de Vida — Reacciones y Oreja de Sujeción', file:'Cuerda_de_Vida_Reacciones_Apoyo.xlsx',
     desc:'Reacciones de apoyo de una cuerda de vida horizontal (un vano, hasta 3 operarios simultáneos): estática de cable con cargas puntuales, verificación de anclajes y diseño de la placa "oreja" de sujeción (tracción neta, aplastamiento, desgarramiento).',
     tag:'OSHA 1926.502(d) · ANSI Z359 · AISC 360', calc:'cuerdaVida' },
@@ -3046,7 +3049,7 @@ const TOOLS = [
     desc:'Acceso rápido a las normas y reglamentos más usados en estructuras, arquitectura, hidráulica y mecánica (NCh, OGUC, RIDAA, ACI, AISC, ASCE, AWWA, API, ASME, NFPA, Eurocódigos), con enlaces a la fuente oficial, búsqueda, favoritas y enlace a su propia copia de cada norma.',
     tag:'NCh · OGUC · ACI · AISC · AWWA · ASME', calc:'bibliotecaNormas' },
 ];
-const CATS = ['Documentos','Acero','Conexiones','Hormigón armado','Geotecnia y fundaciones','Madera','Cargas','Estudios contra el fuego','Protección contra caídas'];
+const CATS = ['Documentos','Acero','Conexiones','Hormigón armado','Geotecnia y fundaciones','Madera','Cargas','Hidráulica','Estudios contra el fuego','Protección contra caídas'];
 
 /* =========================================================================
    CATÁLOGOS (extraídos de las planillas .xlsx subidas por el usuario)
@@ -58778,6 +58781,898 @@ function renderCargasGalpon(container) {
 }
 
 
+// ---------- AGUAS LLUVIAS DE TECHOS: canaletas, bajadas y evacuación aérea de galpones de 1 a 3 naves ----------
+// Geometría: grilla común de ejes de marcos (1, 2, …) y ejes longitudinales (A, B, …); cada nave ocupa de un eje
+// de marco a otro (naves desfasadas, con largos distintos). Cada línea baja del techo se divide en tramos:
+//   limahoya (dos naves que desaguan a la misma línea, a igual altura), alero exterior, o canaleta junto a muro
+//   (la nave baja desagua contra el muro de la nave contigua más alta).
+// Caudal: método racional, Q [L/s] = C · I [mm/h] · A [m²] / 3600 (A = área en planta del faldón tributario).
+// Las bajadas y los colectores aéreos se ponen con clic en la planta; el estado completo se guarda con
+// «Guardar cálculo» como bloque propio ([data-fs-extra="al"]).
+const AL_LS = 'mesa_aguas_lluvias_v1';
+const AL_TIPO = { V: 'Limahoya', A: 'Alero exterior', M: 'Junto a muro' };
+const AL_COLOR = { V: '#0060c1', A: '#0891b2', M: '#7c3aed' };
+// SERVIU Metropolitano, Cap. 5 «Diseño elementos urbanos de infraestructura de aguas lluvias», §5.4.2:
+// P_D^T = C · CF_T · CDD · (CD1 · P_D10) para D < 1 h (ec. 5.4.2), I = P_D^T / D (ec. 5.4.3), C = 1,0.
+// Tabla 5.4-1 (CF_T), Tabla 5.4-2 (CD1 = coeficiente de 1 h: 0,19 con T = 2 y 5 años; 0,17 con T ≥ 10 años), Tabla 5.4-3 (CDD < 1 h).
+const AL_CF = { '2': 0.64, '5': 0.86, '10': 1.00, '20': 1.14, '50': 1.32, '100': 1.45, '200': 1.59 };
+const AL_CDD = { '5': 0.29, '10': 0.45, '15': 0.57, '20': 0.66, '30': 0.79, '40': 0.87, '50': 0.94, '60': 1.00 };
+// ---- hidráulica ----
+// Manning (SI): Q = (1/n)·A·R^(2/3)·S^(1/2). Valores de n:
+const AL_NMAT = {
+  AG: { n: 0.012, txt: 'Acero galvanizado', ref: 'Chow (1959), Open-Channel Hydraulics, Tabla 5-4, B-1.a.1 «smooth steel surface, unpainted», valor normal' },
+  AP: { n: 0.013, txt: 'Acero prepintado', ref: 'Chow (1959), Tabla 5-4, B-1.a.2 «smooth steel surface, painted», valor normal' },
+  PVC: { n: 0.011, txt: 'PVC', ref: 'SERVIU Metropolitano, Cap. 5, Tabla 5.4-4, «tuberías plásticas»' },
+  AS: { n: 0.012, txt: 'Acero soldado', ref: 'Chow (1959), Tabla 5-4, A-1.b.1 «steel, lockbar and welded», valor normal' },
+  FG: { n: 0.016, txt: 'Fierro galvanizado', ref: 'Chow (1959), Tabla 5-4, A-1.d.2 «wrought iron, galvanized», valor normal' }
+};
+function alSegmento(r, y) {            // segmento circular de radio r con altura de agua y (m)
+  y = Math.max(0, Math.min(2 * r, y));
+  const th = 2 * Math.acos((r - y) / r);
+  return { A: r * r * (th - Math.sin(th)) / 2, P: r * th };
+}
+function alManning(A, P, n, S) { if (!(A > 0) || !(P > 0) || !(n > 0) || !(S > 0)) return NaN; return (1 / n) * A * Math.pow(A / P, 2 / 3) * Math.sqrt(S) * 1000; }   // L/s
+// capacidad de canaleta (m, ‰) con altura de agua = h − bordo libre
+function alCapCanaleta(forma, b, h, bl, iPm, n) {
+  const S = iPm / 1000;
+  if (forma === 'S') { const r = b / 2, y = r - bl; if (!(y > 0)) return { Q: NaN, y }; const g = alSegmento(r, y); return { Q: alManning(g.A, g.P, n, S), y, A: g.A }; }
+  const y = h - bl; if (!(y > 0)) return { Q: NaN, y };
+  return { Q: alManning(b * y, b + 2 * y, n, S), y, A: b * y };
+}
+// canaletas según UNE-EN 12056-3, con las expresiones de HR Wallingford SR 620 (May, 2003) «Manual for the design of roof
+// drainage systems — A guide to the use of European Standard BS EN 12056-3:2000», Sección 6 (mm, L/s):
+//   alero: Q_N = 2,78·10⁻⁵·A_E^1,25 (semicircular, ec. 6.3) · Q_N = 3,48·10⁻⁵·F_D·F_S·A_E^1,25 (rectangular, ec. 6.4; EN 5.1.4), W = Z
+//   interior (limahoya, junto a muro): W = Z − Y (ec. 6.13, Y de Tabla 5) · Q_N = 3,89·10⁻⁵·F_D·F_S·A_W^1,25 (ec. 6.14; EN 5.2.3)
+//     · semicircular Q_N = 3,09·10⁻⁵·A_W^1,25 (ec. 6.17, propia del manual)
+//   F_D = (W/T)^0,25 (ec. 6.5) · F_S = 1 en sección rectangular (p. 18) · Q_C = 0,9·F_L·Q_N (ec. 6.7 y 6.15)
+//   F_L canaleta horizontal (i ≤ 3 mm/m): 1 si L/W ≤ 50; 1,0 − 0,2·(L/W − 50)/150 si L/W ≤ 200 (ec. 6.8); 0,8 − 0,2·(L/W − 200)/300 si L/W ≤ 500 (ec. 6.9)
+//   F_L con pendiente 4 a 10 mm/m y L/W > 200: 1,10 + 0,075·(i − 4) (ec. 6.11); con L/W ≤ 200 se toma como horizontal (del lado seguro)
+function alRevancha(Z) { return Z < 85 ? 25 : Z <= 250 ? 0.3 * Z : 75; }   // SR 620 Tabla 5 (EN 12056-3 Tabla 5)
+function alCapEN(forma, tipo, bMm, hMm, Lmm, iPm) {
+  const alero = tipo === 'A', semi = forma === 'S';
+  const Z = semi ? bMm / 2 : hMm, T = bMm;
+  if (!(Z > 0) || !(T > 0)) return { Q: NaN };
+  const Y = alero ? 0 : alRevancha(Z), W = Z - Y;
+  if (!(W > 0)) return { Q: NaN, aviso: 'revancha ≥ alto' };
+  let A, QN, Fd = 1, Fs = 1;
+  if (semi) { const r = bMm / 2, sg = alSegmento(r, W); A = sg.A; QN = (alero ? 2.78e-5 : 3.09e-5) * Math.pow(A, 1.25); }
+  else { A = bMm * W; Fd = Math.pow(W / T, 0.25); QN = (alero ? 3.48e-5 : 3.89e-5) * Fd * Fs * Math.pow(A, 1.25); }
+  const LW = Lmm / W; let FL, aviso = '';
+  const i = iPm > 0 ? iPm : 0;
+  if (LW <= 50) FL = 1;
+  else if (i >= 4 && i <= 10 && LW > 200) FL = 1.10 + 0.075 * (i - 4);
+  else if (LW <= 200) FL = 1.0 - 0.2 * (LW - 50) / 150;
+  else if (LW <= 500) FL = 0.8 - 0.2 * (LW - 200) / 300;
+  else { FL = NaN; aviso = 'L/W > 500: fuera del rango'; }
+  return { Q: 0.9 * FL * QN, QN, W, Y, Fd, Fs, FL, LW, A, aviso };
+}
+// bajadas: capacidad de tubo vertical, IAPMO/ASPE White Paper 2-2024 «Capacities of Stacks and Horizontal Drains in Storm
+// Drainage Systems», Tabla 2.2 (gpm, diámetro en pulgadas; ecuación de NBS Monograph 31, ec. 53). rs = fracción del área ocupada por el agua.
+const AL_BAJ_TAB = {
+  FF: { '1/3': { 2: 26.8, 3: 80.5, 4: 172.5, 5: 315.3, 6: 515.6, 8: 1117.8, 10: 2034.9, 12: 3317.8 },
+        '7/24': { 2: 21.5, 3: 64.4, 4: 138.1, 5: 252.4, 6: 412.7, 8: 894.8, 10: 1628.9, 12: 2655.8 },
+        '1/4': { 2: 16.6, 3: 49.8, 4: 106.8, 5: 195.2, 6: 319.2, 8: 692.0, 10: 1259.8, 12: 2054.1 } },
+  PVC: { '1/3': { 2: 72.4, 3: 207.6, 4: 428.6, 6: 1278.2, 8: 2657.9, 12: 7777.9 } }
+};
+const AL_GPM_LS = 0.0630902;
+// Catálogo Marley Alutec, Product Brochure, «Gutter flow rates», pp. 54–55 (transcripción entregada por ING, 2026-12-03):
+// [perfil, bajada, Q con salida en el extremo (L/s), Q con salida al centro (L/s), página]
+const AL_MARLEY = [
+  ["Half Round 123×51", "Ø63", 0.85, 1.8, 54],
+  ["Deepflow 128×75", "Ø76", 2.5, 4.9, 54],
+  ["Box 130×85 / Ogee 130×95", "Ø76", 3.0, 6.0, 54],
+  ["Box 130×85 / Ogee 130×95", "72×72", 3.5, 7.0, 54],
+  ["Half Round 100", "Ø63, Ø76, 72×72", 0.7, 1.4, 54],
+  ["Half Round 113", "Ø63, Ø76, 72×72", 0.85, 1.7, 54],
+  ["Half Round 125", "Ø63, Ø76, Ø102, 72×72, 102×76", 1.27, 2.54, 54],
+  ["Victorian Ogee 100", "Ø63, Ø76, 72×72", 0.54, 1.08, 54],
+  ["Victorian Ogee 113", "Ø63", 0.62, 1.2, 54],
+  ["Victorian Ogee 113", "Ø76, 72×72", 0.62, 1.24, 54],
+  ["Victorian Ogee 125", "Ø63", 0.75, 1.6, 54],
+  ["Victorian Ogee 125", "Ø76, 72×72, 102×76", 0.8, 1.7, 54],
+  ["Moulded Ogee 100", "Ø63, Ø76, 72×72, 102×76", 1.15, 2.25, 54],
+  ["Moulded Ogee 125", "Ø63, Ø76", 2.21, 3.77, 54],
+  ["Moulded Ogee 125", "Ø102", 2.21, 4.48, 54],
+  ["Moulded Ogee 125", "72×72", 2.21, 3.53, 54],
+  ["Moulded Ogee 125", "102×76", 2.21, 4.49, 54],
+  ["Moulded Ogee 125", "102×102", 2.21, 4.51, 54],
+  ["Moulded Ogee 150", "Ø63, Ø76", 2.75, 4.9, 54],
+  ["Moulded Ogee 150", "Ø102", 2.75, 5.5, 54],
+  ["Moulded Ogee 150", "72×72", 2.75, 3.6, 54],
+  ["Moulded Ogee 150", "102×76, 102×102", 2.75, 5.47, 54],
+  ["Classic 120×75 (Aligator)", "Ø63, Ø76, 72×72", 2.15, 4.13, 55],
+  ["Deepflow 130×80 (Aligator)", "Ø63, Ø76", 2.1, 4.0, 55],
+  ["Deepflow 130×80 (Aligator)", "Ø102, 72×72, 102×76", 2.2, 4.2, 55],
+  ["Deepflow 130×80 (Aligator)", "102×102", 2.3, 4.4, 55],
+  ["Ogee No. 46 155×100 (Aligator)", "Ø63", 3.5, 5.9, 55],
+  ["Ogee No. 46 155×100 (Aligator)", "Ø76", 3.8, 5.9, 55],
+  ["Ogee No. 46 155×100 (Aligator)", "Ø102", 4.0, 7.6, 55],
+  ["Ogee No. 46 155×100 (Aligator)", "72×72, 102×76", 3.9, 7.5, 55],
+  ["Ogee No. 46 155×100 (Aligator)", "102×102", 4.1, 7.6, 55],
+  ["Boxer 120×80 (Aligator)", "Ø63", 2.27, 3.39, 55],
+  ["Boxer 120×80 (Aligator)", "Ø76", 2.27, 3.75, 55],
+  ["Boxer 120×80 (Aligator)", "72×72", 2.27, 4.26, 55],
+  ["Boxer 120×80 (Aligator)", "102×76", 2.27, 4.34, 55],
+  ["Boxer 135×100 (Aligator)", "Ø63", 4.17, 4.17, 55],
+  ["Boxer 135×100 (Aligator)", "Ø76", 4.38, 5.92, 55],
+  ["Boxer 135×100 (Aligator)", "Ø102", 4.38, 5.97, 55],
+  ["Boxer 135×100 (Aligator)", "72×72", 4.38, 6.49, 55],
+  ["Boxer 135×100 (Aligator)", "102×76", 4.38, 7.09, 55],
+  ["Boxer 135×100 (Aligator)", "102×102", 4.38, 7.14, 55],
+  ["Boxer 160×100 (Aligator)", "Ø63", 4.22, 4.22, 55],
+  ["Boxer 160×100 (Aligator)", "Ø76", 5.25, 6.06, 55],
+  ["Boxer 160×100 (Aligator)", "Ø102", 5.25, 6.11, 55],
+  ["Boxer 160×100 (Aligator)", "72×72", 5.25, 6.68, 55],
+  ["Boxer 160×100 (Aligator)", "102×76", 5.25, 7.35, 55],
+  ["Boxer 160×100 (Aligator)", "102×102", 5.25, 7.41, 55],
+  ["Giant 200×150 (Aligator)", "Ø76", 7.84, 8.67, 55],
+  ["Giant 200×150 (Aligator)", "Ø102", 7.91, 8.75, 55],
+  ["Giant 200×150 (Aligator)", "72×72", 7.92, 9.59, 55],
+  ["Giant 200×150 (Aligator)", "102×76", 7.92, 10.6, 55],
+  ["Giant 200×150 (Aligator)", "102×102", 7.92, 10.76, 55]
+];
+
+function alCapBajada(mat, DiMm, rs) {
+  let tab = (AL_BAJ_TAB[mat] || {})[rs], nota = '';
+  if (!tab) { tab = AL_BAJ_TAB.FF[rs]; nota = 'PVC con rs distinto de 1/3: la tabla solo trae fierro fundido (valores menores, del lado seguro)'; }
+  const d = DiMm / 25.4, ks = Object.keys(tab).map(Number).sort((a, b) => a - b);
+  if (!(d > 0)) return { Q: NaN };
+  if (d < ks[0] - 1e-6 || d > ks[ks.length - 1] + 1e-6) return { Q: NaN, fuera: true };
+  let i = 0; while (i < ks.length - 2 && d > ks[i + 1]) i++;
+  const d0 = ks[i], d1 = ks[i + 1], q0 = tab[d0], q1 = tab[d1];
+  const q = Math.exp(Math.log(q0) + (Math.log(q1) - Math.log(q0)) * (Math.log(d) - Math.log(d0)) / (Math.log(d1) - Math.log(d0)));   // interpolación log-log
+  return { Q: q * AL_GPM_LS, nota };
+}
+function alIntensidadServiu(P10, T, D) {
+  const CF = AL_CF[String(T)], CDD = AL_CDD[String(D)], CD1 = +T <= 5 ? 0.19 : 0.17;
+  if (!(P10 > 0) || CF == null || CDD == null) return null;
+  const P = 1.0 * CF * CDD * CD1 * P10;
+  return { CF, CDD, CD1, P, I: P / (+D / 60) };
+}
+// ---- Pozos de infiltración (Guía MINVU 1996 «Técnicas alternativas…», §4.2.3, pp. 163–186) ----
+// Duraciones de la tabla del ejemplo de la Guía (p. 181): < 1 h en minutos, ≥ 1 h en horas
+const AL_PZ_TMIN = [5, 10, 20, 30, 40];                 // CD_t^1 (relación con la lluvia de 1 h)
+const AL_PZ_THOR = [1, 2, 4, 6, 8, 10, 12, 14, 18];     // CD_t^24 (relación con la lluvia diaria); 24 h = 1
+// Coeficientes del ejemplo de la Guía, p. 181 (Rancagua): solo para ilustrar, se deben reemplazar por los de la localidad
+const AL_PZ_CDEJ = { m5: 0.307, m10: 0.460, m20: 0.642, m30: 0.764, m40: 0.858, h1: 0.125, h2: 0.19, h4: 0.31, h6: 0.42, h8: 0.51, h10: 0.59, h12: 0.66, h14: 0.73, h18: 0.85 };
+// Factor de seguridad Cs (Guía p. 172, Azzout y otros 1994): [calidad buena][tratamiento][mantención regular]
+function alPzCs(cal, trat, mant) {
+  if (cal === 'si') return trat === 'si' ? (mant === 'si' ? 1 : 0.75) : (mant === 'si' ? 0.75 : 0.5);
+  if (trat === 'si') return mant === 'si' ? 0.5 : 1 / 3;
+  return 0;                                              // «No instalar pozo»
+}
+// Módulo de drenaje: BAEX, ficha técnica «Cubo BAEX» (baex.cl): simple 0,745 × 0,395 × 0,425 m; cada módulo apilado suma 0,405 m
+const AL_PZ_MOD = { L: 0.745, W: 0.395, H1: 0.425, dH: 0.405 };
+// Lluvia acumulada P(t) en mm (Guía ec. 4.2.3.13–4.2.3.14): t ≥ 1 h: 1,1·CD_t^24·CF_T·P24^10; t < 1 h: P1·CD_t^1
+function alPzLluvia(P24, CF, cd) {
+  const fil = [];
+  const P1 = 1.1 * cd.h1 * CF * P24;
+  AL_PZ_TMIN.forEach(m => fil.push({ t: m / 60, lab: `${m} min`, cd: cd['m' + m], P: P1 * cd['m' + m] }));
+  fil.push({ t: 1, lab: '1 h', cd: cd.h1, P: P1 });
+  AL_PZ_THOR.slice(1).forEach(h => fil.push({ t: h, lab: `${h} h`, cd: cd['h' + h], P: 1.1 * cd['h' + h] * CF * P24 }));
+  fil.push({ t: 24, lab: '24 h', cd: 1, P: 1.1 * CF * P24 });
+  return fil;
+}
+// Balance del pozo (Guía ec. 4.2.3.1, 4.2.3.3, 4.2.3.8–4.2.3.11)
+// lluvia: filas {t,P}; C, A (m²); Cs; f (mm/h); geometría {Lx, Ly, H}; p porosidad (–)
+function alPzBalance(lluvia, C, A, Cs, f, geo, p) {
+  const S = 2 * (geo.Lx + geo.Ly) * geo.H;              // paredes (sin el fondo, Guía p. 171)
+  const Qi = 0.001 * Cs * f * S;                         // m³/h (ec. 4.2.3.3 con S = superficie de paredes)
+  let t0 = 0, V0 = 0;
+  const fil = lluvia.map(r => { const V = 0.00125 * C * A * r.P; const Qe = (V - V0) / (r.t - t0); const o = { t: r.t, V, Qe }; t0 = r.t; V0 = V; return o; });
+  let ult = -1; fil.forEach((r, i) => { if (r.Qe > Qi) ult = i; });
+  let tll, Vll, sinVaciar = false;
+  if (ult < 0) { tll = fil[0].t; Vll = fil[0].V; }
+  else if (ult === fil.length - 1) { tll = fil[ult].t; Vll = fil[ult].V; sinVaciar = true; }
+  else {
+    const a = fil[ult], b = fil[ult + 1];
+    tll = a.t + (a.Qe - Qi) / (a.Qe - b.Qe) * (b.t - a.t);
+    Vll = a.V + (b.V - a.V) * (tll - a.t) / (b.t - a.t);
+  }
+  const Valm = Math.max(0, Vll - 0.5 * Qi * tll);        // ec. 4.2.3.10
+  const Vreq = Valm / p;                                 // ec. 4.2.3.11
+  const Vpozo = geo.Lx * geo.Ly * geo.H;
+  return { S, Qi, fil, tll, Vll, Valm, Vreq, Vpozo, sinVaciar, ok: Vpozo >= Vreq - 1e-9 && !sinVaciar };
+}
+// geometría de cubos: nx módulos a lo largo (0,745 m), ny a lo ancho (0,395 m), niv niveles
+function alPzGeo(nx, ny, niv) { const M = AL_PZ_MOD; return { nx, ny, niv, Lx: nx * M.L, Ly: ny * M.W, H: M.H1 + M.dH * (niv - 1), n: nx * ny * niv }; }
+// menor n.º de módulos que cumple con niv niveles; planta compacta (lado mayor ≤ 2 × lado menor) salvo «libre»; empate: más cuadrada
+function alPzAuto(lluvia, C, A, Cs, f, p, niv, libre) {
+  let best = null;
+  for (let nx = 1; nx <= 40; nx++) for (let ny = 1; ny <= 60; ny++) {
+    const geo = alPzGeo(nx, ny, niv);
+    if (best && geo.n > best.geo.n) continue;
+    if (!libre && Math.max(geo.Lx, geo.Ly) > 2 * Math.min(geo.Lx, geo.Ly) + 1e-9) continue;
+    const b = alPzBalance(lluvia, C, A, Cs, f, geo, p);
+    if (!b.ok) continue;
+    const dif = Math.abs(geo.Lx - geo.Ly);
+    if (!best || geo.n < best.geo.n || (geo.n === best.geo.n && dif < best.dif)) best = { geo, b, dif };
+  }
+  return best;
+}
+function alDefault() {
+  return {
+    vanos: '10×6',
+    naves: [
+      { L: 20, tipo: 'D', a: 6, b: 7.5, d: 1, h: 11 },
+      { L: 15, tipo: 'U', a: 6, b: 7.2, d: 3, h: 9 }
+    ],
+    met: 'serviu', P10: '', P10f: '', Ts: '10', Ds: '5',
+    I: '', T: '', dur: '', fuente: '', C: '1',
+    can: {},              // propiedades por canaleta (clave del tramo corrido): {forma, b, h, i, n}
+    baj: [],              // nodos "k|j" con bajada
+    proh: [],             // nodos "k|j" donde no se puede bajar
+    col: [],              // colectores aéreos: {pts:["k|j",…], D, i, mat}
+    sep: '0.30', hlib: '', bl: '', rs: '1/3', fyD: '0.5', bajp: {},
+    poz: alPzDefault()
+  };
+}
+function alPzDefault() {
+  const cd = {}; Object.keys(AL_PZ_CDEJ).forEach(k => { cd[k] = String(AL_PZ_CDEJ[k]); });
+  return { T: '10', P24: '', P24f: '', CF: '', cd, cdf: '', f: '', ff: '', napa: '', rec: '', p: '0.93', pf: 'Ficha técnica Cubo BAEX: índice de vacíos > 93 %', cal: 'si', trat: 'si', mant: 'si', forma: 'C', list: [], asig: {} };
+}
+function alPzMerge(v) { const d = alPzDefault(), o = Object.assign(d, v || {}); o.cd = Object.assign(alPzDefault().cd, (v || {}).cd || {}); o.list = Array.isArray(o.list) ? o.list : []; o.asig = o.asig && typeof o.asig === 'object' ? o.asig : {}; return o; }
+// «10×6» o «6, 6, 7.5, 6» o «4×6, 2×7.5» → [6,6,…]
+function alParseVanos(t) {
+  const out = [];
+  String(t || '').replace(/,(?=\d)/g, '.').split(/[;,\s]+/).filter(Boolean).forEach(tok => {
+    const m = tok.match(/^(\d+)\s*[x×*]\s*(\d+(?:\.\d+)?)$/i);
+    if (m) { for (let i = 0; i < +m[1]; i++) out.push(+m[2]); return; }
+    const v = parseFloat(tok); if (v > 0) out.push(v);
+  });
+  return out.slice(0, 60);
+}
+// análisis de líneas bajas: devuelve ejes, tramos corridos de canaleta y errores
+function alGeometria(st) {
+  const vanos = alParseVanos(st.vanos), err = [];
+  const Y = [0]; vanos.forEach(v => Y.push(Y[Y.length - 1] + v));
+  const nE = Y.length;                                   // n.º de ejes de marco
+  const naves = st.naves.map((n, k) => {
+    const L = +n.L, a = +n.a, b = +n.b, d = Math.max(1, Math.min(nE, Math.round(+n.d) || 1)) - 1, h = Math.max(1, Math.min(nE, Math.round(+n.h) || nE)) - 1;
+    if (!(L > 0)) err.push(`Nave ${k + 1}: luz no válida.`);
+    if (!(a > 0) || !(b > 0)) err.push(`Nave ${k + 1}: alturas no válidas.`);
+    if (n.tipo === 'D' && b <= a) err.push(`Nave ${k + 1}: la cumbrera debe ser más alta que el alero.`);
+    if (n.tipo === 'U' && Math.abs(a - b) < 0.005) err.push(`Nave ${k + 1}: techo a una agua sin pendiente (alturas iguales).`);
+    if (h <= d) err.push(`Nave ${k + 1}: el eje final debe ser mayor que el inicial.`);
+    // bajo izquierdo / derecho: desagua a su eje izquierdo (k) o derecho (k+1)
+    const dIzq = n.tipo === 'D' || b > a, dDer = n.tipo === 'D' || a > b;
+    const hIzq = n.tipo === 'D' ? a : a, hDer = n.tipo === 'D' ? a : b;
+    const anchoIzq = n.tipo === 'D' ? L / 2 : (dIzq ? L : 0), anchoDer = n.tipo === 'D' ? L / 2 : (dDer ? L : 0);
+    const pend = n.tipo === 'D' ? (b - a) / (L / 2) : Math.abs(b - a) / L;
+    return { L, a, b, tipo: n.tipo, d, h, dIzq, dDer, hIzq, hDer, anchoIzq, anchoDer, pend };
+  });
+  const X = [0]; naves.forEach(n => X.push(X[X.length - 1] + (n.L > 0 ? n.L : 0)));
+  const nL = naves.length + 1;
+  const presente = (nv, j) => nv && nv.d <= j && nv.h >= j + 1;
+  // segmentos por línea k y vano j
+  const seg = [];
+  for (let k = 0; k < nL; k++) {
+    for (let j = 0; j < nE - 1; j++) {
+      const iz = naves[k - 1], de = naves[k];
+      const pI = presente(iz, j), pD = presente(de, j);
+      const dl = pI && iz.dDer, dr = pD && de.dIzq;
+      if (dl && dr && Math.abs(iz.hDer - de.hIzq) < 0.01) { seg.push({ k, j, lado: 'V', tipo: 'V', ancho: iz.anchoDer + de.anchoIzq, h: iz.hDer, nav: [k - 1, k] }); continue; }
+      if (dl) seg.push({ k, j, lado: 'I', tipo: (pD && !(dr && de.hIzq < iz.hDer)) ? 'M' : 'A', ancho: iz.anchoDer, h: iz.hDer, nav: [k - 1] });
+      if (dr) seg.push({ k, j, lado: 'D', tipo: (pI && !(dl && iz.hDer < de.hIzq)) ? 'M' : 'A', ancho: de.anchoIzq, h: de.hIzq, nav: [k] });
+    }
+  }
+  // tramos corridos: segmentos consecutivos de la misma línea, lado, tipo y ancho
+  const runs = [];
+  seg.forEach(s => {
+    const r = runs.find(r => r.k === s.k && r.lado === s.lado && r.tipo === s.tipo && r.b === s.j && Math.abs(r.ancho - s.ancho) < 1e-6);
+    if (r) { r.b = s.j + 1; return; }
+    runs.push({ k: s.k, lado: s.lado, tipo: s.tipo, a: s.j, b: s.j + 1, ancho: s.ancho, h: s.h, nav: s.nav });
+  });
+  const letra = k => String.fromCharCode(65 + k);
+  runs.forEach((r, i) => { r.id = `${letra(r.k)}${r.lado === 'V' ? '' : r.lado === 'I' ? '·i' : '·d'}·${r.a + 1}-${r.b + 1}`; r.n = i + 1; });
+  return { Y, X, nE, nL, naves, runs, err, letra };
+}
+// hidrología: áreas y caudales por salida (bajada o inicio de colector)
+function alCalcular(st, g) {
+  const I = st.met === 'serviu' ? parseFloat(st.Icalc) : parseFloat(String(st.I).replace(',', '.')), C = parseFloat(String(st.C).replace(',', '.')) || 1;
+  const hayI = I > 0;
+  const q = A => hayI ? C * I * A / 3600 : NaN;           // L/s
+  const baj = new Set(st.baj), sal = new Set(st.baj);
+  st.col.forEach(c => { if (c.pts && c.pts.length) sal.add(c.pts[0]); });
+  const nodoQ = {};                                        // caudal que entra a cada nodo desde canaletas
+  const tramos = [], err = [];
+  g.runs.forEach(r => {
+    const outs = [];
+    for (let j = r.a; j <= r.b; j++) if (sal.has(r.k + '|' + j)) outs.push(j);
+    if (!outs.length) { err.push(`Canaleta ${r.id}: no tiene bajada ni colector.`); tramos.push({ r, outs: [], piezas: [] }); return; }
+    const piezas = [];
+    outs.forEach((j, i) => {
+      const y = g.Y[j];
+      const y0 = i === 0 ? g.Y[r.a] : (g.Y[outs[i - 1]] + y) / 2;
+      const y1 = i === outs.length - 1 ? g.Y[r.b] : (y + g.Y[outs[i + 1]]) / 2;
+      const Lm = y - y0, Lp = y1 - y;                       // largo de canaleta que llega por cada lado (m)
+      const A = (Lm + Lp) * r.ancho;
+      piezas.push({ j, y0, y1, Lm, Lp, A, Am: Lm * r.ancho, Ap: Lp * r.ancho, Q: q(A), Qm: q(Lm * r.ancho), Qp: q(Lp * r.ancho) });
+      const key = r.k + '|' + j; nodoQ[key] = nodoQ[key] || { A: 0, Q: 0, runs: [] };
+      nodoQ[key].A += A; nodoQ[key].Q += q(A) || 0; nodoQ[key].runs.push(r.id);
+    });
+    tramos.push({ r, outs, piezas });
+  });
+  // colectores aéreos: caudal acumulado (los que terminan sobre un nodo de otro colector se le suman)
+  const pos = key => { const [k, j] = key.split('|').map(Number); return { k, j, x: g.X[k], y: g.Y[j] }; };
+  const cols = st.col.map((c, i) => ({ i, c, pts: c.pts || [] }));
+  const largo = pts => { let s = 0; for (let t = 1; t < pts.length; t++) { const a = pos(pts[t - 1]), b = pos(pts[t]); s += Math.abs(a.x - b.x) + Math.abs(a.y - b.y); } return s; };
+  const memo = {};
+  const qCol = (i, vis) => {
+    if (memo[i] != null) return memo[i];
+    if (vis.has(i)) return 0; vis.add(i);
+    const cc = cols[i]; let Qc = (nodoQ[cc.pts[0]] || {}).Q || 0, Ac = (nodoQ[cc.pts[0]] || {}).A || 0;
+    cols.forEach(o => { if (o.i !== i && o.pts.length > 1 && cc.pts.includes(o.pts[o.pts.length - 1])) { Qc += qCol(o.i, vis); Ac += cols[o.i].A || 0; } });
+    cc.A = Ac; return (memo[i] = Qc);
+  };
+  cols.forEach(cc => {
+    if (cc.pts.length < 2) { err.push(`Colector ${cc.i + 1}: tiene un solo punto.`); return; }
+    cc.Q = hayI ? qCol(cc.i, new Set()) : NaN;
+    cc.L = largo(cc.pts);
+    const fin = cc.pts[cc.pts.length - 1], pf = pos(fin);
+    const otro = cols.some(o => o.i !== cc.i && o.pts.indexOf(fin) >= 0 && o.pts.indexOf(fin) < o.pts.length - 1);
+    cc.destino = baj.has(fin) ? 'bajada' : otro ? 'colector' : (pf.k === 0 || pf.k === g.nL - 1) ? 'fachada' : '';
+    if (!cc.destino) err.push(`Colector ${cc.i + 1}: termina en ${g.letra(pf.k)}-${pf.j + 1} sin bajada; ponga una bajada ahí o llévelo a un muro exterior o a otro colector.`);
+    const i_ = parseFloat(String(cc.c.i || '').replace(',', '.'));
+    cc.dz = i_ > 0 ? cc.L * i_ / 1000 : NaN;
+  });
+  // bajadas: caudal de canaletas en el nodo (si no es inicio de colector) + colectores que terminan en él
+  const inicioCol = new Set(cols.filter(c => c.pts.length > 1).map(c => c.pts[0]));
+  const finFachada = cols.filter(c => c.destino === 'fachada').map(c => c.pts[c.pts.length - 1]);
+  const bajadas = [...new Set([...st.baj, ...finFachada])].map(key => {
+    const p = pos(key);
+    let Q = inicioCol.has(key) ? 0 : ((nodoQ[key] || {}).Q || 0), A = inicioCol.has(key) ? 0 : ((nodoQ[key] || {}).A || 0);
+    const llegan = [];
+    cols.forEach(c => { if (c.pts.length > 1 && c.pts[c.pts.length - 1] === key) { Q += c.Q || 0; A += c.A || 0; llegan.push(c.i + 1); } });
+    return { key, k: p.k, j: p.j, nombre: `${g.letra(p.k)}-${p.j + 1}`, A, Q: hayI ? Q : NaN, runs: inicioCol.has(key) ? [] : ((nodoQ[key] || {}).runs || []), llegan, fachada: !st.baj.includes(key) };
+  }).sort((a, b) => a.k - b.k || a.j - b.j);
+  return { hayI, I, C, tramos, cols, bajadas, err };
+}
+
+function renderAguasLluvias(container) {
+  let st = alDefault();
+  try { const g = JSON.parse(localStorage.getItem(AL_LS) || 'null'); if (g && g.naves) { st = Object.assign(alDefault(), g); st.poz = alPzMerge(g.poz); } } catch (e) {}
+  let modo = 'baj', colNuevo = null;
+  const n2 = (x, d = 2) => (isFinite(x) ? vtTxt(x, d) : '—');
+  container.innerHTML = `
+    <div class="calc-head">
+      <h1>Aguas Lluvias de Techos — Canaletas, Bajadas y Evacuación Aérea</h1>
+      <div class="sub">Galpón de 1 a 3 naves sobre una grilla común de ejes, con naves de distinto largo y desfasadas: canaletas de alero, limahoya y junto a muro, bajadas y colectores aéreos, con caudal por método racional.</div>
+    </div>
+    <style>#al_root table.results th,#al_root table.results td{white-space:nowrap;padding:.28rem .38rem;font-size:.82rem}#al_root table.results input,#al_root table.results select{padding:.15rem .3rem;font-size:.84rem;min-width:0}</style>
+    <div data-fs-extra="al" id="al_root">
+    <div class="panel">
+      <h3>1 · Geometría</h3>
+      <div class="field-grid">
+        <div class="field"><label>Vanos entre ejes de marcos (m)</label><input type="text" id="al_vanos" value="${esc(st.vanos)}" placeholder="10×6  ó  6, 6, 7.5"></div>
+        <div class="field"><label>N° de naves</label><select id="al_n"><option>1</option><option>2</option><option>3</option></select></div>
+        <div class="field"><label>&nbsp;</label><button type="button" class="btn-add" id="al_traer">⇩ Traer geometría de Cargas de Galpón</button></div>
+      </div>
+      <div class="note al-web" id="al_vanosNota"></div>
+      <div id="al_naves" style="overflow-x:auto;margin-top:.4rem"></div>
+    </div>
+    <div class="panel">
+      <h3>2 · Lluvia de diseño</h3>
+      <div class="field-grid">
+        <div class="field" style="grid-column:1/-1"><label>Origen de la intensidad</label><select id="al_met" style="width:100%;max-width:none;text-align:left"><option value="serviu"${st.met === 'serviu' ? ' selected' : ''}>Coeficientes SERVIU Metropolitano (P10 de isoyetas DGA) — Región Metropolitana</option><option value="man"${st.met !== 'serviu' ? ' selected' : ''}>Ingreso directo (curva IDF de estación DGA o estudio hidrológico)</option></select></div>
+        <div class="field al-sv"><label>P10: precipitación diaria máx. de 10 años (mm)</label><input type="text" inputmode="decimal" id="al_P10" value="${esc(st.P10)}"></div>
+        <div class="field al-sv" style="grid-column:1/-1"><label>Fuente de P10 (obligatoria)</label><input type="text" id="al_P10f" value="${esc(st.P10f)}" placeholder="Ej.: isoyetas DGA (Fig. 5.4-1 SERVIU RM), coordenadas del sitio" style="width:100%;max-width:none"></div>
+        <div class="field al-sv"><label>Período de retorno T (años)</label><select id="al_Ts">${Object.keys(AL_CF).map(t => `<option${String(st.Ts) === t ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+        <div class="field al-sv"><label>Duración D (min)</label><select id="al_Ds">${Object.keys(AL_CDD).map(d => `<option${String(st.Ds) === d ? ' selected' : ''}>${d}</option>`).join('')}</select></div>
+        <div class="field al-man"><label>Intensidad I (mm/h)</label><input type="text" inputmode="decimal" id="al_I" value="${esc(st.I)}"></div>
+        <div class="field al-man"><label>Período de retorno T (años)</label><input type="text" inputmode="decimal" id="al_T" value="${esc(st.T)}"></div>
+        <div class="field al-man"><label>Duración (min)</label><input type="text" inputmode="decimal" id="al_dur" value="${esc(st.dur)}"></div>
+        <div class="field al-man" style="grid-column:1/-1"><label>Fuente de la intensidad (obligatoria)</label><input type="text" id="al_fuente" value="${esc(st.fuente)}" placeholder="Ej.: curva IDF DGA, estación …, T = … años, duración … min" style="width:100%;max-width:none"></div>
+        <div class="field"><label>Coeficiente de escorrentía C (–)</label><input type="text" inputmode="decimal" id="al_C" value="${esc(st.C)}"></div>
+      </div>
+      <div id="al_idf" style="margin-top:.5rem"></div>
+      <div class="note al-web">Coeficientes SERVIU Metropolitano: válidos para la Región Metropolitana. Fuera de ella use «Ingreso directo» con la curva IDF de la estación DGA más cercana o un estudio hidrológico. C = 1,0 corresponde a una cubierta impermeable (metálica).</div>
+    </div>
+    <div class="panel">
+      <h3>3 · Planta del techo — canaletas, bajadas y evacuación aérea</h3>
+      <div class="al-web al-barra" style="display:flex;gap:.4rem;flex-wrap:wrap;align-items:center;margin-bottom:.5rem">
+        <span style="font-size:.9rem">Clic en la planta:</span>
+        <button type="button" class="al-modo" data-m="baj">⬤ Bajada</button>
+        <button type="button" class="al-modo" data-m="proh">✕ Prohibido bajar</button>
+        <button type="button" class="al-modo" data-m="col">⟿ Colector aéreo</button>
+        <button type="button" class="al-modo" data-m="del">⌫ Quitar colector</button>
+        <span id="al_colMsg" style="font-size:.88rem;color:#b45309"></span>
+      </div>
+      <div id="al_planta" style="overflow-x:auto"></div>
+      <div class="note al-web">Bajada: clic sobre una canaleta, en un eje de marco (otro clic la quita). Prohibido: marca ejes donde no puede ir bajada (portones, accesos). Colector aéreo: clic en la salida de una canaleta y luego en cada eje por donde pasa; doble clic termina. Debe terminar en una bajada, en un muro exterior (baja por fachada) o sobre otro colector.</div>
+      <div id="al_corteWrap" style="margin-top:.6rem"><div id="al_esq"></div></div>
+    </div>
+    <div class="panel">
+      <h3>4 · Canaletas</h3>
+      <div class="field-grid"><div class="field"><label>Bordo libre mínimo (mm)</label><input type="text" inputmode="decimal" id="al_bl" value="${esc(st.bl)}" placeholder="criterio del proyectista"></div></div>
+      <div id="al_can" style="overflow-x:auto"></div>
+    </div>
+    <div class="panel">
+      <h3>5 · Bajadas</h3>
+      <div class="field-grid"><div class="field"><label>Llenado de la bajada rs (–)</label><select id="al_rs"><option value="1/3"${st.rs === '1/3' ? ' selected' : ''}>1/3 — máximo (ASPE)</option><option value="7/24"${st.rs === '7/24' ? ' selected' : ''}>7/24 (NSPC)</option><option value="1/4"${st.rs === '1/4' ? ' selected' : ''}>1/4 (Dawson y Kalinske)</option></select></div></div>
+      <div id="al_baj" style="overflow-x:auto"></div>
+    </div>
+    <div class="panel">
+      <h3>6 · Evacuación aérea (colectores colgados)</h3>
+      <div class="field-grid">
+        <div class="field"><label>Separación bajo el alero al inicio del colector (m)</label><input type="text" inputmode="decimal" id="al_sep" value="${esc(st.sep)}"></div>
+        <div class="field"><label>Altura libre mínima requerida bajo el colector (m)</label><input type="text" inputmode="decimal" id="al_hlib" value="${esc(st.hlib)}" placeholder="vacío: no se verifica"></div>
+        <div class="field"><label>Llenado máximo del colector y/D (–)</label><select id="al_fyD"><option value="0.5"${st.fyD === '0.5' ? ' selected' : ''}>0,50</option><option value="0.75"${st.fyD === '0.75' ? ' selected' : ''}>0,75</option><option value="0.94"${st.fyD === '0.94' ? ' selected' : ''}>0,94 (caudal máximo de Manning)</option></select></div>
+      </div>
+      <div id="al_col" style="overflow-x:auto"></div>
+    </div>
+    <div class="panel">
+      <h3>7 · Pozos de infiltración con cubos de drenaje</h3>
+      <div id="al_poz" style="overflow-x:auto"></div>
+    </div>
+    </div>
+    <div id="al_errores"></div>
+    <div class="panel"><h3>Notas</h3><div id="al_not"></div></div>
+    <div id="printSheetCompleto"></div><div id="printSheetResumen"></div>`;
+  const $ = id => document.getElementById(id);
+  const root = $('al_root');
+  $('al_n').value = String(st.naves.length);
+
+  function guardar() {
+    try { localStorage.setItem(AL_LS, JSON.stringify(st)); } catch (e) {}
+  }
+  function dibujarNaves() {
+    const g = alGeometria(st), nE = g.nE;
+    const opE = v => Array.from({ length: nE }, (_, j) => `<option value="${j + 1}"${+v === j + 1 ? ' selected' : ''}>${j + 1}</option>`).join('');
+    $('al_naves').innerHTML = `<table class="results"><tr><th>Nave</th><th>Luz (m)</th><th>Techo</th><th>Alero/h izq. (m)</th><th>Cumbrera/h der. (m)</th><th>Desde eje</th><th>Hasta eje</th></tr>
+      ${st.naves.map((s, k) => `<tr><td>${k + 1} (${g.letra(k)}–${g.letra(k + 1)})</td>
+        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="L" value="${esc(s.L)}" style="width:3.3rem"></td>
+        <td><select data-nv="${k}" data-p="tipo" style="min-width:7.2rem"><option value="D"${s.tipo === 'D' ? ' selected' : ''}>Dos aguas</option><option value="U"${s.tipo === 'U' ? ' selected' : ''}>Una agua</option></select></td>
+        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="a" value="${esc(s.a)}" style="width:3.3rem"></td>
+        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="b" value="${esc(s.b)}" style="width:3.3rem"></td>
+        <td><select data-nv="${k}" data-p="d" style="width:4rem">${opE(s.d)}</select></td>
+        <td><select data-nv="${k}" data-p="h" style="width:4rem">${opE(s.h)}</select></td></tr>`).join('')}</table>
+      <div class="note al-web">Dos aguas: altura de alero y de cumbrera (cumbrera al centro). Una agua: altura en el eje izquierdo y en el derecho; desagua hacia el lado más bajo. «Desde / hasta eje» permite naves de distinto largo y desfasadas sobre la misma grilla de marcos.</div>`;
+    $('al_naves').querySelectorAll('[data-nv]').forEach(el => {
+      const f = () => { const s = st.naves[+el.dataset.nv], p = el.dataset.p; s[p] = (p === 'tipo') ? el.value : String(el.value).replace(',', '.'); recalc(); if (p === 'd' || p === 'h') {} };
+      el.addEventListener('input', f); el.addEventListener('change', f);
+    });
+  }
+  // ---- planta (SVG interactivo): ejes de marco en horizontal, ejes longitudinales en vertical ----
+  function planta(g, R) {
+    const W = 900, padL = 46, padR = 26, padT = 34, padB = 60;
+    const Ltot = g.Y[g.Y.length - 1] || 1, Btot = g.X[g.X.length - 1] || 1;
+    const sc = Math.min((W - padL - padR) / Ltot, 420 / Btot);
+    const H = padT + padB + Btot * sc;
+    const px = y => padL + y * sc, py = x => padT + x * sc;
+    let s = `<svg id="al_svgPlanta" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="width:100%;height:auto;max-width:${W}px;background:#fff;cursor:crosshair;user-select:none" xmlns="http://www.w3.org/2000/svg" font-family="Arial" font-size="11">`;
+    s += `<defs><marker id="al_fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker>
+      <marker id="al_flC" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ea580c"/></marker></defs>`;
+    // naves (techo)
+    g.naves.forEach((n, k) => {
+      if (!(n.L > 0) || n.h <= n.d) return;
+      const x0 = px(g.Y[n.d]), x1 = px(g.Y[n.h]), y0 = py(g.X[k]), y1 = py(g.X[k + 1]);
+      s += `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="#f1f5f9" stroke="#334155" stroke-width="1.2"/>`;
+      const xm = (x0 + x1) / 2;
+      if (n.tipo === 'D') {
+        const yc = (y0 + y1) / 2;
+        s += `<line x1="${x0}" y1="${yc}" x2="${x1}" y2="${yc}" stroke="#334155" stroke-dasharray="8 4" stroke-width="1"/>`;
+        [0.25, 0.5, 0.75].forEach(f => { const xx = x0 + (x1 - x0) * f; s += `<line x1="${xx}" y1="${yc - 6}" x2="${xx}" y2="${y0 + 8}" stroke="#64748b" marker-end="url(#al_fl)"/><line x1="${xx}" y1="${yc + 6}" x2="${xx}" y2="${y1 - 8}" stroke="#64748b" marker-end="url(#al_fl)"/>`; });
+        s += `<text x="${xm}" y="${yc - 8}" text-anchor="middle" fill="#334155" font-size="10">Nave ${k + 1} · i = ${n2(n.pend * 100, 1)} %</text>`;
+      } else {
+        const haciaIzq = n.dIzq;
+        [0.25, 0.5, 0.75].forEach(f => { const xx = x0 + (x1 - x0) * f; s += haciaIzq ? `<line x1="${xx}" y1="${y1 - 8}" x2="${xx}" y2="${y0 + 8}" stroke="#64748b" marker-end="url(#al_fl)"/>` : `<line x1="${xx}" y1="${y0 + 8}" x2="${xx}" y2="${y1 - 8}" stroke="#64748b" marker-end="url(#al_fl)"/>`; });
+        s += `<text x="${xm}" y="${(y0 + y1) / 2 - 6}" text-anchor="middle" fill="#334155" font-size="10">Nave ${k + 1} · una agua · i = ${n2(n.pend * 100, 1)} %</text>`;
+      }
+    });
+    // ejes
+    g.Y.forEach((y, j) => { s += `<line x1="${px(y)}" y1="${padT - 14}" x2="${px(y)}" y2="${H - padB + 10}" stroke="#94a3b8" stroke-width=".6" stroke-dasharray="2 3"/><circle cx="${px(y)}" cy="${padT - 22}" r="8" fill="#fff" stroke="#475569"/><text x="${px(y)}" y="${padT - 18.5}" text-anchor="middle" font-size="10" fill="#0f172a">${j + 1}</text>`; });
+    g.X.forEach((x, k) => { s += `<line x1="${padL - 14}" y1="${py(x)}" x2="${W - padR + 6}" y2="${py(x)}" stroke="#94a3b8" stroke-width=".6" stroke-dasharray="2 3"/><circle cx="${padL - 26}" cy="${py(x)}" r="8" fill="#fff" stroke="#475569"/><text x="${padL - 26}" y="${py(x) + 3.5}" text-anchor="middle" font-size="10" fill="#0f172a">${g.letra(k)}</text>`; });
+    // cotas de vanos
+    g.Y.slice(1).forEach((y, j) => { const a = px(g.Y[j]), b = px(y); s += `<text x="${(a + b) / 2}" y="${H - padB + 22}" text-anchor="middle" font-size="9.5" fill="#475569">${n2(y - g.Y[j], 2)}</text>`; });
+    // canaletas (tramos corridos) con flechas de pendiente hacia las salidas
+    const off = { V: 0, I: -4, D: 4 };
+    R.tramos.forEach(t => {
+      const r = t.r, yy = py(g.X[r.k]) + off[r.lado];
+      s += `<line x1="${px(g.Y[r.a])}" y1="${yy}" x2="${px(g.Y[r.b])}" y2="${yy}" stroke="${AL_COLOR[r.tipo]}" stroke-width="5" stroke-linecap="butt" opacity=".85"/>`;
+      t.piezas.forEach(p => {
+        const xo = px(g.Y[p.j]);
+        if (p.Lm > 0.01) s += `<line x1="${px(p.y0) + 3}" y1="${yy - 9}" x2="${xo - 6}" y2="${yy - 9}" stroke="#0f766e" stroke-width=".9" marker-end="url(#al_fl)"/>`;
+        if (p.Lp > 0.01) s += `<line x1="${px(p.y1) - 3}" y1="${yy - 9}" x2="${xo + 6}" y2="${yy - 9}" stroke="#0f766e" stroke-width=".9" marker-end="url(#al_fl)"/>`;
+        if (t.piezas.length > 1 || true) { [p.y0, p.y1].forEach(yd => { if (yd > g.Y[r.a] + 0.01 && yd < g.Y[r.b] - 0.01) s += `<line x1="${px(yd)}" y1="${yy - 13}" x2="${px(yd)}" y2="${yy + 4}" stroke="#0f766e" stroke-width="1.4"/>`; }); }
+      });
+      if (!t.outs.length) s += `<text x="${(px(g.Y[r.a]) + px(g.Y[r.b])) / 2}" y="${yy + 15}" text-anchor="middle" font-size="10" fill="#dc2626">sin bajada</text>`;
+    });
+    // colectores
+    const P = key => { const [k, j] = key.split('|').map(Number); return [px(g.Y[j]), py(g.X[k])]; };
+    const dibCol = (pts, color, i) => {
+      if (pts.length < 1) return '';
+      let d = '', prev = null;
+      pts.forEach(key => { const [x, y] = P(key); if (!prev) d += `M${x},${y}`; else { d += ` L${x},${prev[1]} L${x},${y}`; } prev = [x, y]; });
+      const [xf, yf] = P(pts[pts.length - 1]);
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2.4" stroke-dasharray="7 3" ${pts.length > 1 ? 'marker-end="url(#al_flC)"' : ''}/>` + (i != null ? `<text x="${P(pts[0])[0] + 6}" y="${P(pts[0])[1] + 14}" font-size="10" fill="${color}" font-weight="bold">C${i + 1}</text>` : '') + (pts.length === 1 ? `<circle cx="${xf}" cy="${yf}" r="4" fill="${color}"/>` : '');
+    };
+    st.col.forEach((c, i) => { s += dibCol(c.pts || [], '#ea580c', i); });
+    if (colNuevo) s += dibCol(colNuevo, '#f59e0b');
+    // prohibidos y bajadas
+    st.proh.forEach(key => { const [x, y] = P(key); s += `<path d="M${x - 6},${y - 6} L${x + 6},${y + 6} M${x + 6},${y - 6} L${x - 6},${y + 6}" stroke="#dc2626" stroke-width="2.2"/>`; });
+    R.bajadas.forEach((b, i) => { const [x, y] = P(b.key); s += `<circle cx="${x}" cy="${y}" r="7" fill="${b.fachada ? '#fff' : '#0f172a'}" stroke="#0f172a" stroke-width="2"/><text x="${x + 9}" y="${y - 8}" font-size="10" font-weight="bold" fill="#0f172a">B${i + 1}</text>`; });
+    // leyenda
+    const ly = H - 12;
+    s += `<g font-size="10" fill="#334155">`;
+    let lx = padL;
+    [['V', 'Limahoya'], ['A', 'Alero exterior'], ['M', 'Junto a muro']].forEach(([t, nm]) => { s += `<line x1="${lx}" y1="${ly - 3}" x2="${lx + 22}" y2="${ly - 3}" stroke="${AL_COLOR[t]}" stroke-width="5"/><text x="${lx + 27}" y="${ly}">${nm}</text>`; lx += 40 + nm.length * 5.6; });
+    s += `<circle cx="${lx + 6}" cy="${ly - 3}" r="5" fill="#0f172a"/><text x="${lx + 15}" y="${ly}">Bajada</text>`; lx += 64;
+    s += `<circle cx="${lx + 6}" cy="${ly - 3}" r="5" fill="#fff" stroke="#0f172a" stroke-width="1.6"/><text x="${lx + 15}" y="${ly}">Bajada por fachada</text>`; lx += 120;
+    s += `<line x1="${lx}" y1="${ly - 3}" x2="${lx + 22}" y2="${ly - 3}" stroke="#ea580c" stroke-width="2.4" stroke-dasharray="7 3"/><text x="${lx + 27}" y="${ly}">Colector aéreo</text>`; lx += 108;
+    s += `<path d="M${lx},${ly - 8} L${lx + 10},${ly + 2} M${lx + 10},${ly - 8} L${lx},${ly + 2}" stroke="#dc2626" stroke-width="2"/><text x="${lx + 15}" y="${ly}">Prohibido</text>`; lx += 72;
+    s += `<line x1="${lx}" y1="${ly - 8}" x2="${lx}" y2="${ly + 2}" stroke="#0f766e" stroke-width="1.6"/><text x="${lx + 5}" y="${ly}">Divisoria</text>`;
+    s += `</g></svg>`;
+    $('al_planta').innerHTML = s;
+    const svg = $('al_svgPlanta');
+    const nodo = ev => {
+      const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+      const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+      let best = null, bd = 1e9;
+      g.Y.forEach((y, j) => g.X.forEach((x, k) => { const d = Math.hypot(px(y) - p.x, py(x) - p.y); if (d < bd) { bd = d; best = k + '|' + j; } }));
+      return bd < 18 ? best : null;
+    };
+    const enCanaleta = key => { const [k, j] = key.split('|').map(Number); return g.runs.some(r => r.k === k && j >= r.a && j <= r.b); };
+    svg.addEventListener('click', ev => {
+      const key = nodo(ev); if (!key) return;
+      const tg = (arr, v) => { const i = arr.indexOf(v); if (i >= 0) arr.splice(i, 1); else arr.push(v); };
+      if (modo === 'baj') {
+        if (st.proh.includes(key)) { msg('En ese eje está prohibido bajar.'); return; }
+        const sirve = enCanaleta(key) || st.col.some(c => c.pts && c.pts[c.pts.length - 1] === key);
+        if (!sirve && !st.baj.includes(key)) { msg('La bajada debe ir sobre una canaleta o al final de un colector.'); return; }
+        tg(st.baj, key); msg('');
+      } else if (modo === 'proh') { tg(st.proh, key); st.baj = st.baj.filter(b => b !== key); msg(''); }
+      else if (modo === 'del') { const n0 = st.col.length; st.col = st.col.filter(c => !(c.pts || []).includes(key)); msg(n0 === st.col.length ? 'No hay colector en ese punto.' : ''); }
+      else if (modo === 'col') {
+        if (!colNuevo) { if (!enCanaleta(key)) { msg('El colector debe empezar en la salida de una canaleta.'); return; } colNuevo = [key]; msg('Siga con clic en cada eje; doble clic termina. Esc cancela.'); }
+        else if (colNuevo[colNuevo.length - 1] !== key) colNuevo.push(key);
+      }
+      recalc();
+    });
+    svg.addEventListener('dblclick', ev => { if (modo !== 'col' || !colNuevo) return; ev.preventDefault(); terminarCol(); });
+  }
+  function terminarCol() {
+    if (colNuevo && colNuevo.length > 1) {
+      const fin = colNuevo[colNuevo.length - 1];
+      if (st.proh.includes(fin)) { msg('El colector termina en un eje prohibido para bajar.'); }
+      const prev = st.col[st.col.length - 1] || {};
+      st.col.push({ pts: colNuevo, D: prev.D || '', i: prev.i || '', mat: prev.mat || 'PVC' });
+      msg('');
+    } else msg('');
+    colNuevo = null; recalc();
+  }
+  function msg(t) { const m = $('al_colMsg'); if (m) m.textContent = t; }
+  document.addEventListener('keydown', function alEsc(e) { if (!root.isConnected) { document.removeEventListener('keydown', alEsc); return; } if (e.key === 'Escape' && colNuevo) { colNuevo = null; msg(''); recalc(); } if (e.key === 'Enter' && colNuevo) terminarCol(); });
+  container.querySelectorAll('.al-modo').forEach(b => b.addEventListener('click', () => { if (colNuevo && b.dataset.m !== 'col') { colNuevo = null; } modo = b.dataset.m; marcarModo(); recalc(); }));
+  function marcarModo() { container.querySelectorAll('.al-modo').forEach(b => { const on = b.dataset.m === modo; b.style.cssText = `padding:.3rem .7rem;border-radius:6px;border:1px solid ${on ? '#0060c1' : '#cbd5e1'};background:${on ? '#0060c1' : '#fff'};color:${on ? '#fff' : '#0f172a'};cursor:pointer;font-size:.88rem`; }); }
+  // corte transversal (esquema flotante)
+  function corte(g) {
+    const W = 520, H = 200, pad = 30;
+    const Btot = g.X[g.X.length - 1] || 1, Hm = Math.max(...g.naves.map(n => Math.max(n.a, n.b)).filter(isFinite), 1);
+    const sc = Math.min((W - 2 * pad) / Btot, (H - 2 * pad - 10) / Hm);
+    const px = x => pad + x * sc, py = z => H - pad - z * sc;
+    let s = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="width:100%;height:auto;max-width:520px;background:#fff" xmlns="http://www.w3.org/2000/svg" font-family="Arial" font-size="10">`;
+    s += `<line x1="${pad - 10}" y1="${py(0)}" x2="${W - pad + 10}" y2="${py(0)}" stroke="#334155"/>`;
+    g.naves.forEach((n, k) => {
+      const x0 = g.X[k], x1 = g.X[k + 1];
+      const zI = n.tipo === 'D' ? n.a : n.a, zD = n.tipo === 'D' ? n.a : n.b;
+      s += `<line x1="${px(x0)}" y1="${py(0)}" x2="${px(x0)}" y2="${py(zI)}" stroke="#0f172a" stroke-width="1.6"/><line x1="${px(x1)}" y1="${py(0)}" x2="${px(x1)}" y2="${py(zD)}" stroke="#0f172a" stroke-width="1.6"/>`;
+      s += n.tipo === 'D' ? `<polyline points="${px(x0)},${py(zI)} ${px((x0 + x1) / 2)},${py(n.b)} ${px(x1)},${py(zD)}" fill="none" stroke="#0f172a" stroke-width="2"/>` : `<line x1="${px(x0)}" y1="${py(zI)}" x2="${px(x1)}" y2="${py(zD)}" stroke="#0f172a" stroke-width="2"/>`;
+      s += `<text x="${px((x0 + x1) / 2)}" y="${py(0) + 14}" text-anchor="middle">Nave ${k + 1}: ${n2(n.L, 2)} m</text>`;
+    });
+    g.X.forEach((x, k) => { s += `<text x="${px(x)}" y="${H - 4}" text-anchor="middle" font-weight="bold">${g.letra(k)}</text>`; });
+    const vistos = new Set();
+    g.runs.forEach(r => { const key = r.k + r.lado + r.tipo; if (vistos.has(key)) return; vistos.add(key);
+      const dx = r.lado === 'I' ? -6 : r.lado === 'D' ? 6 : 0;
+      s += `<rect x="${px(g.X[r.k]) + dx - 5}" y="${py(r.h) - 2}" width="10" height="7" fill="${AL_COLOR[r.tipo]}"/>`; });
+    s += `</svg>`;
+    $('al_esq').innerHTML = s;
+  }
+  function tablas(g, R) {
+    const cant = R.tramos.map(t => {
+      const r = t.r, cp = st.can[r.id] = st.can[r.id] || {};
+      const Lr = g.Y[r.b] - g.Y[r.a];
+      const Lmax = t.piezas.reduce((m, p) => Math.max(m, p.Lm, p.Lp), 0);
+      const Qmax = t.piezas.reduce((m, p) => Math.max(m, p.Qm || 0, p.Qp || 0), 0);
+      return `<tr><td><b>${r.id}</b></td><td><span style="display:inline-block;width:10px;height:10px;background:${AL_COLOR[r.tipo]};margin-right:4px"></span>${{ V: 'Limahoya', A: 'Alero', M: 'Junto a muro' }[r.tipo]}</td>
+        <td>${n2(Lr, 2)}</td><td>${n2(r.ancho, 2)}</td><td>${t.outs.length ? t.outs.map(j => g.letra(r.k) + '-' + (j + 1)).join(', ') : '<span style="color:#dc2626">—</span>'}</td>
+        <td>${n2(Lmax, 2)}</td><td>${n2(t.piezas.reduce((a, p) => a + p.A, 0), 1)}</td><td>${R.hayI ? n2(Qmax, 2) : '—'}</td></tr>`;
+    }).join('');
+    const cans = R.tramos.map(t => {
+      const r = t.r, cp = st.can[r.id] = st.can[r.id] || {};
+      const Qmax = t.piezas.reduce((m, p) => Math.max(m, p.Qm || 0, p.Qp || 0), 0);
+      const mat = AL_NMAT[cp.mat] ? cp.mat : 'AG', forma = cp.forma === 'S' || cp.forma === 'C' ? cp.forma : 'R';
+      const b = parseFloat(cp.b) / 1000, h = parseFloat(cp.h) / 1000, iP = parseFloat(cp.i), bl = (parseFloat(st.bl) || 0) / 1000;
+      const cat = forma === 'C' ? AL_MARLEY[+cp.cat || 0] : null;
+      const cap = cat ? { Q: NaN } : alCapCanaleta(forma, b, h, bl, iP, AL_NMAT[mat].n);
+      let est = '—';
+      if (cat) {
+        // salida con aporte por ambos lados → capacidad «centro»; por un solo lado → «extremo»
+        let u = 0; t.piezas.forEach(pz => { const dos = pz.Lm > 0.01 && pz.Lp > 0.01; u = Math.max(u, dos ? (pz.Qm + pz.Qp) / cat[3] : Math.max(pz.Qm, pz.Qp) / cat[2]); });
+        cap.cat = cat; cap.u = u;
+        if (R.hayI && t.piezas.length) est = `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`;
+      } else {
+        // capacidad por lado de cada salida: EN 12056-3 (SR 620) con el largo de drenaje de ese lado; con pendiente, además Manning; manda la menor
+        const QM = iP > 0 && isFinite(cap.Q) ? cap.Q : Infinity;
+        let u = 0, Qgob = Infinity, av = '', met = '';
+        t.piezas.forEach(pz => [[pz.Lm, pz.Qm], [pz.Lp, pz.Qp]].forEach(([Ls, Qs]) => {
+          if (!(Ls > 0.01)) return;
+          const en = alCapEN(forma, r.tipo, b * 1000, h * 1000, Ls * 1000, iP);
+          if (en.aviso) av = en.aviso;
+          const Qc = Math.min(isFinite(en.Q) ? en.Q : Infinity, QM);
+          if (!isFinite(Qc)) return;
+          if (Qc < Qgob) { Qgob = Qc; met = Qc === QM ? 'Manning' : 'EN'; cap.en = en; }
+          if (isFinite(Qs)) u = Math.max(u, Qs / Qc);
+        }));
+        cap.Qgob = isFinite(Qgob) ? Qgob : NaN; cap.met = met; cap.u = u;
+        if (av) est = `<span style="color:#dc2626">${av}</span>`;
+        else if (isFinite(cap.Qgob) && R.hayI) est = `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`;
+        if (iP > 10) est += ' <span style="color:#b45309">(i > 10 ‰)</span>';
+      }
+      t.cap = cap; t.Qmax = Qmax; t.mat = mat; t.forma = forma;
+      return `<tr><td><b>${r.id}</b></td><td>${R.hayI ? n2(Qmax, 2) : '—'}</td>
+        <td><select data-can="${esc(r.id)}" data-p="mat" style="width:5.8rem"${cat ? ' disabled' : ''}>${[['AG', 'Acero galv.'], ['AP', 'Acero prep.'], ['PVC', 'PVC']].map(([k, t]) => `<option value="${k}"${mat === k ? ' selected' : ''}>${t}</option>`).join('')}</select></td>
+        <td><select data-can="${esc(r.id)}" data-p="forma" style="width:6.2rem"><option value="R"${forma === 'R' ? ' selected' : ''}>Rect.</option><option value="S"${forma === 'S' ? ' selected' : ''}>Semicirc.</option><option value="C"${forma === 'C' ? ' selected' : ''}>Catálogo</option></select></td>
+        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="b" value="${esc(cat ? '' : (cp.b || ''))}" style="width:3.3rem"${cat ? ' disabled' : ''}></td>
+        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="h" value="${esc(forma !== 'R' ? '' : (cp.h || ''))}" style="width:3.3rem"${forma === 'S' ? ' disabled placeholder="b/2"' : cat ? ' disabled' : ''}></td>
+        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="i" value="${esc(cat ? '' : (cp.i || ''))}" style="width:3.3rem"${cat ? ' disabled' : ''}></td>
+        <td>${cat ? `${n2(cat[2], 2)} / ${n2(cat[3], 2)}` : isFinite(cap.Qgob) ? `${n2(cap.Qgob, 2)} <span style="font-size:.75rem;color:#64748b">${cap.met}</span>` : '—'}</td><td>${est}</td></tr>${cat ? `<tr><td></td><td colspan="8" style="white-space:normal">Perfil Marley Alutec: <select data-can="${esc(r.id)}" data-p="cat" style="width:30rem;max-width:100%">${AL_MARLEY.map((m, i) => `<option value="${i}"${(+cp.cat || 0) === i ? ' selected' : ''}>${esc(m[0])} · bajada ${esc(m[1])} · ${vtTxt(m[2], 2)} / ${vtTxt(m[3], 2)} L/s</option>`).join('')}</select></td></tr>` : ''}`;
+    }).join('');
+    $('al_can').innerHTML = R.tramos.length ? `<table class="results"><tr><th>Canaleta</th><th>Tipo</th><th>L (m)</th><th>B trib. (m)</th><th>Salidas</th><th>Lmáx (m)</th><th>A (m²)</th><th>Qmáx (L/s)</th></tr>${cant}</table>
+      <table class="results" style="margin-top:.6rem"><tr><th>Canaleta</th><th>Qmáx (L/s)</th><th>Material</th><th>Forma</th><th>b (mm)</th><th>h (mm)</th><th>i (‰)</th><th>Qc (L/s)</th><th>Uso</th></tr>${cans}</table>
+      <div class="note al-web">L: largo de la canaleta. B trib.: ancho tributario del faldón en planta. Lmáx: mayor recorrido del agua hasta una salida. A: área tributaria. Qmáx: mayor caudal que llega a una salida por un lado. b, h: ancho y alto de la sección (semicircular: b = diámetro). i: pendiente longitudinal. Qc: capacidad de la canaleta según UNE-EN 12056-3 (expresiones de HR Wallingford SR 620), con el largo de drenaje de cada lado de la salida y la revancha de la Tabla 5 en limahoyas y canaletas junto a muro; si tiene pendiente, también Manning con altura de agua h − bordo libre, y manda la menor (EN o Manning, indicado al lado); con perfil de catálogo, capacidad del fabricante con salida en el extremo / al centro (canaleta horizontal). Uso: Qmáx / Qc. Nombre: eje longitudinal · lado (i: nave izquierda, d: nave derecha; sin lado: limahoya) · ejes de marco. Las divisorias quedan a medio camino entre salidas consecutivas. Manning supone flujo uniforme con el caudal total que llega a la salida (no considera el flujo espacialmente variado); por eso se compara con EN 12056-3 y manda la menor. Pendiente máxima recomendada: 10 ‰ (SR 620, p. 17).</div>` : '<div class="note">No hay canaletas: revise la geometría.</div>';
+    $('al_can').querySelectorAll('[data-can]').forEach(el => { const f = () => { (st.can[el.dataset.can] = st.can[el.dataset.can] || {})[el.dataset.p] = String(el.value).replace(',', '.'); guardar(); }; el.addEventListener('change', () => { f(); recalc(); }); });
+    const notasB = new Set();
+    $('al_baj').innerHTML = R.bajadas.length ? `<table class="results"><tr><th>Bajada</th><th>Eje</th><th>Canaletas</th><th>Colectores</th><th>A (m²)</th><th>Q (L/s)</th></tr>
+      ${R.bajadas.map((b, i) => `<tr><td><b>B${i + 1}</b></td><td>${b.nombre}${b.fachada ? ' (fachada)' : ''}</td><td>${b.runs.join(', ') || '—'}</td><td>${b.llegan.map(c => 'C' + c).join(', ') || '—'}</td><td>${n2(b.A, 1)}</td><td>${R.hayI ? n2(b.Q, 2) : '—'}</td></tr>`).join('')}</table>
+      <table class="results" style="margin-top:.6rem"><tr><th>Bajada</th><th>Q (L/s)</th><th>Material</th><th>Di (mm)</th><th>Qadm (L/s)</th><th>Uso</th></tr>
+      ${R.bajadas.map((b, i) => { const bp = st.bajp[b.key] = st.bajp[b.key] || {}; const mat = bp.mat === 'FF' ? 'FF' : 'PVC';
+        const cap = alCapBajada(mat, parseFloat(bp.D), st.rs); if (cap.nota) notasB.add(cap.nota);
+        const est = cap.fuera ? '<span style="color:#dc2626">Di fuera de la tabla (51 a 305 mm)</span>' : isFinite(cap.Q) && R.hayI ? (u => `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`)(b.Q / cap.Q) : '—';
+        b.cap = cap; b.mat = mat;
+        return `<tr><td><b>B${i + 1}</b></td><td>${R.hayI ? n2(b.Q, 2) : '—'}</td>
+          <td><select data-baj="${b.key}" data-p="mat"><option value="PVC"${mat === 'PVC' ? ' selected' : ''}>PVC</option><option value="FF"${mat === 'FF' ? ' selected' : ''}>Fierro fundido / acero</option></select></td>
+          <td><input type="text" inputmode="decimal" data-baj="${b.key}" data-p="D" value="${esc(bp.D || '')}" style="width:3.3rem"></td>
+          <td>${isFinite(cap.Q) ? n2(cap.Q, 2) : '—'}</td><td>${est}</td></tr>`; }).join('')}</table>
+      <div class="note al-web">Qadm: capacidad del tubo vertical según IAPMO/ASPE White Paper 2-2024, Tabla 2.2 (ecuación de NBS Monograph 31), para el llenado rs elegido, interpolada en escala logarítmica entre los diámetros de la tabla (2 a 12 pulgadas). Di: diámetro interior. Sección circular.${[...notasB].map(t => ' ' + t + '.').join('')}</div>` : '<div class="note">Aún no hay bajadas: póngalas con clic en la planta.</div>';
+    $('al_baj').querySelectorAll('[data-baj]').forEach(el => el.addEventListener('change', () => { (st.bajp[el.dataset.baj] = st.bajp[el.dataset.baj] || {})[el.dataset.p] = String(el.value).replace(',', '.'); recalc(); }));
+    const sep = parseFloat(String(st.sep).replace(',', '.')) || 0, hlib = parseFloat(String(st.hlib).replace(',', '.'));
+    $('al_col').innerHTML = R.cols.length ? `<table class="results"><tr><th>Colector</th><th>Recorrido</th><th>Destino</th><th>L (m)</th><th>Q (L/s)</th></tr>
+      ${R.cols.map(cc => { const rec = cc.pts.map(key => { const [k, j] = key.split('|').map(Number); return g.letra(k) + '-' + (j + 1); }).join(' → ');
+        return `<tr><td><b>C${cc.i + 1}</b></td><td>${rec}</td><td>${{ bajada: 'bajada', colector: 'otro colector', fachada: 'fachada' }[cc.destino] || '<span style="color:#dc2626">sin destino</span>'}</td><td>${n2(cc.L, 2)}</td><td>${R.hayI ? n2(cc.Q, 2) : '—'}</td></tr>`; }).join('')}</table>
+      <table class="results" style="margin-top:.6rem"><tr><th>Colector</th><th>Material</th><th>Di (mm)</th><th>i (‰)</th><th>Δz (m)</th><th>z ext. (m)</th><th>H libre</th><th>Qc (L/s)</th><th>Uso</th></tr>
+      ${R.cols.map(cc => {
+        const c = cc.c, [k0] = (cc.pts[0] || '0|0').split('|').map(Number);
+        const hAl = Math.min(...g.runs.filter(r => r.k === k0).map(r => r.h));
+        const zFin = isFinite(cc.dz) && isFinite(hAl) ? hAl - sep - cc.dz : NaN;
+        const ok = isFinite(hlib) && isFinite(zFin) ? (zFin >= hlib ? '<span style="color:#15803d">cumple</span>' : '<span style="color:#dc2626">no cumple</span>') : '—';
+        const mat = AL_NMAT[c.mat] && ['PVC', 'AS', 'FG'].includes(c.mat) ? c.mat : 'PVC', Dm = parseFloat(c.D) / 1000, fyD = parseFloat(st.fyD) || 0.5;
+        const sg = alSegmento(Dm / 2, fyD * Dm), Qc = alManning(sg.A, sg.P, AL_NMAT[mat].n, parseFloat(c.i) / 1000);
+        const est = isFinite(Qc) && R.hayI ? (u => `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`)(cc.Q / Qc) : '—';
+        cc.Qc = Qc; cc.mat = mat;
+        return `<tr><td><b>C${cc.i + 1}</b></td>
+          <td><select data-col="${cc.i}" data-p="mat">${['PVC', 'AS', 'FG'].map(k => `<option value="${k}"${mat === k ? ' selected' : ''}>${AL_NMAT[k].txt}</option>`).join('')}</select></td>
+          <td><input type="text" inputmode="decimal" data-col="${cc.i}" data-p="D" value="${esc(c.D || '')}" style="width:3.3rem"></td>
+          <td><input type="text" inputmode="decimal" data-col="${cc.i}" data-p="i" value="${esc(c.i || '')}" style="width:3.3rem"></td>
+          <td>${n2(cc.dz, 3)}</td><td>${n2(zFin, 2)}</td><td>${ok}</td><td>${isFinite(Qc) ? n2(Qc, 2) : '—'}</td><td>${est}</td></tr>`; }).join('')}</table>
+      <div class="note al-web">Di: diámetro interior. Δz: desnivel = L × i. z extremo: altura del extremo bajo = altura del alero de la canaleta de origen − separación − Δz; se compara con la altura libre requerida (H libre). Qc: capacidad por Manning a sección parcialmente llena con el llenado y/D elegido. Fachada: el colector llega a un muro exterior y baja por fachada.</div>` : '<div class="note">Sin colectores aéreos. Use «⟿ Colector aéreo» en la planta.</div>';
+    $('al_col').querySelectorAll('[data-col]').forEach(el => { const f = () => { st.col[+el.dataset.col][el.dataset.p] = String(el.value).replace(',', '.'); guardar(); recalc(); }; el.addEventListener('change', f); });
+    container.querySelectorAll('.al-pend').forEach(td => { td.style.color = '#b45309'; td.style.fontSize = '.85rem'; });
+  }
+  // 7 · pozos de infiltración con cubos de drenaje (Guía MINVU 1996, §4.2.3)
+  function pozos(g, R) {
+    const z = st.poz, num = v => parseFloat(String(v == null ? '' : v).replace(',', '.'));
+    const T = z.T === '5' ? '5' : '10';
+    const P24 = num(z.P24) > 0 ? num(z.P24) : (st.met === 'serviu' ? num(st.P10) : NaN);
+    const CF = num(z.CF) > 0 ? num(z.CF) : AL_CF[T];
+    const cd = {}; Object.keys(AL_PZ_CDEJ).forEach(k => { cd[k] = num(z.cd[k]); });
+    const cdOk = Object.values(cd).every(v => v > 0);
+    const f = num(z.f), p = num(z.p), napa = num(z.napa), rec = num(z.rec) >= 0 ? num(z.rec) : 0;
+    const Cs = alPzCs(z.cal, z.trat, z.mant), libre = z.forma === 'L';
+    const lluvia = P24 > 0 && CF > 0 && cdOk ? alPzLluvia(P24, CF, cd) : null;
+    const errP = [];
+    if (!(P24 > 0)) errP.push('Falta P<sub>24</sub><sup>10</sup>.');
+    else if (!String(z.P24f).trim() && !(st.met === 'serviu' && !(num(z.P24) > 0) && String(st.P10f).trim())) errP.push('Indique la fuente de P<sub>24</sub><sup>10</sup>.');
+    if (!cdOk) errP.push('Faltan coeficientes de duración.');
+    else if (!String(z.cdf).trim()) errP.push('Indique la fuente de los coeficientes de duración (los valores precargados son los del ejemplo de la Guía para Rancagua).');
+    if (!(f > 0)) errP.push('Falta la tasa de infiltración f.');
+    else if (f < 20) errP.push(`f = ${n2(f, 1)} mm/h &lt; 20 mm/h: terreno no apto para pozos de infiltración (Guía p. 168).`);
+    else if (!String(z.ff).trim()) errP.push('Indique el ensayo de infiltración de origen de f.');
+    if (!(p > 0 && p < 1)) errP.push('Porosidad del relleno no válida (debe estar entre 0 y 1).');
+    if (Cs === 0) errP.push('Agua de mala calidad sin dispositivos de tratamiento: no instalar pozo (Guía p. 172).');
+    const listo = lluvia && f >= 20 && p > 0 && p < 1 && Cs > 0;
+    // asignación de bajadas
+    const nP = z.list.length;
+    Object.keys(z.asig).forEach(k => { if (!(+z.asig[k] < nP) || !R.bajadas.some(b => b.key === k)) delete z.asig[k]; });
+    const res = z.list.map((pz, i) => {
+      const bjs = R.bajadas.map((b, ib) => ({ b, ib })).filter(o => String(z.asig[o.b.key]) === String(i));
+      const A = bjs.reduce((s, o) => s + (o.b.A || 0), 0);
+      const niv = Math.max(1, Math.min(8, Math.round(num(pz.niv)) || 1));
+      const out = { i, pz, bjs, A, niv, err: [] };
+      if (!bjs.length) { out.err.push('sin bajadas asignadas'); return out; }
+      if (!listo) return out;
+      const nx = Math.round(num(pz.nx)), ny = Math.round(num(pz.ny));
+      if (nx > 0 && ny > 0) { out.geo = alPzGeo(nx, ny, niv); out.b = alPzBalance(lluvia, R.C, A, Cs, f, out.geo, p); out.auto = false; }
+      else { const a = alPzAuto(lluvia, R.C, A, Cs, f, p, niv, libre); if (a) { out.geo = a.geo; out.b = a.b; out.auto = true; } else out.err.push(`sin solución con ${niv} niveles; aumente los niveles o use planta libre`); }
+      if (out.geo) {
+        out.fondo = rec + out.geo.H;
+        if (isFinite(napa) && napa - out.fondo < 1) out.err.push(`napa a ${n2(napa - out.fondo, 2)} m bajo el fondo (&lt; 1 m): sería pozo de inyección, fuera del alcance de esta planilla (Guía pp. 168 y 170)`);
+        if (out.b.sinVaciar) out.err.push('a las 24 h el caudal afluente aún supera la infiltración máxima: aumente la superficie de paredes');
+      }
+      return out;
+    });
+    R.poz = { T, P24, CF, cd, f, p, napa, rec, Cs, lluvia, res, errP, libre };
+    const opt = (v, cur, t) => `<option value="${v}"${String(cur) === String(v) ? ' selected' : ''}>${t}</option>`;
+    const sn = v => `<select data-pz="${v}" style="width:4.2rem">${opt('si', z[v], 'Sí')}${opt('no', z[v], 'No')}</select>`;
+    let h = `<div class="field-grid">
+      <div class="field" style="grid-column:1/-1"><label>Período de retorno de diseño (Guía p. 169)</label><select data-pz="T" style="width:100%;max-width:none;text-align:left">${opt('5', T, 'T = 5 años — aguas abajo existe una red de drenaje desarrollada')}${opt('10', T, 'T = 10 años — aguas abajo no existe una red de drenaje desarrollada')}</select></div>
+      <div class="field"><label>P<sub>24</sub><sup>10</sup>: lluvia diaria máx. de 10 años (mm)</label><input type="text" inputmode="decimal" data-pz="P24" value="${esc(z.P24)}" placeholder="${st.met === 'serviu' && num(st.P10) > 0 ? '= P10: ' + esc(st.P10) : ''}"></div>
+      <div class="field"><label>Coeficiente de frecuencia CF<sub>T</sub> (–)</label><input type="text" inputmode="decimal" data-pz="CF" value="${esc(z.CF)}" placeholder="${vtTxt(AL_CF[T], 2)}"></div>
+      <div class="field" style="grid-column:1/-1"><label>Fuente de P<sub>24</sub><sup>10</sup> y CF<sub>T</sub></label><input type="text" data-pz="P24f" value="${esc(z.P24f)}" placeholder="${st.met === 'serviu' ? 'vacío: la del panel 2' : 'Ej.: DGA 1991, estación …'}" style="width:100%;max-width:none"></div>
+    </div>
+    <div style="margin-top:.4rem;font-size:.9rem;font-weight:600">Coeficientes de duración CD (–)</div>
+    <table class="results"><tr><th>Lluvia de 1 h → t</th>${AL_PZ_TMIN.map(m => `<th>${m} min</th>`).join('')}<th>60 min</th></tr>
+      <tr><td>CD<sub>t</sub><sup>1</sup></td>${AL_PZ_TMIN.map(m => `<td><input type="text" inputmode="decimal" data-pzcd="m${m}" value="${esc(z.cd['m' + m])}" style="width:3.3rem"></td>`).join('')}<td>1,000</td></tr></table>
+    <table class="results" style="margin-top:.3rem"><tr><th>Lluvia diaria → t</th>${AL_PZ_THOR.map(hh => `<th>${hh} h</th>`).join('')}<th>24 h</th></tr>
+      <tr><td>CD<sub>t</sub><sup>24</sup></td>${AL_PZ_THOR.map(hh => `<td><input type="text" inputmode="decimal" data-pzcd="h${hh}" value="${esc(z.cd['h' + hh])}" style="width:3.1rem"></td>`).join('')}<td>1,00</td></tr></table>
+    <div class="field-grid" style="margin-top:.3rem"><div class="field" style="grid-column:1/-1"><label>Fuente de los coeficientes de duración (obligatoria)</label><input type="text" data-pz="cdf" value="${esc(z.cdf)}" placeholder="Ej.: Guía MINVU 1996, Tablas 3.1.2.3 y 3.1.2.5, ciudad …" style="width:100%;max-width:none"></div></div>
+    <div class="note al-web">Valores precargados: ejemplo de la Guía, p. 181 (Rancagua). Reemplácelos por los de la localidad del proyecto.</div>`;
+    if (lluvia) [lluvia.slice(0, 6), lluvia.slice(6)].forEach((fl, i) => { h += `<table class="results" style="margin-top:${i ? '.3' : '.5'}rem"><tr><th>Lluvia acumulada, t</th>${fl.map(r => `<th>${r.lab}</th>`).join('')}</tr><tr><td>P<sub>t</sub><sup>T</sup> (mm)</td>${fl.map(r => `<td>${n2(r.P, 1)}</td>`).join('')}</tr></table>`; });
+    h += `<div class="field-grid" style="margin-top:.6rem">
+      <div class="field"><label>Tasa de infiltración f (mm/h)</label><input type="text" inputmode="decimal" data-pz="f" value="${esc(z.f)}"></div>
+      <div class="field" style="grid-column:span 2"><label>Ensayo de origen de f</label><input type="text" data-pz="ff" value="${esc(z.ff)}" placeholder="Método del cilindro excavado, laboratorio, profundidad …" style="width:100%;max-width:none"></div>
+      <div class="field"><label>Napa: nivel máx. estacional bajo el terreno (m)</label><input type="text" inputmode="decimal" data-pz="napa" value="${esc(z.napa)}" placeholder="certificado DGA"></div>
+      <div class="field"><label>Recubrimiento sobre los cubos (m)</label><input type="text" inputmode="decimal" data-pz="rec" value="${esc(z.rec)}" placeholder="0"></div>
+      <div class="field"><label>Porosidad del relleno p (–)</label><input type="text" inputmode="decimal" data-pz="p" value="${esc(z.p)}"></div>
+      <div class="field" style="grid-column:span 2"><label>Fuente de p</label><input type="text" data-pz="pf" value="${esc(z.pf)}" style="width:100%;max-width:none"></div>
+      <div class="field"><label>Planta del pozo (diseño automático)</label><select data-pz="forma">${opt('C', z.forma, 'Compacta (lado mayor ≤ 2 × menor)')}${opt('L', z.forma, 'Libre (puede resultar zanja)')}</select></div>
+    </div>
+    <table class="results" style="margin-top:.4rem"><tr><th>¿Agua de buena calidad?</th><th>¿Tratamiento (decantador, filtro)?</th><th>¿Mantención regular?</th><th>Cs (–)</th></tr>
+      <tr><td>${sn('cal')}</td><td>${sn('trat')}</td><td>${sn('mant')}</td><td><b>${Cs === 0 ? 'No instalar pozo' : n2(Cs, 2)}</b></td></tr></table>`;
+    // asignación y pozos
+    h += `<div style="margin-top:.6rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap"><button type="button" class="btn-add" id="al_pzAdd">+ Agregar pozo</button><span class="al-web" style="font-size:.88rem;color:#475569">Asigne cada bajada a un pozo. Deje nx y ny vacíos para el diseño automático (mínimo de módulos).</span></div>`;
+    if (R.bajadas.length && nP) h += `<table class="results" style="margin-top:.4rem"><tr><th>Bajada</th><th>Eje</th><th>A (m²)</th><th>Pozo</th></tr>${R.bajadas.map((b, ib) => `<tr><td><b>B${ib + 1}</b></td><td>${b.nombre}</td><td>${n2(b.A, 1)}</td><td><select data-pza="${b.key}"><option value="">—</option>${z.list.map((_, i) => opt(i, z.asig[b.key], 'P' + (i + 1))).join('')}</select></td></tr>`).join('')}</table>`;
+    if (nP) {
+      h += `<table class="results" style="margin-top:.5rem"><tr><th>Pozo</th><th>Bajadas</th><th>A (m²)</th><th>Niveles</th><th>nx</th><th>ny</th><th>Módulos</th><th>Lx × Ly (m)</th><th>H (m)</th><th>Fondo (m)</th><th></th></tr>${res.map(o => `<tr><td><b>P${o.i + 1}</b></td><td>${o.bjs.map(x => 'B' + (x.ib + 1)).join(', ') || '—'}</td><td>${n2(o.A, 1)}</td>
+        <td><select data-pzl="${o.i}" data-p="niv">${[1, 2, 3, 4, 5, 6, 7, 8].map(n => opt(n, o.niv, n)).join('')}</select></td>
+        <td><input type="text" inputmode="numeric" data-pzl="${o.i}" data-p="nx" value="${esc(o.pz.nx || '')}" placeholder="${o.auto && o.geo ? o.geo.nx : 'auto'}" style="width:2.8rem"></td>
+        <td><input type="text" inputmode="numeric" data-pzl="${o.i}" data-p="ny" value="${esc(o.pz.ny || '')}" placeholder="${o.auto && o.geo ? o.geo.ny : 'auto'}" style="width:2.8rem"></td>
+        <td>${o.geo ? o.geo.n : '—'}</td><td>${o.geo ? n2(o.geo.Lx, 2) + ' × ' + n2(o.geo.Ly, 2) : '—'}</td><td>${o.geo ? n2(o.geo.H, 3) : '—'}</td><td>${o.geo ? n2(o.fondo, 2) : '—'}</td>
+        <td><button type="button" data-pzdel="${o.i}" title="Quitar pozo" style="border:0;background:none;color:#dc2626;cursor:pointer">✕</button></td></tr>`).join('')}</table>
+      <table class="results" style="margin-top:.5rem"><tr><th>Pozo</th><th>S (m²)</th><th>Qimáx (m³/h)</th><th>tll (h)</th><th>Vafl (m³)</th><th>Valm (m³)</th><th>Valm/p (m³)</th><th>Vpozo (m³)</th><th>Uso</th></tr>${res.map(o => {
+        const b = o.b, est = o.err.length ? `<span style="color:#dc2626">${o.err.join('; ')}</span>` : b ? `<span style="color:${b.ok ? '#15803d' : '#dc2626'}">${b.Vreq > 0 ? n2(b.Vreq / b.Vpozo * 100, 0) + ' % ' : ''}${b.ok ? 'cumple' : 'no cumple'}</span>` : '—';
+        return `<tr><td><b>P${o.i + 1}</b></td><td>${b ? n2(b.S, 2) : '—'}</td><td>${b ? n2(b.Qi, 3) : '—'}</td><td>${b ? n2(b.tll, 2) : '—'}</td><td>${b ? n2(b.Vll, 2) : '—'}</td><td>${b ? n2(b.Valm, 2) : '—'}</td><td>${b ? n2(b.Vreq, 2) : '—'}</td><td>${b ? n2(b.Vpozo, 2) : '—'}</td><td>${est}</td></tr>`; }).join('')}</table>
+      ${z.trat === 'si' && res.some(o => o.b) ? `<div class="note">Decantador previo, primera aproximación igual a la mitad del volumen de almacenamiento neto (Guía p. 174): ${res.filter(o => o.b).map(o => `P${o.i + 1}: ${n2(0.5 * o.b.Valm, 2)} m³`).join('; ')}.</div>` : ''}
+      <div class="note al-web">Niveles: módulos apilados (H = 0,425 m + 0,405 m por nivel adicional, ficha BAEX). nx: módulos de 0,745 m en Lx; ny: módulos de 0,395 m en Ly. Fondo: recubrimiento + H. S: superficie de paredes 2·(Lx + Ly)·H, sin el fondo. Qimáx = 0,001·Cs·f·S. tll: tiempo de llenado, cuando el caudal afluente iguala a Qimáx. Vafl: volumen afluente acumulado hasta tll. Valm = Vafl − 0,5·Qimáx·tll. Uso: Valm/p sobre Vpozo.</div>`;
+    }
+    if (errP.length) h += `<div class="note" style="color:#dc2626;margin-top:.4rem">${errP.join(' ')}</div>`;
+    $('al_poz').innerHTML = h;
+    const box = $('al_poz');
+    box.querySelectorAll('[data-pz]').forEach(el => el.addEventListener('change', () => { z[el.dataset.pz] = String(el.value).trim(); recalc(); }));
+    box.querySelectorAll('[data-pzcd]').forEach(el => el.addEventListener('change', () => { z.cd[el.dataset.pzcd] = String(el.value).replace(',', '.').trim(); recalc(); }));
+    box.querySelectorAll('[data-pzl]').forEach(el => el.addEventListener('change', () => { z.list[+el.dataset.pzl][el.dataset.p] = String(el.value).trim(); recalc(); }));
+    box.querySelectorAll('[data-pza]').forEach(el => el.addEventListener('change', () => { if (el.value === '') delete z.asig[el.dataset.pza]; else z.asig[el.dataset.pza] = el.value; recalc(); }));
+    box.querySelectorAll('[data-pzdel]').forEach(el => el.addEventListener('click', () => {
+      const i = +el.dataset.pzdel; z.list.splice(i, 1);
+      Object.keys(z.asig).forEach(k => { const v = +z.asig[k]; if (v === i) delete z.asig[k]; else if (v > i) z.asig[k] = String(v - 1); });
+      recalc();
+    }));
+    $('al_pzAdd').addEventListener('click', () => {
+      z.list.push({ niv: '4', nx: '', ny: '' });
+      // al primer pozo se le asignan todas las bajadas aún sin pozo
+      if (z.list.length === 1) R.bajadas.forEach(b => { if (z.asig[b.key] == null) z.asig[b.key] = '0'; });
+      recalc();
+    });
+  }
+  // hojas de impresión / PDF (sin notas de uso del programa)
+  function imprimir(g, R, sv, idf) {
+    const PZ = R.poz;
+    const rr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-input" colspan="3">${v}</td></tr>`;
+    const uso = (q, c) => isFinite(c) && isFinite(q) && c > 0 ? `${n2(q / c * 100, 0)} % ${q <= c ? 'cumple' : 'NO CUMPLE'}` : '—';
+    const datos = `<div class="xlsx-title-bar">DATOS DE ENTRADA</div><table class="xlsx-table"><tbody>
+      ${rr('Vanos entre ejes de marcos', `${esc(st.vanos)} → ${g.nE} ejes, largo total ${n2(g.Y[g.Y.length - 1], 2)} m`)}
+      ${g.naves.map((n, k) => rr(`Nave ${k + 1} (ejes ${g.letra(k)}–${g.letra(k + 1)})`, `luz ${n2(n.L, 2)} m; ${n.tipo === 'D' ? `dos aguas, alero ${n2(n.a, 2)} m, cumbrera ${n2(n.b, 2)} m` : `una agua, h izq. ${n2(n.a, 2)} m, h der. ${n2(n.b, 2)} m`}; pendiente ${n2(n.pend * 100, 1)} %; desde eje ${n.d + 1} hasta eje ${n.h + 1}`)).join('')}
+      ${rr('Intensidad de lluvia', !R.hayI ? '—' : sv ? `I = ${n2(R.I, 1)} mm/h (T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min; SERVIU Metropolitano Cap. 5 §5.4.2, P10 = ${n2(+st.P10, 1)} mm, ${esc(st.P10f)})` : `I = ${n2(R.I, 1)} mm/h${st.T ? ` (T = ${esc(st.T)} años` : ''}${st.dur ? `, D = ${esc(st.dur)} min` : ''}${st.T ? ')' : ''}; ${esc(st.fuente)}`)}
+      ${rr('Coeficiente de escorrentía', `C = ${n2(R.C, 2)}`)}
+      ${rr('Bordo libre de canaletas', `${n2(parseFloat(st.bl) || 0, 0)} mm`)}
+      ${rr('Llenado de bajadas / colectores', `rs = ${esc(st.rs)} / y/D = ${n2(parseFloat(st.fyD), 2)}`)}
+      ${PZ && PZ.res.length ? `${rr('Pozos: lluvia de diseño', `T = ${PZ.T} años; P<sub>24</sub><sup>10</sup> = ${n2(PZ.P24, 1)} mm; CF<sub>T</sub> = ${n2(PZ.CF, 2)}${(st.poz.P24f || (sv ? st.P10f : '')) ? ` (${esc(st.poz.P24f || st.P10f)})` : ''}; coeficientes de duración: ${esc(st.poz.cdf) || '—'}`)}
+      ${rr('Pozos: suelo y napa', `f = ${n2(PZ.f, 1)} mm/h${st.poz.ff ? ` (${esc(st.poz.ff)})` : ''}; napa máx. estacional ${isFinite(PZ.napa) ? n2(PZ.napa, 2) + ' m' : 'no indicada'}; recubrimiento ${n2(PZ.rec, 2)} m`)}
+      ${rr('Pozos: relleno y seguridad', `cubos de drenaje BAEX 0,745 × 0,395 × 0,425 m (+0,405 m por nivel); p = ${n2(PZ.p, 2)}${st.poz.pf ? ` (${esc(st.poz.pf)})` : ''}; Cs = ${PZ.Cs ? n2(PZ.Cs, 2) : 'no instalar'} (agua de buena calidad: ${st.poz.cal}; tratamiento: ${st.poz.trat}; mantención regular: ${st.poz.mant})`)}` : ''}
+    </tbody></table>`;
+    const svgP = ($('al_svgPlanta') || {}).outerHTML || '', svgC = ($('al_esq') || {}).innerHTML || '';
+    const tCan1 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Canaleta</th><th>Tipo</th><th>L (m)</th><th>B trib. (m)</th><th>Salidas</th><th>Lmáx (m)</th><th>A (m²)</th><th>Qmáx (L/s)</th></tr>${R.tramos.map(t => { const r = t.r; return `<tr><td>${r.id}</td><td>${{ V: 'Limahoya', A: 'Alero', M: 'Junto a muro' }[r.tipo]}</td><td>${n2(g.Y[r.b] - g.Y[r.a], 2)}</td><td>${n2(r.ancho, 2)}</td><td>${t.outs.map(j => g.letra(r.k) + '-' + (j + 1)).join(', ') || '—'}</td><td>${n2(t.piezas.reduce((m, p) => Math.max(m, p.Lm, p.Lp), 0), 2)}</td><td>${n2(t.piezas.reduce((a, p) => a + p.A, 0), 1)}</td><td>${n2(t.Qmax, 2)}</td></tr>`; }).join('')}</table>`;
+    const tCan2 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Canaleta</th><th>Material (n)</th><th>Sección</th><th>i (‰)</th><th>EN 12056-3 (mm, –)</th><th>Qc (L/s)</th><th>Qmáx (L/s)</th><th>Uso</th></tr>${R.tramos.map(t => { const cp = st.can[t.r.id] || {}; return `<tr><td>${t.r.id}</td><td>${AL_NMAT[t.mat].txt} (${vtTxt(AL_NMAT[t.mat].n, 3)})</td><td>${t.forma === 'C' && t.cap.cat ? `${esc(t.cap.cat[0])}, bajada ${esc(t.cap.cat[1])} (Marley Alutec p. ${t.cap.cat[4]})` : t.forma === 'S' ? `semicircular Ø ${esc(cp.b || '—')} mm` : `rectangular ${esc(cp.b || '—')} × ${esc(cp.h || '—')} mm`}</td><td>${t.forma === 'C' ? '0' : esc(cp.i || '—')}</td><td>${t.cap && t.cap.en ? `W ${n2(t.cap.en.W, 0)}; F<sub>D</sub> ${n2(t.cap.en.Fd, 3)}; F<sub>L</sub> ${n2(t.cap.en.FL, 3)}` : '—'}</td><td>${t.cap && t.cap.cat ? `${n2(t.cap.cat[2], 2)} / ${n2(t.cap.cat[3], 2)}` : t.cap && isFinite(t.cap.Qgob) ? `${n2(t.cap.Qgob, 2)} (${t.cap.met})` : '—'}</td><td>${n2(t.Qmax, 2)}</td><td>${t.cap && isFinite(t.cap.u) && (t.cap.cat || isFinite(t.cap.Qgob)) ? `${n2(t.cap.u * 100, 0)} % ${t.cap.u <= 1 ? 'cumple' : 'NO CUMPLE'}` : '—'}</td></tr>`; }).join('')}</table>`;
+    const tBaj = `<table class="xlsx-table xlsx-calc-table"><tr><th>Bajada</th><th>Eje</th><th>Recibe</th><th>A (m²)</th><th>Q (L/s)</th><th>Material</th><th>Di (mm)</th><th>Qadm (L/s)</th><th>Uso</th></tr>${R.bajadas.map((b, i) => `<tr><td>B${i + 1}</td><td>${b.nombre}${b.fachada ? ' (fachada)' : ''}</td><td>${[...b.runs, ...b.llegan.map(c => 'C' + c)].join(', ') || '—'}</td><td>${n2(b.A, 1)}</td><td>${n2(b.Q, 2)}</td><td>${b.mat === 'FF' ? 'Fierro fundido / acero' : 'PVC'}</td><td>${esc((st.bajp[b.key] || {}).D || '—')}</td><td>${b.cap ? n2(b.cap.Q, 2) : '—'}</td><td>${uso(b.Q, b.cap && b.cap.Q)}</td></tr>`).join('')}</table>`;
+    const tCol = R.cols.length ? `<table class="xlsx-table xlsx-calc-table"><tr><th>Colector</th><th>Recorrido</th><th>Destino</th><th>L (m)</th><th>Material (n)</th><th>Di (mm)</th><th>i (‰)</th><th>Δz (m)</th><th>Q (L/s)</th><th>Qc (L/s)</th><th>Uso</th></tr>${R.cols.map(cc => `<tr><td>C${cc.i + 1}</td><td>${cc.pts.map(key => { const [k, j] = key.split('|').map(Number); return g.letra(k) + '-' + (j + 1); }).join(' → ')}</td><td>${{ bajada: 'bajada', colector: 'otro colector', fachada: 'fachada' }[cc.destino] || '—'}</td><td>${n2(cc.L, 2)}</td><td>${cc.mat ? AL_NMAT[cc.mat].txt + ' (' + vtTxt(AL_NMAT[cc.mat].n, 3) + ')' : '—'}</td><td>${esc(cc.c.D || '—')}</td><td>${esc(cc.c.i || '—')}</td><td>${n2(cc.dz, 3)}</td><td>${n2(cc.Q, 2)}</td><td>${n2(cc.Qc, 2)}</td><td>${uso(cc.Q, cc.Qc)}</td></tr>`).join('')}</table>` : '';
+    const notas = $('al_not').innerHTML;
+    const secs = [['PLANTA DEL TECHO — CANALETAS, BAJADAS Y COLECTORES', `<div style="text-align:center">${svgP}</div><div style="text-align:center">${svgC}</div>`],
+      ['CANALETAS — ÁREAS Y CAUDALES', tCan1], ['CANALETAS — CAPACIDAD (UNE-EN 12056-3, MANNING O CATÁLOGO)', tCan2], ['BAJADAS', tBaj]];
+    if (tCol) secs.push(['EVACUACIÓN AÉREA — COLECTORES', tCol]);
+    let tPoz = '';
+    if (PZ && PZ.res.length) {
+      const ll = PZ.lluvia ? [PZ.lluvia.slice(0, 6), PZ.lluvia.slice(6)].map((fl, i) => `<table class="xlsx-table xlsx-calc-table"><tr><th>t</th>${fl.map(r => `<th>${r.lab}</th>`).join('')}</tr><tr><td>${i ? 'CD<sub>t</sub><sup>24</sup>' : 'CD<sub>t</sub><sup>1</sup>'} (–)</td>${fl.map(r => `<td>${n2(r.cd, 3)}</td>`).join('')}</tr><tr><td>P<sub>t</sub><sup>T</sup> (mm)</td>${fl.map(r => `<td>${n2(r.P, 1)}</td>`).join('')}</tr></table>`).join('') : '';
+      const t1 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Pozo</th><th>Bajadas</th><th>A (m²)</th><th>Niveles</th><th>nx × ny</th><th>Módulos</th><th>Lx × Ly × H (m)</th><th>Fondo (m)</th></tr>${PZ.res.map(o => `<tr><td>P${o.i + 1}</td><td>${o.bjs.map(x => 'B' + (x.ib + 1)).join(', ') || '—'}</td><td>${n2(o.A, 1)}</td><td>${o.niv}</td><td>${o.geo ? o.geo.nx + ' × ' + o.geo.ny : '—'}</td><td>${o.geo ? o.geo.n : '—'}</td><td>${o.geo ? `${n2(o.geo.Lx, 2)} × ${n2(o.geo.Ly, 2)} × ${n2(o.geo.H, 3)}` : '—'}</td><td>${o.geo ? n2(o.fondo, 2) : '—'}</td></tr>`).join('')}</table>`;
+      const t2 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Pozo</th><th>S (m²)</th><th>Qi máx (m³/h)</th><th>t ll (h)</th><th>Vafl (m³)</th><th>Valm (m³)</th><th>Valm/p (m³)</th><th>Vpozo (m³)</th><th>Uso</th></tr>${PZ.res.map(o => { const b = o.b; return `<tr><td>P${o.i + 1}</td><td>${b ? n2(b.S, 2) : '—'}</td><td>${b ? n2(b.Qi, 3) : '—'}</td><td>${b ? n2(b.tll, 2) : '—'}</td><td>${b ? n2(b.Vll, 2) : '—'}</td><td>${b ? n2(b.Valm, 2) : '—'}</td><td>${b ? n2(b.Vreq, 2) : '—'}</td><td>${b ? n2(b.Vpozo, 2) : '—'}</td><td>${o.err.length ? o.err.join('; ') : b ? `${b.Vreq > 0 ? n2(b.Vreq / b.Vpozo * 100, 0) + ' % ' : ''}${b.ok ? 'cumple' : 'NO CUMPLE'}` : '—'}</td></tr>`; }).join('')}</table>`;
+      const dec = st.poz.trat === 'si' && PZ.res.some(o => o.b) ? `<p style="font-size:.85em">Decantador previo (Guía p. 174, primera aproximación 0,5·Valm): ${PZ.res.filter(o => o.b).map(o => `P${o.i + 1}: ${n2(0.5 * o.b.Valm, 2)} m³`).join('; ')}.</p>` : '';
+      tPoz = t1 + t2;
+      secs.push(['POZOS DE INFILTRACIÓN — LLUVIA ACUMULADA', ll], ['POZOS DE INFILTRACIÓN — DIMENSIONES Y BALANCE (GUÍA MINVU 1996, §4.2.3)', t1 + t2 + dec]);
+    }
+    const calc = `<div class="xlsx-title-bar">CÁLCULO</div>` + secs.map(([t, h], i) => `<div class="xlsx-section">${i + 1}. ${t}</div>${h}`).join('') + `<div class="xlsx-section">${secs.length + 1}. NOTAS</div><div style="font-size:.85em">${notas}</div>`;
+    const res = `<div class="xlsx-title-bar">RESUMEN</div>${tCan2}${tBaj}${tCol}${tPoz}`;
+    xlsxSetPrintSheets(datos, calc, res);
+  }
+  function recalc() {
+    st.vanos = $('al_vanos').value;
+    ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'rs', 'fyD'].forEach(p => { st[p] = $('al_' + p).value; });
+    const sv = st.met === 'serviu';
+    container.querySelectorAll('.al-sv').forEach(e => { e.hidden = !sv; }); container.querySelectorAll('.al-man').forEach(e => { e.hidden = sv; });
+    let idf = null;
+    if (sv) {
+      idf = alIntensidadServiu(parseFloat(String(st.P10).replace(',', '.')), st.Ts, st.Ds);
+      st.Icalc = idf ? +idf.I.toFixed(2) : '';
+      $('al_idf').innerHTML = idf ? `<table class="results"><tr><th>CF<sub>T</sub> (T = ${st.Ts} años)</th><th>CD<sub>1h</sub></th><th>CDD (D = ${st.Ds} min)</th><th>P<sub>D</sub><sup>T</sup> (mm)</th><th>I (mm/h)</th></tr><tr><td>${n2(idf.CF, 2)}</td><td>${n2(idf.CD1, 2)}</td><td>${n2(idf.CDD, 2)}</td><td>${n2(idf.P, 2)}</td><td><b>${n2(idf.I, 1)}</b></td></tr></table>
+        <div class="note">P<sub>D</sub><sup>T</sup> = C · CF<sub>T</sub> · CDD · CD<sub>1h</sub> · P10 = 1,0 · ${n2(idf.CF, 2)} · ${n2(idf.CDD, 2)} · ${n2(idf.CD1, 2)} · ${n2(+st.P10, 1)} = ${n2(idf.P, 2)} mm; I = P / D = ${n2(idf.P, 2)} / (${st.Ds}/60) = ${n2(idf.I, 1)} mm/h (SERVIU Metropolitano, Cap. 5, ec. 5.4.2 y 5.4.3; Tablas 5.4-1, 5.4-2 y 5.4-3).</div>` : '';
+    } else $('al_idf').innerHTML = '';
+    const g = alGeometria(st);
+    // limpiar nodos fuera de la grilla
+    const valido = key => { const [k, j] = key.split('|').map(Number); return k < g.nL && j < g.nE; };
+    st.baj = st.baj.filter(valido); st.proh = st.proh.filter(valido); st.col = st.col.filter(c => (c.pts || []).every(valido));
+    $('al_vanosNota').textContent = `${g.nE} ejes de marco · largo total ${n2(g.Y[g.Y.length - 1], 2)} m · ancho total ${n2(g.X[g.X.length - 1], 2)} m`;
+    const R = alCalcular(st, g);
+    planta(g, R); corte(g); tablas(g, R); pozos(g, R); try { imprimir(g, R, sv, idf); } catch (e) {}
+    const errs = [...g.err, ...R.err];
+    if (!R.hayI) errs.push(sv ? 'Falta P10 (mm): los caudales quedan en blanco.' : 'Falta la intensidad de lluvia I (mm/h): los caudales quedan en blanco.');
+    else if (sv ? !String(st.P10f).trim() : !String(st.fuente).trim()) errs.push(sv ? 'Indique la fuente de P10.' : 'Indique la fuente de la intensidad de lluvia.');
+    $('al_errores').innerHTML = errs.length ? `<div class="panel" style="border-left:4px solid #dc2626"><h3>Revisar</h3><ul style="margin:.2rem 0 0 1.1rem">${errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : '';
+    $('al_not').innerHTML = `<ul style="margin:.2rem 0 0 1.1rem">
+      <li>Caudal por método racional: Q = C · I · A / 3600, con Q en L/s, I en mm/h y A en m² (área del faldón en proyección horizontal).</li>
+      <li>Áreas tributarias: dos aguas, media luz por canaleta; una agua, la luz completa hacia el lado bajo. Limahoya: suma de ambas naves.</li>
+      <li>Intensidad: ${!R.hayI ? 'sin ingresar' : sv ? `I = ${n2(R.I, 1)} mm/h, T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min, por coeficientes de SERVIU Metropolitano, Cap. 5 «Diseño elementos urbanos de infraestructura de aguas lluvias», §5.4.2, con P10 = ${n2(+st.P10, 1)} mm (${esc(st.P10f || 'fuente sin indicar')})` : `I = ${n2(R.I, 1)} mm/h${st.T ? `, T = ${esc(st.T)} años` : ''}${st.dur ? `, duración ${esc(st.dur)} min` : ''}; fuente: ${esc(st.fuente || '(sin indicar)')}`}. C = ${n2(R.C, 2)}.</li>
+      <li>Período de retorno (SERVIU Metropolitano, Cap. 5, §5.4.3): tormenta de diseño de 2 a 10 años según el estándar de servicio, y de verificación de 50 a 100 años. Duración mínima: 5 min (§5.4.4.1).</li>
+      <li>Canaletas: UNE-EN 12056-3, con las expresiones de HR Wallingford SR 620 (2003), Sección 6: Q<sub>N</sub> = 3,48·10⁻⁵·F<sub>D</sub>·F<sub>S</sub>·A<sub>E</sub><sup>1,25</sup> en alero y 3,89·10⁻⁵·F<sub>D</sub>·F<sub>S</sub>·A<sub>W</sub><sup>1,25</sup> en limahoya o junto a muro (semicircular: 2,78·10⁻⁵ y 3,09·10⁻⁵), F<sub>D</sub> = (W/T)<sup>0,25</sup>, F<sub>S</sub> = 1 (rectangular), revancha de la Tabla 5, Q<sub>C</sub> = 0,9·F<sub>L</sub>·Q<sub>N</sub> con F<sub>L</sub> de las ec. 6.8, 6.9 y 6.11 según L/W, con L = largo de drenaje desde la salida hasta la divisoria o el extremo.</li>
+      <li>Canaletas con pendiente y colectores: Manning, Q = (1/n)·A·R<sup>2/3</sup>·i<sup>1/2</sup>. Valores de n: ${Object.keys(AL_NMAT).map(k => `${AL_NMAT[k].txt} n = ${vtTxt(AL_NMAT[k].n, 3)} (${AL_NMAT[k].ref})`).join('; ')}.</li>
+      <li>Bajadas: capacidad de tubo vertical de IAPMO/ASPE White Paper 2-2024 «Capacities of Stacks and Horizontal Drains in Storm Drainage Systems», Tabla 2.2, con rs = ${esc(st.rs)}.</li>
+      <li>Perfiles de catálogo: capacidades de Marley Alutec, Product Brochure, «Gutter flow rates», pp. 54–55, con salida en el extremo (aporte por un lado) o al centro (aporte por ambos lados); la bajada indicada es la del catálogo.</li>
+      <li>No se verifica la capacidad de la boca de salida de la canaleta hacia la bajada (salvo en perfiles de catálogo, donde la tabla la incluye). Canaletas trapezoidales y con quiebres > 10° no están consideradas.</li>
+      ${st.poz.list.length ? `<li>Pozos de infiltración: MINVU, «Técnicas Alternativas para Soluciones de Aguas Lluvias en Sectores Urbanos. Guía de Diseño» (1996, aprobada por D.S. N° 3 V. y U. de 1997), §4.2.3. Volumen afluente acumulado V<sub>afl</sub>(t) = 0,00125·C·A·P<sub>t</sub><sup>T</sup>, que incluye el factor 1,25 (ec. 4.2.3.1); caudal infiltrado Q<sub>i</sub> = 0,001·C<sub>s</sub>·f·S, con S la superficie de paredes sin el fondo (ec. 4.2.3.3, p. 171); tiempo de llenado cuando Q<sub>e</sub> = Q<sub>i máx</sub>, interpolando linealmente como en el ejemplo de la p. 181 (ec. 4.2.3.8 y 4.2.3.9); V<sub>alm</sub> = V<sub>afl</sub>(t<sub>ll</sub>) − 0,5·Q<sub>i máx</sub>·t<sub>ll</sub> (ec. 4.2.3.10); V<sub>pozo</sub> = V<sub>alm</sub>/p (ec. 4.2.3.11). Factor C<sub>s</sub> según Azzout y otros (1994), p. 172.</li>
+      <li>Lluvia acumulada (Guía ec. 4.2.3.13): P<sub>t</sub><sup>T</sup> = 1,1·CD<sub>t</sub><sup>24</sup>·CF<sub>T</sub>·P<sub>24</sub><sup>10</sup> para 1 h ≤ t ≤ 24 h, y P<sub>t</sub><sup>T</sup> = P<sub>1</sub><sup>T</sup>·CD<sub>t</sub><sup>1</sup> para t &lt; 1 h. Período de retorno: 5 años si aguas abajo hay red de drenaje desarrollada, 10 años si no la hay (p. 169).</li>
+      <li>Condiciones de la Guía (pp. 168 y 170): tasa de infiltración ≥ 20 mm/h (o permeabilidad ≥ 10⁻⁵ m/s) y sin estrato impermeable a menos de 1 m bajo el fondo; distancia mínima de 1 m entre el fondo y el nivel máximo estacional de la napa (si es menor, es pozo de inyección y no se calcula aquí). La tasa f se obtiene con el ensayo del cilindro excavado, a la profundidad del fondo (p. 169). El relleno debe envolverse con geotextil de permeabilidad ≥ 10 veces la del terreno (p. 171). Se recomienda una cámara de rebase antes del pozo (p. 173).</li>
+      <li>Cubos de drenaje: dimensiones y apilamiento según la ficha técnica del Cubo BAEX (módulo simple 0,745 × 0,395 × 0,425 m; 0,405 m por cada nivel adicional). La resistencia de los módulos y el recubrimiento mínimo deben verificarse con la ficha del fabricante para las cargas del lugar.</li>` : ''}</ul>`;
+    guardar();
+  }
+  // geometría desde Cargas de Galpón (lo último ingresado allí, guardado en el navegador)
+  $('al_traer').addEventListener('click', () => {
+    let g = null; try { g = JSON.parse(localStorage.getItem('mesa_cargas_galpon_v1') || 'null'); } catch (e) {}
+    const F = g && g.fields ? g.fields : null;
+    const val = id => { if (!F) return undefined; const k = Object.keys(F).find(k => k === id || k.endsWith('#' + id) || k.indexOf(id) >= 0 && new RegExp('(^|[^a-z0-9_])' + id + '($|[^a-z0-9_])').test(k)); return k ? F[k].v : undefined; };
+    if (!F || val('cg_n') == null) { msg(''); alert('No hay datos guardados de Cargas de Galpón en este navegador.'); return; }
+    const n = +val('cg_n') || 1, s = parseFloat(String(val('cg_s')).replace(',', '.')), lg = parseFloat(String(val('cg_lg')).replace(',', '.'));
+    const nv = s > 0 && lg > 0 ? Math.max(1, Math.round(lg / s)) : 1;
+    st.vanos = `${nv}×${+(lg / nv).toFixed(3)}`;
+    st.naves = Array.from({ length: n }, (_, k) => ({ L: val('cg_L' + k) || 20, tipo: val('cg_t' + k) || 'D', a: val('cg_a' + k) || 6, b: val('cg_b' + k) || 7, d: 1, h: nv + 1 }));
+    $('al_vanos').value = st.vanos; $('al_n').value = String(n); dibujarNaves(); recalc();
+  });
+  $('al_n').addEventListener('change', () => {
+    const n = +$('al_n').value, nE = alParseVanos(st.vanos).length + 1;
+    while (st.naves.length < n) { const u = st.naves[st.naves.length - 1]; st.naves.push({ L: u.L, tipo: 'D', a: u.a, b: u.b, d: 1, h: nE }); }
+    st.naves.length = n; dibujarNaves(); recalc();
+  });
+  ['al_met', 'al_P10', 'al_P10f', 'al_Ts', 'al_Ds', 'al_bl', 'al_rs', 'al_fyD'].forEach(id => $(id).addEventListener('change', () => recalc()));
+  ['al_vanos', 'al_I', 'al_T', 'al_dur', 'al_C', 'al_fuente', 'al_sep', 'al_hlib', 'al_P10', 'al_P10f'].forEach(id => $(id).addEventListener('input', () => { if (id === 'al_vanos') { recalc(); dibujarNaves(); } else recalc(); }));
+  // guardado con «Guardar cálculo» y caché al cambiar de planilla
+  root.__fsExtra = {
+    capture: () => JSON.parse(JSON.stringify(st)),
+    restore: v => { st = Object.assign(alDefault(), v); st.poz = alPzMerge(v && v.poz); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'rs', 'fyD'].forEach(p => { $('al_' + p).value = st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
+  };
+  NUEVO_HOOKS['aguas-lluvias'] = {
+    guardar: () => JSON.parse(JSON.stringify(st)),
+    reiniciar: () => { root.__fsExtra.restore(alDefault()); },
+    reponer: c => { root.__fsExtra.restore(c); }
+  };
+  marcarModo(); dibujarNaves(); recalc();
+}
+
 // ---------- sismo: método estático con un nivel de masas en el techo, fuerzas en hombros y cumbreras del marco tipo ----------
 // Mismas tablas de las planillas «Fuerzas Sísmicas NCh2369.Of2003 (Industrial)» y «Fuerzas Sísmicas NCh433 + DS61».
 // NCh2369: C = 2,75·Ao/(g·R)·(T'/T*)ⁿ·(0,05/ξ)^0,4 (5-2), Cmín = 0,25·Ao/g (5.3.3.2), Cmáx Tabla 5.7 × factor de zona (5.3.3.1).
@@ -63670,6 +64565,7 @@ const CALC_RENDERERS = { soCalzado: renderSoCalzado, arriostramientos: renderArr
   fuegoLosas: renderFuegoLosas,
   cargasUso: renderCargasUso,
   cargasGalpon: renderCargasGalpon,
+  aguasLluvias: renderAguasLluvias,
   combinacionesCarga: renderCombinacionesCarga,
   inoxidable: renderIxInox,
   metalcon: renderMetalcon };
