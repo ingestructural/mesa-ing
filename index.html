@@ -59212,9 +59212,14 @@ function alGeometria(st) {
     // bajo izquierdo / derecho: desagua a su eje izquierdo (k) o derecho (k+1)
     const dIzq = n.tipo === 'D' || b > a, dDer = n.tipo === 'D' || a > b;
     const hIzq = n.tipo === 'D' ? a : a, hDer = n.tipo === 'D' ? a : b;
-    const anchoIzq = n.tipo === 'D' ? L / 2 : (dIzq ? L : 0), anchoDer = n.tipo === 'D' ? L / 2 : (dDer ? L : 0);
-    const pend = n.tipo === 'D' ? (b - a) / (L / 2) : Math.abs(b - a) / L;
-    return { L, a, b, tipo: n.tipo, d, h, dIzq, dDer, hIzq, hDer, anchoIzq, anchoDer, pend };
+    // cumbrera: distancia desde el eje izquierdo de la nave (vacío = al centro)
+    const cIn = parseFloat(String(n.c == null ? '' : n.c).replace(',', '.'));
+    if (n.tipo === 'D' && String(n.c || '').trim() !== '' && !(cIn > 0 && cIn < L)) err.push(`Nave ${k + 1}: la cumbrera debe quedar entre los ejes (0 < c < ${vtTxt(L, 2)} m).`);
+    const c = n.tipo === 'D' ? (cIn > 0 && cIn < L ? cIn : L / 2) : NaN;
+    const anchoIzq = n.tipo === 'D' ? c : (dIzq ? L : 0), anchoDer = n.tipo === 'D' ? L - c : (dDer ? L : 0);
+    const pendI = n.tipo === 'D' ? (b - a) / c : NaN, pendD = n.tipo === 'D' ? (b - a) / (L - c) : NaN;
+    const pend = n.tipo === 'D' ? Math.max(pendI, pendD) : Math.abs(b - a) / L;
+    return { L, a, b, tipo: n.tipo, d, h, dIzq, dDer, hIzq, hDer, anchoIzq, anchoDer, pend, c, pendI, pendD };
   });
   const X = [0]; naves.forEach(n => X.push(X[X.length - 1] + (n.L > 0 ? n.L : 0)));
   const nL = naves.length + 1;
@@ -59400,24 +59405,25 @@ function renderAguasLluvias(container) {
   function dibujarNaves() {
     const g = alGeometria(st), nE = g.nE;
     const opE = v => Array.from({ length: nE }, (_, j) => `<option value="${j + 1}"${+v === j + 1 ? ' selected' : ''}>${j + 1}</option>`).join('');
-    $('al_naves').innerHTML = `<table class="results"><tr><th>Nave</th><th>Luz (m)</th><th>Techo</th><th>Alero/h izq. (m)</th><th>Cumbrera/h der. (m)</th><th>Desde eje</th><th>Hasta eje</th></tr>
+    $('al_naves').innerHTML = `<table class="results"><tr><th>Nave</th><th>Luz (m)</th><th>Techo</th><th>Alero/h izq. (m)</th><th>Cumbrera/h der. (m)</th><th>Cumbrera desde eje izq. (m)</th><th>Desde eje</th><th>Hasta eje</th></tr>
       ${st.naves.map((s, k) => `<tr><td>${k + 1} (${g.letra(k)}–${g.letra(k + 1)})</td>
         <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="L" value="${esc(s.L)}" style="width:3.3rem"></td>
         <td><select data-nv="${k}" data-p="tipo" style="min-width:7.2rem"><option value="D"${s.tipo === 'D' ? ' selected' : ''}>Dos aguas</option><option value="U"${s.tipo === 'U' ? ' selected' : ''}>Una agua</option></select></td>
         <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="a" value="${esc(s.a)}" style="width:3.3rem"></td>
         <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="b" value="${esc(s.b)}" style="width:3.3rem"></td>
+        <td><input type="text" inputmode="decimal" data-nv="${k}" data-p="c" value="${esc(s.tipo === 'D' ? (s.c || '') : '')}" placeholder="${s.tipo === 'D' ? 'centro' : '—'}" style="width:3.3rem"${s.tipo === 'D' ? '' : ' disabled'}></td>
         <td><select data-nv="${k}" data-p="d" style="width:4rem">${opE(s.d)}</select></td>
         <td><select data-nv="${k}" data-p="h" style="width:4rem">${opE(s.h)}</select></td></tr>`).join('')}</table>
-      <div class="note al-web">Dos aguas: altura de alero y de cumbrera (cumbrera al centro). Una agua: altura en el eje izquierdo y en el derecho; desagua hacia el lado más bajo. «Desde / hasta eje» permite naves de distinto largo y desfasadas sobre la misma grilla de marcos.</div>`;
+      <div class="note al-web">Dos aguas: altura de alero y de cumbrera; la cumbrera va al centro salvo que indique su distancia desde el eje izquierdo de la nave. Una agua: altura en el eje izquierdo y en el derecho; desagua hacia el lado más bajo. «Desde / hasta eje» permite naves de distinto largo y desfasadas sobre la misma grilla de marcos.</div>`;
     $('al_naves').querySelectorAll('[data-nv]').forEach(el => {
-      const f = () => { const s = st.naves[+el.dataset.nv], p = el.dataset.p; s[p] = (p === 'tipo') ? el.value : String(el.value).replace(',', '.'); recalc(); if (p === 'd' || p === 'h') {} };
+      const f = () => { const s = st.naves[+el.dataset.nv], p = el.dataset.p; s[p] = (p === 'tipo') ? el.value : String(el.value).replace(',', '.'); recalc(); if (p === 'tipo') dibujarNaves(); };
       el.addEventListener('input', f); el.addEventListener('change', f);
     });
     if (typeof alAltMark === 'function') alAltMark();
   }
   // ---- planta (SVG interactivo): ejes de marco en horizontal, ejes longitudinales en vertical ----
   function planta(g, R) {
-    const W = 900, padL = 46, padR = 26, padT = 34, padB = 60;
+    const W = 900, padL = 46, padR = 74, padT = 34, padB = 60;
     const Ltot = g.Y[g.Y.length - 1] || 1, Btot = g.X[g.X.length - 1] || 1;
     const sc = Math.min((W - padL - padR) / Ltot, 420 / Btot);
     const H = padT + padB + Btot * sc;
@@ -59432,10 +59438,11 @@ function renderAguasLluvias(container) {
       s += `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="#f1f5f9" stroke="#334155" stroke-width="1.2"/>`;
       const xm = (x0 + x1) / 2;
       if (n.tipo === 'D') {
-        const yc = (y0 + y1) / 2;
+        const yc = py(g.X[k] + n.c);
         s += `<line x1="${x0}" y1="${yc}" x2="${x1}" y2="${yc}" stroke="#334155" stroke-dasharray="8 4" stroke-width="1"/>`;
+        s += `<text x="${x1 - 4}" y="${yc - 3}" text-anchor="end" fill="#334155" font-size="8.5">cumbrera</text>`;
         [0.25, 0.5, 0.75].forEach(f => { const xx = x0 + (x1 - x0) * f; s += `<line x1="${xx}" y1="${yc - 6}" x2="${xx}" y2="${y0 + 8}" stroke="#64748b" marker-end="url(#al_fl)"/><line x1="${xx}" y1="${yc + 6}" x2="${xx}" y2="${y1 - 8}" stroke="#64748b" marker-end="url(#al_fl)"/>`; });
-        s += `<text x="${xm}" y="${yc - 8}" text-anchor="middle" fill="#334155" font-size="10">Nave ${k + 1} · i = ${n2(n.pend * 100, 1)} %</text>`;
+        s += `<text x="${xm}" y="${yc - 8}" text-anchor="middle" fill="#334155" font-size="10">Nave ${k + 1} · ${Math.abs(n.pendI - n.pendD) < 1e-6 ? `i = ${n2(n.pend * 100, 1)} %` : `i = ${n2(n.pendI * 100, 1)} % / ${n2(n.pendD * 100, 1)} %`}</text>`;
       } else {
         const haciaIzq = n.dIzq;
         [0.25, 0.5, 0.75].forEach(f => { const xx = x0 + (x1 - x0) * f; s += haciaIzq ? `<line x1="${xx}" y1="${y1 - 8}" x2="${xx}" y2="${y0 + 8}" stroke="#64748b" marker-end="url(#al_fl)"/>` : `<line x1="${xx}" y1="${y0 + 8}" x2="${xx}" y2="${y1 - 8}" stroke="#64748b" marker-end="url(#al_fl)"/>`; });
@@ -59445,6 +59452,21 @@ function renderAguasLluvias(container) {
     // ejes
     g.Y.forEach((y, j) => { s += `<line x1="${px(y)}" y1="${padT - 14}" x2="${px(y)}" y2="${H - padB + 10}" stroke="#94a3b8" stroke-width=".6" stroke-dasharray="2 3"/><circle cx="${px(y)}" cy="${padT - 22}" r="8" fill="#fff" stroke="#475569"/><text x="${px(y)}" y="${padT - 18.5}" text-anchor="middle" font-size="10" fill="#0f172a">${j + 1}</text>`; });
     g.X.forEach((x, k) => { s += `<line x1="${padL - 14}" y1="${py(x)}" x2="${W - padR + 6}" y2="${py(x)}" stroke="#94a3b8" stroke-width=".6" stroke-dasharray="2 3"/><circle cx="${padL - 26}" cy="${py(x)}" r="8" fill="#fff" stroke="#475569"/><text x="${padL - 26}" y="${py(x) + 3.5}" text-anchor="middle" font-size="10" fill="#0f172a">${g.letra(k)}</text>`; });
+    // cotas transversales: de cada eje longitudinal a la cumbrera de cada nave (a la derecha de la planta)
+    {
+      const xc = W - padR + 30, tk = (yv, lab) => `<line x1="${xc - 5}" y1="${yv}" x2="${xc + 5}" y2="${yv}" stroke="#475569" stroke-width="1"/>`;
+      let marcas = new Set();
+      g.naves.forEach((n, k) => {
+        if (!(n.L > 0)) return;
+        const ya = py(g.X[k]), yb = py(g.X[k + 1]);
+        const tramos = n.tipo === 'D' ? [[ya, py(g.X[k] + n.c), n.c], [py(g.X[k] + n.c), yb, n.L - n.c]] : [[ya, yb, n.L]];
+        tramos.forEach(([u, v, d]) => {
+          s += `<line x1="${xc}" y1="${u}" x2="${xc}" y2="${v}" stroke="#475569" stroke-width=".8"/>`;
+          s += `<text x="${xc + 9}" y="${(u + v) / 2}" font-size="9.5" fill="#475569" text-anchor="middle" transform="rotate(-90 ${xc + 9} ${(u + v) / 2})" dy="3">${n2(d, 2)}</text>`;
+          [u, v].forEach(yv => { if (!marcas.has(Math.round(yv * 10))) { marcas.add(Math.round(yv * 10)); s += tk(yv); } });
+        });
+      });
+    }
     // cotas de vanos
     g.Y.slice(1).forEach((y, j) => { const a = px(g.Y[j]), b = px(y); s += `<text x="${(a + b) / 2}" y="${H - padB + 22}" text-anchor="middle" font-size="9.5" fill="#475569">${n2(y - g.Y[j], 2)}</text>`; });
     // canaletas (tramos corridos) con flechas de pendiente hacia las salidas
@@ -59539,7 +59561,7 @@ function renderAguasLluvias(container) {
       const x0 = g.X[k], x1 = g.X[k + 1];
       const zI = n.tipo === 'D' ? n.a : n.a, zD = n.tipo === 'D' ? n.a : n.b;
       s += `<line x1="${px(x0)}" y1="${py(0)}" x2="${px(x0)}" y2="${py(zI)}" stroke="#0f172a" stroke-width="1.6"/><line x1="${px(x1)}" y1="${py(0)}" x2="${px(x1)}" y2="${py(zD)}" stroke="#0f172a" stroke-width="1.6"/>`;
-      s += n.tipo === 'D' ? `<polyline points="${px(x0)},${py(zI)} ${px((x0 + x1) / 2)},${py(n.b)} ${px(x1)},${py(zD)}" fill="none" stroke="#0f172a" stroke-width="2"/>` : `<line x1="${px(x0)}" y1="${py(zI)}" x2="${px(x1)}" y2="${py(zD)}" stroke="#0f172a" stroke-width="2"/>`;
+      s += n.tipo === 'D' ? `<polyline points="${px(x0)},${py(zI)} ${px(x0 + n.c)},${py(n.b)} ${px(x1)},${py(zD)}" fill="none" stroke="#0f172a" stroke-width="2"/>` : `<line x1="${px(x0)}" y1="${py(zI)}" x2="${px(x1)}" y2="${py(zD)}" stroke="#0f172a" stroke-width="2"/>`;
       s += `<text x="${px((x0 + x1) / 2)}" y="${py(0) + 14}" text-anchor="middle">Nave ${k + 1}: ${n2(n.L, 2)} m</text>`;
     });
     g.X.forEach((x, k) => { s += `<text x="${px(x)}" y="${H - 4}" text-anchor="middle" font-weight="bold">${g.letra(k)}</text>`; });
@@ -59983,7 +60005,7 @@ function renderAguasLluvias(container) {
     const uso = (q, c) => isFinite(c) && isFinite(q) && c > 0 ? `${n2(q / c * 100, 0)} % ${q <= c ? 'cumple' : 'NO CUMPLE'}` : '—';
     const datos = `<div class="xlsx-title-bar">DATOS DE ENTRADA</div><table class="xlsx-table"><tbody>
       ${rr('Vanos entre ejes de marcos', `${esc(st.vanos)} → ${g.nE} ejes, largo total ${n2(g.Y[g.Y.length - 1], 2)} m`)}
-      ${g.naves.map((n, k) => rr(`Nave ${k + 1} (ejes ${g.letra(k)}–${g.letra(k + 1)})`, `luz ${n2(n.L, 2)} m; ${n.tipo === 'D' ? `dos aguas, alero ${n2(n.a, 2)} m, cumbrera ${n2(n.b, 2)} m` : `una agua, h izq. ${n2(n.a, 2)} m, h der. ${n2(n.b, 2)} m`}; pendiente ${n2(n.pend * 100, 1)} %; desde eje ${n.d + 1} hasta eje ${n.h + 1}`)).join('')}
+      ${g.naves.map((n, k) => rr(`Nave ${k + 1} (ejes ${g.letra(k)}–${g.letra(k + 1)})`, `luz ${n2(n.L, 2)} m; ${n.tipo === 'D' ? `dos aguas, alero ${n2(n.a, 2)} m, cumbrera ${n2(n.b, 2)} m a ${n2(n.c, 2)} m del eje ${g.letra(k)}${Math.abs(n.c - n.L / 2) > 0.005 ? ` (i = ${n2(n.pendI * 100, 1)} % / ${n2(n.pendD * 100, 1)} %)` : ''}` : `una agua, h izq. ${n2(n.a, 2)} m, h der. ${n2(n.b, 2)} m`}; pendiente ${n2(n.pend * 100, 1)} %; desde eje ${n.d + 1} hasta eje ${n.h + 1}`)).join('')}
       ${rr('Intensidad de lluvia', !R.hayI ? '—' : st.met === 'guia' ? alTxtGuia(R.I) : sv ? `I = ${n2(R.I, 1)} mm/h (T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min; SERVIU Metropolitano Cap. 5 §5.4.2, P10 = ${n2(+st.P10, 1)} mm, ${esc(st.P10f)})` : `I = ${n2(R.I, 1)} mm/h${st.T ? ` (T = ${esc(st.T)} años` : ''}${st.dur ? `, D = ${esc(st.dur)} min` : ''}${st.T ? ')' : ''}; ${esc(st.fuente)}`)}
       ${rr('Coeficiente de escorrentía', `C = ${n2(R.C, 2)}`)}
       ${rr('Bordo libre de canaletas', `${n2(parseFloat(st.bl) || 0, 0)} mm`)}
