@@ -43541,7 +43541,10 @@ function calcLosaIndividual(inp) {
                            : disc(bordes.Superior.cond) + disc(bordes.Inferior.cond);
   const countB = shortIsX ? disc(bordes.Superior.cond) + disc(bordes.Inferior.cond)
                            : disc(bordes.Derecho.cond) + disc(bordes.Izquierdo.cond);
-  const casoMap = {'0,0':1,'0,1':2,'0,2':6,'1,0':3,'1,1':4,'1,2':8,'2,0':5,'2,1':7,'2,2':9};
+  // countA = bordes largos discontinuos (donde actúa Ma,neg), countB = bordes cortos discontinuos (donde actúa Mb,neg).
+  // Caso 5: largos continuos (Ca,neg ≠ 0, Cb,neg = 0); 6: cortos continuos; 7: un largo continuo; 8: un corto continuo.
+  // Corregido 2026-12-04 (5↔6 y 7↔8 estaban invertidos; verificado con el MEF de placa lifSolve).
+  const casoMap = {'0,0':1,'0,1':2,'0,2':5,'1,0':3,'1,1':4,'1,2':7,'2,0':6,'2,1':8,'2,2':9};
   const caso = casoMap[countA + ',' + countB];
 
   const Cane = liInterpCase(caso, m, 'Ca_neg'), Cadl = liInterpCase(caso, m, 'Ca_dl'), Call = liInterpCase(caso, m, 'Ca_ll');
@@ -44479,13 +44482,14 @@ function svgLosaIndividual(state, r) {
   const yInf = yDim + FD + 30;
   const edgePt = {Superior: [cx, y0 - 20], Inferior: [cx, yInf], Derecho: [x1 + 70, cy - sideVOff], Izquierdo: [xDim - FD - 40, cy - sideVOff]};
   const edgeAnc = {Superior: 'above', Inferior: 'below', Derecho: 'right', Izquierdo: 'left'};
+  const aX = r.shortIsX ? 'X' : 'Y', bX = r.shortIsX ? 'Y' : 'X', sa = aX.toLowerCase(), sb = bX.toLowerCase();
   let edges = '';
   LI_EDGE_NAMES.forEach(name => {
     const isA = r.dirAEdges.indexOf(name) !== -1;
     const Mneg = isA ? r.arm.Aneg.Mu : r.arm.Bneg.Mu;
     const cond = state.bordes[name].cond;
     const st = LI_EDGE_STYLE[cond] || LI_EDGE_STYLE['Simplemente apoyado'];
-    const ln = ['Borde ' + name, cond, (isA ? 'Ma,neg' : 'Mb,neg') + ' = ' + fmt3(Mneg) + ' t·m/m', 'Malla: Ø' + (isA ? state.armadura.Aneg : state.armadura.Bneg), (isA ? 'ρa,neg' : 'ρb,neg') + ' = ' + fmt3(isA ? r.arm.Aneg.rho : r.arm.Bneg.rho) + ' %'];
+    const ln = ['Borde ' + name, cond, 'M' + (isA ? sa : sb) + ',neg' + ' = ' + fmt3(Mneg) + ' t·m/m', 'Malla: Ø' + (isA ? state.armadura.Aneg : state.armadura.Bneg), 'ρ' + (isA ? sa : sb) + ',neg' + ' = ' + fmt3(isA ? r.arm.Aneg.rho : r.arm.Bneg.rho) + ' %'];
     if (cond === 'Voladizo') ln.splice(2, 0, 'Lv = ' + fmt2(state.bordes[name].Lv) + ' m');
     const [ax, ay, bx, by] = segs[name];
     const tc = cond === 'Simplemente apoyado' ? '#404040' : st.stroke;
@@ -44494,8 +44498,8 @@ function svgLosaIndividual(state, r) {
 
   // LOSA y momentos positivos (dentro de la losa o, con vano/columna, a ambos lados del bloque inferior)
   let centro = '';
-  const lnA = ['Dirección A — positivo', 'Ma,pos = ' + fmt3(r.arm.Apos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Apos, 'ρa,pos = ' + fmt3(r.arm.Apos.rho) + ' %'];
-  const lnB = ['Dirección B — positivo', 'Mb,pos = ' + fmt3(r.arm.Bpos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Bpos, 'ρb,pos = ' + fmt3(r.arm.Bpos.rho) + ' %'];
+  const lnA = ['Dirección ' + aX + ' — positivo', 'M' + sa + ',pos = ' + fmt3(r.arm.Apos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Apos, 'ρ' + sa + ',pos = ' + fmt3(r.arm.Apos.rho) + ' %'];
+  const lnB = ['Dirección ' + bX + ' — positivo', 'M' + sb + ',pos = ' + fmt3(r.arm.Bpos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Bpos, 'ρ' + sb + ',pos = ' + fmt3(r.arm.Bpos.rho) + ' %'];
   const hBloc = n => (n - 1) * FC * 1.3 + FC;
   const caben = !fuera && (FC * 1.4 + hBloc(4) * 2 + 30) <= rh - 10 && tw(lnA[1], FC) <= rw - 16;
   if (caben) {
@@ -44507,7 +44511,7 @@ function svgLosaIndividual(state, r) {
     centro += bloque(cx, cy0, 'below', lnB, {fs: FC, color: '#1F3864'});
   } else {
     centro += T(cx, y0 + 14 + FC, 'LOSA', {fs: FC + 1, fw: 700, c: '#1F3864'});
-    const wInf = Math.max(...[0, 1, 2, 3, 4].map(i => tw(['Borde Inferior', 'Simplemente apoyado', 'Ma,neg = 0,000 t·m/m', 'Malla', 'ρ'][i], FE)));
+    const wInf = Math.max(...[0, 1, 2, 3, 4].map(i => tw(['Borde Inferior', 'Simplemente apoyado', 'Mx,neg = 0,000 t·m/m', 'Malla', 'ρ'][i], FE)));
     const wA = Math.max(...lnA.map(l => tw(l, FC)));
     const xa = Math.min(x0, cx - wInf / 2 - 30 - wA / 2), xb = Math.max(x1, cx + wInf / 2 + 30 + wA / 2);
     centro += bloque(xa, yInf, 'below', lnA, {fs: FC, color: '#1F3864'});
@@ -44672,10 +44676,11 @@ function liDatosHtml(state) {
 
     <div class="xlsx-section">F. Armadura seleccionada (Ø@espaciamiento)</div>
     <table class="xlsx-table"><tbody>
-      ${row('Armadura A — negativo (bordes de dirección A)', 'Ø' + state.armadura.Aneg + ' mm')}
-      ${row('Armadura A — positivo (centro, dirección A)', 'Ø' + state.armadura.Apos + ' mm')}
-      ${row('Armadura B — negativo (bordes de dirección B)', 'Ø' + state.armadura.Bneg + ' mm')}
-      ${row('Armadura B — positivo (centro, dirección B)', 'Ø' + state.armadura.Bpos + ' mm')}
+      ${row('Armadura X — negativo (bordes Derecho e Izquierdo)', 'Ø' + state.armXY.Xneg + ' mm')}
+      ${row('Armadura X — positivo (centro, barras en X)', 'Ø' + state.armXY.Xpos + ' mm')}
+      ${row('Armadura Y — negativo (bordes Superior e Inferior)', 'Ø' + state.armXY.Yneg + ' mm')}
+      ${row('Armadura Y — positivo (centro, barras en Y)', 'Ø' + state.armXY.Ypos + ' mm')}
+      ${row('Luz corta (dirección a de las tablas ACI 318-63)', (state.Lx <= state.Ly ? 'X' : 'Y'))}
     </tbody></table>
     ${state.vano && state.vano.on === 'Sí' ? `<div class="xlsx-section">G. Vano en la losa (coordenadas desde la esquina inferior izquierda)</div>
     <table class="xlsx-table"><tbody>
@@ -44720,25 +44725,26 @@ const LI_CALC_SECTIONS = [
     { t: 'var1', label: 'La — luz corta = MIN(Lx,Ly) [m]', f: 'La', d: 2 },
     { t: 'var1', label: 'Lb — luz larga = MAX(Lx,Ly) [m]', f: 'Lb', d: 2 },
     { t: 'var1', label: 'm = La / Lb', f: 'm', d: 3 },
-    { t: 'text', label: 'Dirección corta (A)', f: 'dirCorta' },
-    { t: 'var1', label: 'N° de bordes discontinuos — dirección A', f: 'countA', d: 0 },
-    { t: 'var1', label: 'N° de bordes discontinuos — dirección B', f: 'countB', d: 0 },
+    { t: 'text', label: 'Eje de la luz corta (a)', f: 'dirCorta' },
+    { t: 'desc', text: 'Dirección {A} = a (luz corta) y dirección {B} = b (luz larga) de las tablas ACI 318-63: M{a} = Ma, M{b} = Mb, coeficientes Ca y Cb.' },
+    { t: 'var1', label: 'N° de bordes discontinuos — dirección {A} (a)', f: 'countA', d: 0 },
+    { t: 'var1', label: 'N° de bordes discontinuos — dirección {B} (b)', f: 'countB', d: 0 },
     { t: 'text', label: 'Caso ACI 318-63 (1-9)', f: 'casoTxt' },
     { t: 'desc', text: 'Descripción del caso: ver "casoDesc" — Casos 2 y 3 (un solo borde discontinuo) se calculan con confianza MEDIA; verificar contra otra referencia si gobiernan el diseño.' },
-    { t: 'var1', label: 'Coeficiente Ca,neg (interpolado en m)', f: 'Cane', d: 3 },
-    { t: 'var1', label: 'Coeficiente Ca,DL+ (interpolado en m)', f: 'Cadl', d: 3 },
-    { t: 'var1', label: 'Coeficiente Ca,LL+ (interpolado en m)', f: 'Call', d: 3 },
-    { t: 'var1', label: 'Coeficiente Cb,neg (interpolado en m)', f: 'Cbne', d: 3 },
-    { t: 'var1', label: 'Coeficiente Cb,DL+ (interpolado en m)', f: 'Cbdl', d: 3 },
-    { t: 'var1', label: 'Coeficiente Cb,LL+ (interpolado en m)', f: 'Cbll', d: 3 },
+    { t: 'var1', label: 'Coeficiente Ca,neg — dirección {A} (interpolado en m)', f: 'Cane', d: 3 },
+    { t: 'var1', label: 'Coeficiente Ca,DL+ — dirección {A} (interpolado en m)', f: 'Cadl', d: 3 },
+    { t: 'var1', label: 'Coeficiente Ca,LL+ — dirección {A} (interpolado en m)', f: 'Call', d: 3 },
+    { t: 'var1', label: 'Coeficiente Cb,neg — dirección {B} (interpolado en m)', f: 'Cbne', d: 3 },
+    { t: 'var1', label: 'Coeficiente Cb,DL+ — dirección {B} (interpolado en m)', f: 'Cbdl', d: 3 },
+    { t: 'var1', label: 'Coeficiente Cb,LL+ — dirección {B} (interpolado en m)', f: 'Cbll', d: 3 },
   ]},
   { num: '3', title: 'Momentos de diseño [ton·m/m]', hdrDE: false, rows: [
-    { t: 'var1', label: 'Mv,a — momento adicional por voladizo en A', f: 'Mva', d: 3 },
-    { t: 'var1', label: 'Mv,b — momento adicional por voladizo en B', f: 'Mvb', d: 3 },
-    { t: 'var1', label: 'Ma,neg = Ca,neg·wu·La² + Mv,a', f: 'Mane', d: 3 },
-    { t: 'var1', label: 'Ma,pos = Ca,DL+·wu,d·La² + Ca,LL+·wu,l·La²', f: 'Mapo', d: 3 },
-    { t: 'var1', label: 'Mb,neg = Cb,neg·wu·Lb² + Mv,b', f: 'Mbne', d: 3 },
-    { t: 'var1', label: 'Mb,pos = Cb,DL+·wu,d·Lb² + Cb,LL+·wu,l·Lb²', f: 'Mbpo', d: 3 },
+    { t: 'var1', label: 'Mv,{a} — momento adicional por voladizo en dirección {A}', f: 'Mva', d: 3 },
+    { t: 'var1', label: 'Mv,{b} — momento adicional por voladizo en dirección {B}', f: 'Mvb', d: 3 },
+    { t: 'var1', label: 'M{a},neg = Ma,neg = Ca,neg·wu·La² + Mv,{a}', f: 'Mane', d: 3 },
+    { t: 'var1', label: 'M{a},pos = Ma,pos = Ca,DL+·wu,d·La² + Ca,LL+·wu,l·La²', f: 'Mapo', d: 3 },
+    { t: 'var1', label: 'M{b},neg = Mb,neg = Cb,neg·wu·Lb² + Mv,{b}', f: 'Mbne', d: 3 },
+    { t: 'var1', label: 'M{b},pos = Mb,pos = Cb,DL+·wu,d·Lb² + Cb,LL+·wu,l·Lb²', f: 'Mbpo', d: 3 },
   ]},
   { num: '4', title: 'Verificación de espesor mínimo', hdrDE: false, rows: [
     { t: 'var1', label: 'Ln — luz libre larga = Lb [m]', f: 'Ln', d: 2 },
@@ -44750,18 +44756,18 @@ const LI_CALC_SECTIONS = [
   { num: '5', title: 'Diseño de armadura a flexión (ACI 318-19)', hdrDE: false, rows: [
     { t: 'var1', label: 'd superior (acero negativo) = h - rec - Øsup/2 [cm]', f: 'dtop', d: 2 },
     { t: 'var1', label: 'd inferior (acero positivo) = h - rec - Øinf/2 [cm]', f: 'dbot', d: 2 },
-    ...liArmSeccionRows('Aneg', 'A — negativo, bordes de dirección A'),
-    ...liArmSeccionRows('Apos', 'A — positivo, centro, dirección A'),
-    ...liArmSeccionRows('Bneg', 'B — negativo, bordes de dirección B'),
-    ...liArmSeccionRows('Bpos', 'B — positivo, centro, dirección B'),
+    ...liArmSeccionRows('Aneg', '{A} — negativo, bordes de dirección {A}'),
+    ...liArmSeccionRows('Apos', '{A} — positivo, centro, dirección {A}'),
+    ...liArmSeccionRows('Bneg', '{B} — negativo, bordes de dirección {B}'),
+    ...liArmSeccionRows('Bpos', '{B} — positivo, centro, dirección {B}'),
   ]},
   { num: '6', title: 'Resumen de verificaciones', hdrDE: false, rows: [
     { t: 'chk', label: 'Espesor mínimo', estL: 'estadoH', forceNA: true },
-    { t: 'chk', label: 'Armadura A — negativo', estL: 'Aneg_ok', forceNA: true },
-    { t: 'chk', label: 'Armadura A — positivo', estL: 'Apos_ok', forceNA: true },
-    { t: 'chk', label: 'Armadura B — negativo', estL: 'Bneg_ok', forceNA: true },
-    { t: 'chk', label: 'Armadura B — positivo', estL: 'Bpos_ok', forceNA: true },
-    { t: 'desc', text: 'Método de los 9 casos ACI 318-63/CRSI (coeficientes Ca/Cb con interpolación lineal en m = La/Lb). El voladizo se superpone como momento adicional Mv = wu·Lv²/2 en la dirección correspondiente. Espesor mínimo y diseño a flexión según ACI 318-19. No considera punzonamiento, corte ni deflexiones diferidas.' },
+    { t: 'chk', label: 'Armadura {A} — negativo', estL: 'Aneg_ok', forceNA: true },
+    { t: 'chk', label: 'Armadura {A} — positivo', estL: 'Apos_ok', forceNA: true },
+    { t: 'chk', label: 'Armadura {B} — negativo', estL: 'Bneg_ok', forceNA: true },
+    { t: 'chk', label: 'Armadura {B} — positivo', estL: 'Bpos_ok', forceNA: true },
+    { t: 'desc', text: 'Método de los 9 casos ACI 318-63/CRSI (coeficientes Ca/Cb con interpolación lineal en m = La/Lb; a = luz corta, b = luz larga). El voladizo se superpone como momento adicional Mv = wu·Lv²/2 en la dirección correspondiente. Espesor mínimo y diseño a flexión según ACI 318-19. No considera punzonamiento, corte ni deflexiones diferidas.' },
   ]},
 ];
 
@@ -44773,10 +44779,10 @@ function liPlacaSections(rr) {
   const rows = [
     { t: 'desc', text: p.hasC ? 'Con columna interior el método de los 9 casos no es aplicable: momentos de diseño de las mallas desde el análisis de placa por elementos finitos (ACI 318-19 §8.2.1), promediados en franjas de ancho bw.' :
       'Momentos de los 9 casos amplificados por k = M(MEF con vano)/M(MEF sin vano) ≥ 1, promediados en franjas de ancho bw fuera de la zona del vano (ACI 318-19 §8.5.4.1).' },
-    { t: 'var1', label: 'Ma,neg de diseño [tf·m/m]', f: 'pl_MAneg', d: 3 }, { t: 'var1', label: 'Ma,pos de diseño [tf·m/m]', f: 'pl_MApos', d: 3 },
-    { t: 'var1', label: 'Mb,neg de diseño [tf·m/m]', f: 'pl_MBneg', d: 3 }, { t: 'var1', label: 'Mb,pos de diseño [tf·m/m]', f: 'pl_MBpos', d: 3 },
+    { t: 'var1', label: 'M{a},neg de diseño [tf·m/m]', f: 'pl_MAneg', d: 3 }, { t: 'var1', label: 'M{a},pos de diseño [tf·m/m]', f: 'pl_MApos', d: 3 },
+    { t: 'var1', label: 'M{b},neg de diseño [tf·m/m]', f: 'pl_MBneg', d: 3 }, { t: 'var1', label: 'M{b},pos de diseño [tf·m/m]', f: 'pl_MBpos', d: 3 },
   ];
-  if (p.k) rows.push({ t: 'text', label: 'k (A neg / A pos / B neg / B pos)', f: 'pl_k' });
+  if (p.k) rows.push({ t: 'text', label: 'k ({A} neg / {A} pos / {B} neg / {B} pos)', f: 'pl_k' });
   secs.push({ num: '7', title: 'Análisis de placa (MEF) y momentos de diseño', hdrDE: false, rows });
   let n = 8;
   if (p.hasV) {
@@ -44844,10 +44850,21 @@ function liPlacaRR(rr) {
 }
 function st_cart(p) { return p.drop ? p.dropTipo : 'Sin cartela'; }
 
+// Rótulos por eje: {A}/{a} = eje de la luz corta (dirección a de ACI 318-63), {B}/{b} = eje de la luz larga.
+function liAx(t, shortIsX) {
+  if (typeof t !== 'string') return t;
+  const A = shortIsX ? 'X' : 'Y', B = shortIsX ? 'Y' : 'X';
+  return t.replace(/\{A\}/g, A).replace(/\{B\}/g, B).replace(/\{a\}/g, A.toLowerCase()).replace(/\{b\}/g, B.toLowerCase());
+}
+function liAxSecs(secs, shortIsX) {
+  return secs.map(sc => Object.assign({}, sc, { title: liAx(sc.title, shortIsX),
+    rows: (sc.rows || []).map(rw => Object.assign({}, rw, rw.label != null ? { label: liAx(rw.label, shortIsX) } : {}, rw.text != null ? { text: liAx(rw.text, shortIsX) } : {})) }));
+}
 function liCalcHtml(rr, opts) {
   const resumen = !!(opts && opts.resumen);
   const extra = liPlacaSections(rr);
-  return xlsxBuildCalculoHtml(LI_CALC_SECTIONS.concat(extra), rr, {
+  const secsXY = liAxSecs(LI_CALC_SECTIONS.concat(extra), rr.shortIsX);
+  return xlsxBuildCalculoHtml(secsXY, rr, {
     resumen,
     intro: 'Diseño de una losa rectangular aislada con los 4 bordes independientemente configurables (Continuo, Simplemente apoyado o Voladizo): método de los 9 casos ACI 318-63/CRSI (coeficientes Ca/Cb) para momentos de diseño, verificación de espesor mínimo y diseño de armadura a flexión en ambas direcciones (ACI 318-19).',
     globalNum: String(7 + extra.length), globalTitle: 'ESTATUS GLOBAL',
@@ -44901,6 +44918,7 @@ function renderLosaIndividual(container) {
       Izquierdo:{cond:'Simplemente apoyado', Lv:0},
     },
     armadura: {Aneg:'10@15', Apos:'10@15', Bneg:'10@15', Bpos:'10@15'},
+    armXY: {Xneg:'10@15', Xpos:'10@15', Yneg:'10@15', Ypos:'10@15'},   // mallas por eje; armadura (a/b) se deriva en readState
     bw: 0.50,
     vano: {on:'No', x0:1.50, y0:1.50, a:1.00, b:1.00, db:12},
     col: {on:'No', xc:2.50, yc:2.50, c1:30, c2:30, cartela:'Sin cartela', hc:10, Lcx:1.80, Lcy:1.80,
@@ -45026,15 +45044,17 @@ function renderLosaIndividual(container) {
     <div class="panel">
       <h3>4 · Selección de armadura (Ø@espaciamiento)</h3>
       <div class="field-grid">
-        <div class="field"><label>Armadura A — negativo (bordes de dirección A)</label>
-          <select id="li_arm_Aneg">${armSel(state.armadura.Aneg)}</select></div>
-        <div class="field"><label>Armadura A — positivo (centro, dirección A)</label>
-          <select id="li_arm_Apos">${armSel(state.armadura.Apos)}</select></div>
-        <div class="field"><label>Armadura B — negativo (bordes de dirección B)</label>
-          <select id="li_arm_Bneg">${armSel(state.armadura.Bneg)}</select></div>
-        <div class="field"><label>Armadura B — positivo (centro, dirección B)</label>
-          <select id="li_arm_Bpos">${armSel(state.armadura.Bpos)}</select></div>
+        <div class="field"><label>Armadura X — negativo (bordes Derecho e Izquierdo)</label>
+          <select id="li_arm_Xneg">${armSel(state.armXY.Xneg)}</select></div>
+        <div class="field"><label>Armadura X — positivo (centro, barras en X)</label>
+          <select id="li_arm_Xpos">${armSel(state.armXY.Xpos)}</select></div>
+        <div class="field"><label>Armadura Y — negativo (bordes Superior e Inferior)</label>
+          <select id="li_arm_Yneg">${armSel(state.armXY.Yneg)}</select></div>
+        <div class="field"><label>Armadura Y — positivo (centro, barras en Y)</label>
+          <select id="li_arm_Ypos">${armSel(state.armXY.Ypos)}</select></div>
       </div>
+      <div class="note" id="li_axNote"></div>
+      <div data-fs-extra="li_armAB" id="li_armAB" hidden></div>
     </div>
 
     <div class="panel">
@@ -45070,7 +45090,7 @@ function renderLosaIndividual(container) {
     <div class="panel">
       <h3>10 · Resumen / estatus</h3>
       <div id="li_resumen"></div>
-      <div class="disclosure">Método de los 9 casos ACI 318-63/CRSI (coeficientes Ca/Cb con interpolación lineal en m = La/Lb). Casos 2 y 3 (un solo borde discontinuo) se muestran con confianza MEDIA — verificar contra otra referencia si gobiernan el diseño. El voladizo se superpone como momento adicional Mv = wu·Lv²/2 en la dirección correspondiente. Espesor mínimo y diseño a flexión según ACI 318-19. No considera punzonamiento, corte ni deflexiones diferidas.</div>
+      <div class="disclosure">Método de los 9 casos ACI 318-63/CRSI (coeficientes Ca/Cb con interpolación lineal en m = La/Lb; a = luz corta, b = luz larga). Casos 2 y 3 (un solo borde discontinuo) se muestran con confianza MEDIA — verificar contra otra referencia si gobiernan el diseño. El voladizo se superpone como momento adicional Mv = wu·Lv²/2 en la dirección correspondiente. Espesor mínimo y diseño a flexión según ACI 318-19. No considera punzonamiento, corte ni deflexiones diferidas.</div>
     </div>
 
     <div id="printSheetCompleto"></div><div id="printSheetResumen"></div>
@@ -45093,10 +45113,13 @@ function renderLosaIndividual(container) {
       if (condEl) state.bordes[name].cond = condEl.value;
       if (lvEl) state.bordes[name].Lv = parseFloat(lvEl.value) || 0;
     });
-    ['Aneg','Apos','Bneg','Bpos'].forEach(k => {
+    ['Xneg','Xpos','Yneg','Ypos'].forEach(k => {
       const el = document.getElementById('li_arm_' + k);
-      if (el) state.armadura[k] = el.value;
+      if (el) state.armXY[k] = el.value;
     });
+    // el método de los 9 casos trabaja en a (luz corta) y b (luz larga): las mallas X/Y se asignan según el eje corto
+    const sX = state.Lx <= state.Ly, X = state.armXY;
+    state.armadura = sX ? {Aneg: X.Xneg, Apos: X.Xpos, Bneg: X.Yneg, Bpos: X.Ypos} : {Aneg: X.Yneg, Apos: X.Ypos, Bneg: X.Xneg, Bpos: X.Xpos};
     const g = id => document.getElementById(id), num = id => parseFloat(String(g(id).value).replace(',', '.')) || 0;
     state.bw = num('li_bw');
     state.vano = {on: g('li_v_on').value, x0: num('li_v_x0'), y0: num('li_v_y0'), a: num('li_v_a'), b: num('li_v_b'), db: num('li_v_db')};
@@ -45113,6 +45136,8 @@ function renderLosaIndividual(container) {
   function recalc() {
     readState();
     const r = calcLosaIndividual(state);
+    const aX = r.shortIsX ? 'X' : 'Y', bX = r.shortIsX ? 'Y' : 'X', ax = aX.toLowerCase(), bx = bX.toLowerCase();
+    document.getElementById('li_axNote').innerHTML = 'Luz corta en <b>' + aX + '</b>: las tablas ACI 318-63 llaman <b>a</b> a la dirección ' + aX + ' y <b>b</b> a la dirección ' + bX + ' (M' + ax + ' = Ma, M' + bx + ' = Mb, coeficientes Ca y Cb). Mx: momento en la dirección X, lo toman las barras paralelas a X.';
 
     document.getElementById('li_cargas').innerHTML = `
       <table class="results">
@@ -45125,27 +45150,27 @@ function renderLosaIndividual(container) {
         <tr><td>La — luz corta = MIN(Lx,Ly)</td><td class="num">${fmt2(r.La)} m</td></tr>
         <tr><td>Lb — luz larga = MAX(Lx,Ly)</td><td class="num">${fmt2(r.Lb)} m</td></tr>
         <tr><td>m = La / Lb</td><td class="num">${fmt3(r.m)}</td></tr>
-        <tr><td>Dirección corta (A)</td><td class="num">${r.shortIsX ? 'X' : 'Y'}</td></tr>
-        <tr><td>N° de bordes discontinuos — dirección A</td><td class="num">${r.countA}</td></tr>
-        <tr><td>N° de bordes discontinuos — dirección B</td><td class="num">${r.countB}</td></tr>
+        <tr><td>Eje de la luz corta (a)</td><td class="num">${aX}</td></tr>
+        <tr><td>N° de bordes discontinuos — dirección ${aX} (a)</td><td class="num">${r.countA}</td></tr>
+        <tr><td>N° de bordes discontinuos — dirección ${bX} (b)</td><td class="num">${r.countB}</td></tr>
         <tr><td>Caso ACI 318-63 (1-9)</td><td class="num">${r.caso} ${r.confianzaMedia ? '<span class="chip warn">confianza MEDIA</span>' : ''}</td></tr>
         <tr><td colspan="2" style="color:var(--ink-muted); font-style:italic;">${r.casoDesc}</td></tr>
-        <tr><td>Coeficiente Ca,neg</td><td class="num">${fmt3(r.coef.Cane)}</td></tr>
-        <tr><td>Coeficiente Ca,DL+</td><td class="num">${fmt3(r.coef.Cadl)}</td></tr>
-        <tr><td>Coeficiente Ca,LL+</td><td class="num">${fmt3(r.coef.Call)}</td></tr>
-        <tr><td>Coeficiente Cb,neg</td><td class="num">${fmt3(r.coef.Cbne)}</td></tr>
-        <tr><td>Coeficiente Cb,DL+</td><td class="num">${fmt3(r.coef.Cbdl)}</td></tr>
-        <tr><td>Coeficiente Cb,LL+</td><td class="num">${fmt3(r.coef.Cbll)}</td></tr>
+        <tr><td>Coeficiente Ca,neg — dirección ${aX}</td><td class="num">${fmt3(r.coef.Cane)}</td></tr>
+        <tr><td>Coeficiente Ca,DL+ — dirección ${aX}</td><td class="num">${fmt3(r.coef.Cadl)}</td></tr>
+        <tr><td>Coeficiente Ca,LL+ — dirección ${aX}</td><td class="num">${fmt3(r.coef.Call)}</td></tr>
+        <tr><td>Coeficiente Cb,neg — dirección ${bX}</td><td class="num">${fmt3(r.coef.Cbne)}</td></tr>
+        <tr><td>Coeficiente Cb,DL+ — dirección ${bX}</td><td class="num">${fmt3(r.coef.Cbdl)}</td></tr>
+        <tr><td>Coeficiente Cb,LL+ — dirección ${bX}</td><td class="num">${fmt3(r.coef.Cbll)}</td></tr>
       </table>`;
 
     document.getElementById('li_momentos').innerHTML = `
       <table class="results">
-        <tr><td>Mv,a — momento adicional por voladizo en A</td><td class="num">${fmt3(r.Mva)} t·m/m</td></tr>
-        <tr><td>Mv,b — momento adicional por voladizo en B</td><td class="num">${fmt3(r.Mvb)} t·m/m</td></tr>
-        <tr><td>Ma,neg = Ca,neg·wu·La² + Mv,a</td><td class="num">${fmt3(r.Mane)} t·m/m</td></tr>
-        <tr><td>Ma,pos = Ca,DL+·wu,d·La² + Ca,LL+·wu,l·La²</td><td class="num">${fmt3(r.Mapo)} t·m/m</td></tr>
-        <tr><td>Mb,neg = Cb,neg·wu·Lb² + Mv,b</td><td class="num">${fmt3(r.Mbne)} t·m/m</td></tr>
-        <tr><td>Mb,pos = Cb,DL+·wu,d·Lb² + Cb,LL+·wu,l·Lb²</td><td class="num">${fmt3(r.Mbpo)} t·m/m</td></tr>
+        <tr><td>Mv,${ax} — momento adicional por voladizo en dirección ${aX}</td><td class="num">${fmt3(r.Mva)} t·m/m</td></tr>
+        <tr><td>Mv,${bx} — momento adicional por voladizo en dirección ${bX}</td><td class="num">${fmt3(r.Mvb)} t·m/m</td></tr>
+        <tr><td>M${ax},neg = Ma,neg = Ca,neg·wu·La² + Mv,${ax}</td><td class="num">${fmt3(r.Mane)} t·m/m</td></tr>
+        <tr><td>M${ax},pos = Ma,pos = Ca,DL+·wu,d·La² + Ca,LL+·wu,l·La²</td><td class="num">${fmt3(r.Mapo)} t·m/m</td></tr>
+        <tr><td>M${bx},neg = Mb,neg = Cb,neg·wu·Lb² + Mv,${bx}</td><td class="num">${fmt3(r.Mbne)} t·m/m</td></tr>
+        <tr><td>M${bx},pos = Mb,pos = Cb,DL+·wu,d·Lb² + Cb,LL+·wu,l·Lb²</td><td class="num">${fmt3(r.Mbpo)} t·m/m</td></tr>
       </table>`;
 
     document.getElementById('li_espesor').innerHTML = `
@@ -45159,8 +45184,8 @@ function renderLosaIndividual(container) {
       </table>`;
 
     const seccionNombre = {
-      Aneg:'A — negativo (bordes de dirección A)', Apos:'A — positivo (centro, dirección A)',
-      Bneg:'B — negativo (bordes de dirección B)', Bpos:'B — positivo (centro, dirección B)',
+      Aneg: aX + ' — negativo (bordes, dirección ' + aX + ')', Apos: aX + ' — positivo (centro, dirección ' + aX + ')',
+      Bneg: bX + ' — negativo (bordes, dirección ' + bX + ')', Bpos: bX + ' — positivo (centro, dirección ' + bX + ')',
     };
     document.getElementById('li_armadura').innerHTML = `
       <table class="results">
@@ -45186,10 +45211,10 @@ function renderLosaIndividual(container) {
 
     document.getElementById('li_resumen').innerHTML = `
       <div class="verdict-row"><span>Espesor mínimo</span><span>${chip(r.estadoH)}</span></div>
-      <div class="verdict-row"><span>Armadura A — negativo</span><span>${chip(r.arm.Aneg.ok)}</span></div>
-      <div class="verdict-row"><span>Armadura A — positivo</span><span>${chip(r.arm.Apos.ok)}</span></div>
-      <div class="verdict-row"><span>Armadura B — negativo</span><span>${chip(r.arm.Bneg.ok)}</span></div>
-      <div class="verdict-row"><span>Armadura B — positivo</span><span>${chip(r.arm.Bpos.ok)}</span></div>
+      <div class="verdict-row"><span>Armadura ${aX} — negativo</span><span>${chip(r.arm.Aneg.ok)}</span></div>
+      <div class="verdict-row"><span>Armadura ${aX} — positivo</span><span>${chip(r.arm.Apos.ok)}</span></div>
+      <div class="verdict-row"><span>Armadura ${bX} — negativo</span><span>${chip(r.arm.Bneg.ok)}</span></div>
+      <div class="verdict-row"><span>Armadura ${bX} — positivo</span><span>${chip(r.arm.Bpos.ok)}</span></div>
       ${pl && pl.errores.length ? `<div class="verdict-row"><span>Datos del vano / columna</span><span>${chip(false)}</span></div>` : ''}
       ${pl && !pl.errores.length && pl.hasV ? `<div class="verdict-row"><span>Refuerzo junto al vano</span><span>${chip(pl.vanoOk)}</span></div>` : ''}
       ${pl && !pl.errores.length && pl.hasC ? `<div class="verdict-row"><span>Armadura superior sobre la columna</span><span>${chip(pl.topCol.X.ok && pl.topCol.Y.ok)}</span></div>
@@ -45198,6 +45223,17 @@ function renderLosaIndividual(container) {
 
     liBuildPrintSheets(state, r);
   }
+
+  // Archivos guardados antes de los rótulos X/Y: traían las mallas como A (luz corta) / B (luz larga).
+  const armAB = document.getElementById('li_armAB');
+  if (armAB) armAB.__fsExtra = { claves: /^#li_arm_[AB](neg|pos)$/, capture: () => null, restore: () => {},
+    legacy: saved => {
+      const f = saved && saved.fields; if (!f || !f['#li_arm_Aneg']) return;
+      const v = k => f[k] ? parseFloat(String(f[k].v).replace(',', '.')) || 0 : 0;
+      const sX = v('#li_Lx') <= v('#li_Ly');
+      const map = sX ? {Aneg:'Xneg', Apos:'Xpos', Bneg:'Yneg', Bpos:'Ypos'} : {Aneg:'Yneg', Apos:'Ypos', Bneg:'Xneg', Bpos:'Xpos'};
+      Object.keys(map).forEach(k => { const el = document.getElementById('li_arm_' + map[k]); if (el && f['#li_arm_' + k]) fsSetFieldValue(el, f['#li_arm_' + k]); });
+    } };
 
   container.querySelectorAll('input,select').forEach(el => el.addEventListener('input', recalc));
   recalc();
