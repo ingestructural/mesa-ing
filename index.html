@@ -3044,6 +3044,9 @@ const TOOLS = [
   { id:'impacto-caida', cat:'Cargas', name:'Impacto de Cuerpo en Caída Libre sobre el Modelo RAM', file:null,
     desc:'Cargue el .zip del modelo RAM Elements, elija el nudo o el punto de una barra donde cae el cuerpo y dé su masa M y la altura H: la planilla calcula la rigidez del punto con el modelo completo (análisis matricial 3D validado contra los resultados de RAM del mismo archivo), la fuerza de impacto en tf y el desplazamiento máximo.',
     tag:'Conservación de la energía · rigidez del modelo RAM', calc:'impactoCaida' },
+  { id:'fuerzas-correa', cat:'Cargas', name:'Fuerzas de Correa sobre el Eje del Motorreductor', file:'Fuerzas_Correa_Motorreductor.xlsx',
+    desc:'Transmisión por correa abierta entre dos poleas coplanares: componentes Fx y Fy, con signo, de la fuerza que la correa ejerce sobre el eje de salida del motorreductor, con O2 en cualquier cuadrante y poleas iguales o distintas. Tres modos de carga (tensiones conocidas; torque y ramal flojo; torque y relación de tensiones), ramal tenso A/B, esquema a escala y casos de control.',
+    tag:'Correa abierta · equilibrio de tensiones de ramal', calc:'fuerzasCorrea' },
 
   { id:'aguas-lluvias', cat:'Hidráulica y pavimentación', name:'Aguas Lluvias de Techos — Canaletas, Bajadas y Evacuación Aérea', file:null,
     desc:'Galpón de 1 a 3 naves sobre una grilla común de ejes (naves de distinto largo y desfasadas): canaletas de alero, limahoya y junto a muro, bajadas y colectores aéreos puestos con clic en la planta, áreas tributarias y caudales por método racional.',
@@ -66585,7 +66588,330 @@ window.REDISENO_DIAG['impacto-caida'] = function () {   // rojo solo si δmax > 
     falta: `Cualquiera de estas (por separado): altura de caída H ≤ ${n(v.Hmax, 3)} m; masa M ≤ ${n(v.Mmax, 1)} kg; o rigidez del punto k ≥ ${n(v.kmin, 1)} tf/m (actual ${n(L.r.k, 1)} tf/m), rigidizando la estructura en RAM y volviendo a cargar el .zip.` }];
 };
 
-const CALC_RENDERERS = { impactoCaida: renderImpactoCaida, empujeVentilador: renderEmpujeVentilador, soCalzado: renderSoCalzado, arriostramientos: renderArriostramientos, informes: renderInformes, murosTrafo: renderMurosTrafo, memorias: renderMemorias, eett: renderEETT, vigaFundTorsion: renderVigaFundTorsion, costaneras: renderCostaneras, perfilesH: renderPerfilesH, flexionAtiesadores: renderFlexionAtiesadores,
+/* =========================================================================
+   FUERZAS DE CORREA SOBRE EL EJE DEL MOTORREDUCTOR
+   Transmisión por correa abierta, dos poleas coplanares de ejes paralelos.
+   Origen O1 = eje de salida del motorreductor; O2 = eje accionado.
+   +X a la derecha, +Y hacia arriba (vista del esquema).
+   Ramal A a la izquierda de la línea dirigida O1→O2; B a la derecha.
+   Geometría de correa abierta: sen β = (D2 − D1)/(2C) (ángulo de los ramales
+   rectos respecto de la línea de centros), con el signo de D2 − D1.
+   Unidades: mm, kN, N·m (2M/D1 con M en N·m y D1 en mm da kN).
+   ========================================================================= */
+const FC_GN = 9.80665;   // kN por tf
+const FC_MODOS = [
+  { id: '1', nom: '1. Tensiones conocidas (Tt, Tf)' },
+  { id: '2', nom: '2. Torque y tensión del ramal flojo (M, Tf)' },
+  { id: '3', nom: '3. Torque y relación de tensiones (M, q)' },
+];
+
+function calcFuerzasCorrea(s) {
+  const r = { falta: [], invalido: [] };
+  const F = (v, n) => { if (!isFinite(v)) r.falta.push(n); };
+  F(s.dx, 'ΔX'); F(s.dy, 'ΔY'); F(s.D1, 'D1'); F(s.D2, 'D2');
+  if (s.modo === '1') { F(s.Tt, 'Tt'); F(s.Tf, 'Tf'); }
+  else if (s.modo === '2') { F(s.M, 'M'); F(s.Tf, 'Tf'); }
+  else if (s.modo === '3') { F(s.M, 'M'); F(s.q, 'q'); }
+  else r.falta.push('modo de cálculo');
+  if (s.ramal !== 'A' && s.ramal !== 'B') r.falta.push('ramal tenso');
+  if (isFinite(s.D1) && !(s.D1 > 0)) r.invalido.push('D1 debe ser mayor que 0 mm');
+  if (isFinite(s.D2) && !(s.D2 > 0)) r.invalido.push('D2 debe ser mayor que 0 mm');
+  if (isFinite(s.dx) && isFinite(s.dy)) {
+    r.C = Math.hypot(s.dx, s.dy);
+    if (s.D1 > 0 && s.D2 > 0) {
+      r.Cmin = (s.D1 + s.D2) / 2;
+      if (!(r.C > r.Cmin)) r.invalido.push(`C = ${fcN(r.C, 1)} mm ≤ (D1 + D2)/2 = ${fcN(r.Cmin, 1)} mm: las circunferencias primitivas no quedan separadas`);
+    } else if (!(r.C > 0)) r.invalido.push('ΔX y ΔY no pueden ser ambos 0');
+  }
+  if (s.modo === '1' && isFinite(s.Tt) && isFinite(s.Tf)) {
+    if (!(s.Tf >= 0)) r.invalido.push('Tf debe ser ≥ 0');
+    if (!(s.Tt >= s.Tf)) r.invalido.push('Tt debe ser ≥ Tf');
+  }
+  if (s.modo === '2') {
+    if (isFinite(s.M) && !(s.M >= 0)) r.invalido.push('M debe ser ≥ 0');
+    if (isFinite(s.Tf) && !(s.Tf >= 0)) r.invalido.push('Tf debe ser ≥ 0');
+  }
+  if (s.modo === '3') {
+    if (isFinite(s.M) && !(s.M > 0)) r.invalido.push('M debe ser > 0');
+    if (isFinite(s.q) && !(s.q > 1)) r.invalido.push('q debe ser > 1');
+  }
+  r.ok = !r.falta.length && !r.invalido.length;
+  if (!r.ok) return r;
+  // tensiones por modo
+  if (s.modo === '1') { r.Tt = s.Tt; r.Tf = s.Tf; r.dT = s.Tt - s.Tf; r.Mcalc = r.dT * s.D1 / 2; }
+  else if (s.modo === '2') { r.dT = 2 * s.M / s.D1; r.Tf = s.Tf; r.Tt = s.Tf + r.dT; r.Mcalc = s.M; }
+  else { r.dT = 2 * s.M / s.D1; r.Tf = r.dT / (s.q - 1); r.Tt = s.q * r.Tf; r.Mcalc = s.M; }
+  // geometría
+  r.ux = s.dx / r.C; r.uy = s.dy / r.C;
+  r.s = (s.D2 - s.D1) / (2 * r.C); r.c = Math.sqrt(1 - r.s * r.s);
+  r.beta = Math.asin(r.s) * 180 / Math.PI;
+  r.ax = r.c * r.ux - r.s * r.uy; r.ay = r.c * r.uy + r.s * r.ux;
+  r.bx = r.c * r.ux + r.s * r.uy; r.by = r.c * r.uy - r.s * r.ux;
+  r.TA = s.ramal === 'A' ? r.Tt : r.Tf; r.TB = s.ramal === 'A' ? r.Tf : r.Tt;
+  r.FAx = r.TA * r.ax; r.FAy = r.TA * r.ay; r.FBx = r.TB * r.bx; r.FBy = r.TB * r.by;
+  r.Fx = r.FAx + r.FBx; r.Fy = r.FAy + r.FBy;
+  r.R = Math.hypot(r.Fx, r.Fy); r.th = Math.atan2(r.Fy, r.Fx) * 180 / Math.PI;
+  return r;
+}
+function fcN(v, d) { return (typeof v === 'number' && isFinite(v)) ? v.toLocaleString('es-CL', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—'; }
+
+/* Casos de verificación (D1 = 200 mm, ΔX = 1.000 mm, ΔY = 0, Tt = 6 kN, Tf = 2 kN) */
+const FC_VER = [
+  { nom: 'Poleas iguales, A tenso (modo 1)', s: { dx: 1000, dy: 0, D1: 200, D2: 200, modo: '1', ramal: 'A', Tt: 6, Tf: 2 }, Fx: 8, Fy: 0 },
+  { nom: 'Polea accionada mayor, A tenso (modo 1)', s: { dx: 1000, dy: 0, D1: 200, D2: 400, modo: '1', ramal: 'A', Tt: 6, Tf: 2 }, Fx: 7.960, Fy: 0.400 },
+  { nom: 'Misma geometría, B tenso (modo 1)', s: { dx: 1000, dy: 0, D1: 200, D2: 400, modo: '1', ramal: 'B', Tt: 6, Tf: 2 }, Fx: 7.960, Fy: -0.400 },
+  { nom: 'Caso 2 en modo 2: M = 400 N·m, Tf = 2 kN', s: { dx: 1000, dy: 0, D1: 200, D2: 400, modo: '2', ramal: 'A', M: 400, Tf: 2 }, Fx: 7.960, Fy: 0.400 },
+  { nom: 'Caso 2 en modo 3: M = 400 N·m, q = 3', s: { dx: 1000, dy: 0, D1: 200, D2: 400, modo: '3', ramal: 'A', M: 400, q: 3 }, Fx: 7.960, Fy: 0.400 },
+  { nom: 'Caso 2 con ΔX = −1.000 mm, A tenso (signos invertidos)', s: { dx: -1000, dy: 0, D1: 200, D2: 400, modo: '1', ramal: 'A', Tt: 6, Tf: 2 }, Fx: -7.960, Fy: -0.400 },
+];
+
+function svgFuerzasCorrea(s, r, opt) {
+  const o = opt || {};
+  const ilus = !r.ok;
+  const g = ilus ? { dx: 1000, dy: 350, D1: 220, D2: 420 } : s;
+  const C = Math.hypot(g.dx, g.dy), ux = g.dx / C, uy = g.dy / C, sn = (g.D2 - g.D1) / (2 * C), cs = Math.sqrt(Math.max(0, 1 - sn * sn));
+  const a = [cs * ux - sn * uy, cs * uy + sn * ux], b = [cs * ux + sn * uy, cs * uy - sn * ux];
+  const R1 = g.D1 / 2, R2 = g.D2 / 2;
+  const nA = [-a[1], a[0]], nB = [b[1], -b[0]];
+  const W = 560, H = 330, mg = 62;
+  const xs = [-R1, R1, g.dx - R2, g.dx + R2, 0, g.dx], ys = [-R1, R1, g.dy - R2, g.dy + R2, 0, g.dy];
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const k = Math.min((W - 2 * mg) / (x1 - x0 || 1), (H - 2 * mg) / (y1 - y0 || 1));
+  const cx = W / 2 - k * (x0 + x1) / 2, cy = H / 2 + k * (y0 + y1) / 2;
+  const P = (x, y) => [cx + k * x, cy - k * y];
+  const f1 = v => v.toFixed(1);
+  const ln = (p, q, at) => `<line x1="${f1(p[0])}" y1="${f1(p[1])}" x2="${f1(q[0])}" y2="${f1(q[1])}" ${at}/>`;
+  const tx = (p, t, at) => `<text x="${f1(p[0])}" y="${f1(p[1])}" ${at || ''}>${t}</text>`;
+  const O1 = P(0, 0), O2 = P(g.dx, g.dy);
+  const A1 = P(R1 * nA[0], R1 * nA[1]), A2 = P(g.dx + R2 * nA[0], g.dy + R2 * nA[1]);
+  const B1 = P(R1 * nB[0], R1 * nB[1]), B2 = P(g.dx + R2 * nB[0], g.dy + R2 * nB[1]);
+  const id = o.id || 'fc_esq';
+  let t = `<svg id="${id}" viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;background:#fff" font-family="Arial" font-size="12">
+    <defs><marker id="${id}K" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#000"/></marker>
+    <marker id="${id}R" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#c00000"/></marker>
+    <marker id="${id}T" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto"><path d="M1,7 L7,1" stroke="#000" stroke-width="1.2"/></marker></defs>`;
+  // línea de centros
+  t += ln(O1, O2, 'stroke="#000" stroke-width=".8" stroke-dasharray="10 3 2 3"');
+  // poleas
+  t += `<circle cx="${f1(O1[0])}" cy="${f1(O1[1])}" r="${f1(k * R1)}" fill="none" stroke="#000" stroke-width="1.4"/>`;
+  t += `<circle cx="${f1(O2[0])}" cy="${f1(O2[1])}" r="${f1(k * R2)}" fill="none" stroke="#000" stroke-width="1.4"/>`;
+  [[O1, R1], [O2, R2]].forEach(([p, R]) => { const e = k * R + 6; t += ln([p[0] - e, p[1]], [p[0] + e, p[1]], 'stroke="#000" stroke-width=".5" stroke-dasharray="6 2 1 2"') + ln([p[0], p[1] - e], [p[0], p[1] + e], 'stroke="#000" stroke-width=".5" stroke-dasharray="6 2 1 2"'); });
+  // ramales
+  t += ln(A1, A2, 'stroke="#000" stroke-width="2.6"') + ln(B1, B2, 'stroke="#000" stroke-width="2.6"');
+  const mA = [(A1[0] + A2[0]) / 2, (A1[1] + A2[1]) / 2], mB = [(B1[0] + B2[0]) / 2, (B1[1] + B2[1]) / 2];
+  const sA = [nA[0], -nA[1]], sB = [nB[0], -nB[1]];   // normales hacia afuera, en pantalla (y invertida)
+  const tenso = !ilus ? s.ramal : '';
+  const anc = v => `text-anchor="${v[0] > 0.35 ? 'start' : v[0] < -0.35 ? 'end' : 'middle'}"`;
+  t += tx([mA[0] + sA[0] * 12, mA[1] + sA[1] * 12 + 4], `<tspan font-weight="bold">A</tspan>${tenso ? (tenso === 'A' ? ' (tenso)' : ' (flojo)') : ''}`, anc(sA));
+  t += tx([mB[0] + sB[0] * 12, mB[1] + sB[1] * 12 + 4], `<tspan font-weight="bold">B</tspan>${tenso ? (tenso === 'B' ? ' (tenso)' : ' (flojo)') : ''}`, anc(sB));
+  // centros
+  t += `<circle cx="${f1(O1[0])}" cy="${f1(O1[1])}" r="2.5" fill="#000"/><circle cx="${f1(O2[0])}" cy="${f1(O2[1])}" r="2.5" fill="#000"/>`;
+  t += tx([O1[0] - 6, O1[1] + 15], 'O<tspan font-size="9" dy="3">1</tspan>', 'text-anchor="end"') + tx([O2[0] + 6, O2[1] + 15], 'O<tspan font-size="9" dy="3">2</tspan>');
+  // cotas ΔX (abajo) y ΔY (a la derecha de O2)
+  const yb = H - 20, xr = Math.min(W - 18, Math.max(O2[0], O1[0]) + k * Math.max(R1, R2) + 22 + (Math.max(sA[0], sB[0]) > 0.35 ? 72 : 0));
+  if (Math.abs(O2[0] - O1[0]) > 1) {
+    t += ln([O1[0], O1[1] + k * R1 * 0 + 4], [O1[0], yb + 4], 'stroke="#000" stroke-width=".5"') + ln([O2[0], O2[1] + 4], [O2[0], yb + 4], 'stroke="#000" stroke-width=".5"');
+    t += ln([O1[0], yb], [O2[0], yb], `stroke="#000" stroke-width=".7" marker-start="url(#${id}T)" marker-end="url(#${id}T)"`);
+    t += tx([(O1[0] + O2[0]) / 2, yb - 4], `ΔX${!ilus ? ' = ' + fcN(s.dx, 0) + ' mm' : ''}`, 'text-anchor="middle"');
+  }
+  if (Math.abs(O2[1] - O1[1]) > 1) {
+    t += ln([O1[0] + 4, O1[1]], [xr + 4, O1[1]], 'stroke="#000" stroke-width=".5"') + ln([O2[0] + 4, O2[1]], [xr + 4, O2[1]], 'stroke="#000" stroke-width=".5"');
+    t += ln([xr, O1[1]], [xr, O2[1]], `stroke="#000" stroke-width=".7" marker-start="url(#${id}T)" marker-end="url(#${id}T)"`);
+    t += `<text x="${f1(xr - 4)}" y="${f1((O1[1] + O2[1]) / 2)}" text-anchor="middle" transform="rotate(-90 ${f1(xr - 4)} ${f1((O1[1] + O2[1]) / 2)})">ΔY${!ilus ? ' = ' + fcN(s.dy, 0) + ' mm' : ''}</text>`;
+  }
+  // diámetros (leyenda abajo a la izquierda)
+  t += tx([8, H - 22], `D<tspan font-size="9" dy="3">1</tspan><tspan dy="-3"> = ${!ilus ? fcN(s.D1, 0) + ' mm' : 'polea del motorreductor'}</tspan>`, 'font-size="11"');
+  t += tx([8, H - 7], `D<tspan font-size="9" dy="3">2</tspan><tspan dy="-3"> = ${!ilus ? fcN(s.D2, 0) + ' mm' : 'polea accionada'}</tspan>`, 'font-size="11"');
+  // ejes +X +Y
+  const e0 = [W - 62, 64];
+  t += ln(e0, [e0[0] + 30, e0[1]], `stroke="#000" marker-end="url(#${id}K)"`) + ln(e0, [e0[0], e0[1] - 30], `stroke="#000" marker-end="url(#${id}K)"`);
+  t += tx([e0[0] + 33, e0[1] + 4], '+X') + tx([e0[0] - 4, e0[1] - 34], '+Y');
+  // resultante sobre O1
+  if (!ilus && r.R > 0) {
+    const L = k * R1 + 42, ex = O1[0] + L * r.Fx / r.R, ey = O1[1] - L * r.Fy / r.R;
+    t += ln(O1, [ex, ey], `stroke="#c00000" stroke-width="2.6" marker-end="url(#${id}R)"`);
+    t += tx([ex + (r.Fx >= 0 ? 5 : -5), ey + (r.Fy >= 0 ? -5 : 13)], 'F', `fill="#c00000" font-weight="bold" text-anchor="${r.Fx >= 0 ? 'start' : 'end'}"`);
+    t += tx([8, H - 37], `F = ${fcN(r.R, 3)} kN · F<tspan font-size="9" dy="3">x</tspan><tspan dy="-3"> = ${fcN(r.Fx, 3)} · F</tspan><tspan font-size="9" dy="3">y</tspan><tspan dy="-3"> = ${fcN(r.Fy, 3)} kN</tspan>`, 'fill="#c00000" font-size="11" font-weight="bold"');
+  }
+  t += tx([W - 6, 16], ilus ? 'Esquema ilustrativo (faltan datos o no son válidos)' : 'Vista frontal · correa abierta · a escala', 'text-anchor="end" font-size="10" fill="#555"');
+  return t + '</svg>';
+}
+
+function renderFuerzasCorrea(container) {
+  const N = fcN;
+  const fld = (id, lab, extra) => `<div class="field" id="${id}_f"><label>${lab}</label><input type="text" inputmode="decimal" id="${id}" value="" ${extra || ''}></div>`;
+  container.innerHTML = `
+    <div class="calc-head">
+      <h1>Fuerzas de Correa sobre el Eje del Motorreductor</h1>
+      <div class="sub">Transmisión por correa abierta entre dos poleas coplanares de ejes paralelos. Componentes F<sub>x</sub> y F<sub>y</sub>, con signo, de la fuerza que la correa ejerce sobre el eje de salida del motorreductor (origen O<sub>1</sub>). El alcance termina en esas dos componentes: no incluye la fundación, los anclajes ni los rodamientos.</div>
+    </div>
+    <div class="panel" data-resumen="force"><h3>Resultado sobre el eje del motorreductor</h3><div id="fc_top"></div></div>
+    <div class="panel">
+      <h3>1 · Geometría</h3>
+      <div class="field-grid">
+        ${fld('fc_dx', 'ΔX — coordenada de O<sub>2</sub> respecto de O<sub>1</sub>, con signo [mm]')}
+        ${fld('fc_dy', 'ΔY — coordenada de O<sub>2</sub> respecto de O<sub>1</sub>, con signo [mm]')}
+        ${fld('fc_D1', 'D<sub>1</sub> — diámetro primitivo de la polea del motorreductor [mm]')}
+        ${fld('fc_D2', 'D<sub>2</sub> — diámetro primitivo de la polea accionada [mm]')}
+      </div>
+      <p class="note">+X a la derecha y +Y hacia arriba en la vista del esquema; O<sub>2</sub> puede estar en cualquier cuadrante. El ramal A queda a la izquierda de la línea dirigida de O<sub>1</sub> a O<sub>2</sub> y el B a la derecha (con O<sub>2</sub> a la derecha, A es el superior). Use el diámetro primitivo (correas en V) o el efectivo según el catálogo de la correa.</p>
+      <h3 style="margin-top:.8rem">2 · Cargas</h3>
+      <div class="field-grid">
+        <div class="field"><label>Modo de cálculo</label><select id="fc_modo">${FC_MODOS.map(m => `<option value="${m.id}">${m.nom}</option>`).join('')}</select></div>
+        <div class="field"><label>Ramal tenso</label><select id="fc_ramal"><option value="A">A (izquierda de O1→O2)</option><option value="B">B (derecha de O1→O2)</option></select></div>
+        ${fld('fc_M', 'M — torque en el eje de salida del reductor [N·m]')}
+        ${fld('fc_Tt', 'T<sub>t</sub> — tensión del ramal tenso, total del conjunto [kN]')}
+        ${fld('fc_Tf', 'T<sub>f</sub> — tensión del ramal flojo EN OPERACIÓN, total del conjunto [kN]')}
+        ${fld('fc_q', 'q = T<sub>t</sub>/T<sub>f</sub> — relación de tensiones en operación [–]')}
+      </div>
+      <p class="note">T<sub>f</sub> es la tensión del ramal flojo en operación, no la pretensión de montaje. Con varias correas en paralelo, T<sub>t</sub> y T<sub>f</sub> son el total del conjunto por ramal y M corresponde a ese mismo conjunto. q no tiene valor por defecto: debe venir del fabricante de la correa o del cálculo de la transmisión.<br>
+      Con la polea del motorreductor como motriz, el ramal tenso es el que la polea enrolla: si el eje gira en sentido antihorario en la vista del esquema, el tenso es A; si gira en sentido horario, es B.</p>
+      <details style="margin-top:.4rem;font-size:.8rem"><summary>M desde la potencia y la velocidad del eje de salida (opcional)</summary>
+        <div class="field-grid" style="margin-top:.4rem">
+          ${fld('fc_P', 'P — potencia transmitida en el eje de salida [kW]')}
+          ${fld('fc_n', 'n — velocidad del eje de salida del reductor [rpm]')}
+          <div class="field"><label>M = 60.000·P/(2π·n) [N·m]</label><div id="fc_Maux" style="padding:.35rem 0"></div></div>
+        </div>
+        <button type="button" class="btn-add" id="fc_usarM">Usar este M</button>
+        <p class="note">P = M·ω con ω = 2π·n/60. Use la potencia que efectivamente se transmite en la condición analizada (no necesariamente la de placa) y las rpm de salida del reductor, no las del motor.</p>
+      </details>
+    </div>
+    <div class="panel"><h3>Esquema — transmisión por correa abierta</h3><div id="fc_esqBox"></div></div>
+    <div class="panel" data-resumen="force"><h3>3 · Tensiones por ramal</h3><div id="fc_ten"></div></div>
+    <div class="panel" data-resumen="force"><h3>4 · Geometría y vectores unitarios de los ramales</h3><div id="fc_geo"></div></div>
+    <div class="panel" data-resumen="force"><h3>5 · Aportes sobre O<sub>1</sub></h3><div id="fc_tab"></div></div>
+    <div class="panel"><h3>6 · Verificación de la planilla (casos de control)</h3><div id="fc_ver"></div>
+      <p class="note">Planilla Excel equivalente (una hoja «Fuerzas_correa», fórmulas nativas, sin macros): <a href="planillas/Fuerzas_Correa_Motorreductor.xlsx" download>Fuerzas_Correa_Motorreductor.xlsx</a></p></div>
+    <div id="printSheetCompleto"></div><div id="printSheetResumen"></div>`;
+
+  const $ = id => document.getElementById(id);
+  const num = id => { const t = String($(id).value || '').trim().replace(/\s/g, '').replace(',', '.'); return t === '' ? NaN : (isFinite(+t) ? +t : NaN); };
+  const vacio = id => String($(id).value || '').trim() === '';
+  const malEscrito = id => !vacio(id) && !isFinite(num(id));
+
+  $('fc_usarM').addEventListener('click', () => {
+    const P = num('fc_P'), n = num('fc_n');
+    if (P > 0 && n > 0) { $('fc_M').value = (60000 * P / (2 * Math.PI * n)).toFixed(1).replace('.', ','); recalc(); }
+  });
+
+  function recalc() {
+    const modo = $('fc_modo').value;
+    const vis = { fc_M: modo !== '1', fc_Tt: modo === '1', fc_Tf: modo !== '3', fc_q: modo === '3' };
+    Object.entries(vis).forEach(([k, v]) => { $(k + '_f').style.display = v ? '' : 'none'; });
+    const s = { dx: num('fc_dx'), dy: num('fc_dy'), D1: num('fc_D1'), D2: num('fc_D2'), modo, ramal: $('fc_ramal').value,
+      M: vis.fc_M ? num('fc_M') : NaN, Tt: vis.fc_Tt ? num('fc_Tt') : NaN, Tf: vis.fc_Tf ? num('fc_Tf') : NaN, q: vis.fc_q ? num('fc_q') : NaN };
+    const r = calcFuerzasCorrea(s);
+    const mal = ['fc_dx', 'fc_dy', 'fc_D1', 'fc_D2', 'fc_M', 'fc_Tt', 'fc_Tf', 'fc_q'].filter(k => (vis[k] !== false) && malEscrito(k));
+    const Paux = num('fc_P'), naux = num('fc_n');
+    $('fc_Maux').innerHTML = (Paux > 0 && naux > 0) ? `<b>${N(60000 * Paux / (2 * Math.PI * naux), 1)}</b>` : '—';
+    window.FC_LAST = { s, r };
+
+    // motivo cuando no hay resultado
+    let motivo = '';
+    if (!r.ok) {
+      const p = [];
+      if (mal.length) p.push(`<span class="chip bad">DATO NO VÁLIDO</span> número mal escrito en: ${mal.map(k => esc(k.replace('fc_', ''))).join(', ')}`);
+      if (r.falta.length) p.push(`<span class="chip warn">FALTA ${esc(r.falta.join(', '))}</span>`);
+      if (r.invalido.length) p.push(`<span class="chip bad">DATO NO VÁLIDO</span> ${r.invalido.map(esc).join('; ')}`);
+      motivo = `<div style="line-height:1.9">${p.join('<br>')}</div><p class="note">Las salidas quedan en blanco hasta completar datos válidos. Un campo vacío es «falta»; un 0 escrito se acepta donde la condición lo permite.</p>`;
+    }
+    const tf = v => N(v / FC_GN, 3);
+    $('fc_top').innerHTML = r.ok ? `<table class="results">
+        <tr><th>Componente sobre el eje del motorreductor</th><th>kN</th><th>tf</th></tr>
+        <tr><td><b>F<sub>x</sub></b> (+ hacia la derecha)</td><td class="num"><b style="font-size:1.15rem">${N(r.Fx, 3)}</b></td><td class="num">${tf(r.Fx)}</td></tr>
+        <tr><td><b>F<sub>y</sub></b> (+ hacia arriba)</td><td class="num"><b style="font-size:1.15rem">${N(r.Fy, 3)}</b></td><td class="num">${tf(r.Fy)}</td></tr>
+        <tr><td>|F| = √(F<sub>x</sub>² + F<sub>y</sub>²) · ángulo desde +X = ${N(r.th, 2)}°</td><td class="num">${N(r.R, 3)}</td><td class="num">${tf(r.R)}</td></tr></table>
+        <p class="note">Fuerza que la correa ejerce sobre el eje en O<sub>1</sub>, en el plano de la polea. 1 tf = ${N(FC_GN, 5)} kN.</p>` : motivo;
+    $('fc_esqBox').innerHTML = svgFuerzasCorrea(s, r);
+
+    if (!r.ok) { ['fc_ten', 'fc_geo', 'fc_tab'].forEach(k => { $(k).innerHTML = '<p class="note">Sin resultado: ver el motivo en «Resultado».</p>'; }); fcPrint(s, r); fcVer(); return; }
+    const modoTxt = { '1': `ΔT = T<sub>t</sub> − T<sub>f</sub>; comprobación M<sub>calc</sub> = (T<sub>t</sub> − T<sub>f</sub>)·D<sub>1</sub>/2`,
+      '2': `ΔT = 2M/D<sub>1</sub>; T<sub>t</sub> = T<sub>f</sub> + ΔT`, '3': `ΔT = 2M/D<sub>1</sub>; T<sub>f</sub> = ΔT/(q − 1); T<sub>t</sub> = q·T<sub>f</sub>` }[s.modo];
+    $('fc_ten').innerHTML = `<table class="results">
+      <tr><td>Operación del modo ${esc(s.modo)}</td><td>${modoTxt}</td></tr>
+      <tr><td>ΔT — tensión efectiva [kN]</td><td class="num">${N(r.dT, 3)}</td></tr>
+      <tr><td>T<sub>t</sub> — ramal tenso [kN]</td><td class="num">${N(r.Tt, 3)}</td></tr>
+      <tr><td>T<sub>f</sub> — ramal flojo en operación [kN]</td><td class="num">${N(r.Tf, 3)}</td></tr>
+      <tr><td>${s.modo === '1' ? 'M<sub>calc</sub> = (T<sub>t</sub> − T<sub>f</sub>)·D<sub>1</sub>/2 — torque transmitido (comprobación)' : 'M — torque ingresado'} [N·m]</td><td class="num">${N(r.Mcalc, 1)} N·m = ${N(r.Mcalc / 1000 / FC_GN, 4)} tf·m</td></tr>
+      <tr><td>Ramal tenso seleccionado → T<sub>A</sub>, T<sub>B</sub> [kN]</td><td class="num">${esc(s.ramal)} → T<sub>A</sub> = ${N(r.TA, 3)}; T<sub>B</sub> = ${N(r.TB, 3)}</td></tr></table>
+      <p class="note">Con M en N·m y D<sub>1</sub> en mm, 2M/D<sub>1</sub> resulta directamente en kN.</p>`;
+    $('fc_geo').innerHTML = `<table class="results">
+      <tr><td>C = √(ΔX² + ΔY²) — distancia entre centros [mm]</td><td class="num">${N(r.C, 1)}</td></tr>
+      <tr><td>(D<sub>1</sub> + D<sub>2</sub>)/2 — mínimo para poleas separadas [mm]</td><td class="num">${N(r.Cmin, 1)} <span class="chip ok">CUMPLE C &gt; ${N(r.Cmin, 1)}</span></td></tr>
+      <tr><td>u<sub>x</sub> = ΔX/C ; u<sub>y</sub> = ΔY/C [–]</td><td class="num">${N(r.ux, 5)} ; ${N(r.uy, 5)}</td></tr>
+      <tr><td>s = (D<sub>2</sub> − D<sub>1</sub>)/(2C) ; c = √(1 − s²) [–]</td><td class="num">${N(r.s, 5)} ; ${N(r.c, 5)}</td></tr>
+      <tr><td>β = arcsen s — ángulo de los ramales con la línea de centros [°]</td><td class="num">${N(r.beta, 3)}</td></tr>
+      <tr><td>Ramal A: a<sub>x</sub> = c·u<sub>x</sub> − s·u<sub>y</sub> ; a<sub>y</sub> = c·u<sub>y</sub> + s·u<sub>x</sub> [–]</td><td class="num">${N(r.ax, 5)} ; ${N(r.ay, 5)}</td></tr>
+      <tr><td>Ramal B: b<sub>x</sub> = c·u<sub>x</sub> + s·u<sub>y</sub> ; b<sub>y</sub> = c·u<sub>y</sub> − s·u<sub>x</sub> [–]</td><td class="num">${N(r.bx, 5)} ; ${N(r.by, 5)}</td></tr></table>
+      <p class="note">a y b son los vectores unitarios en el sentido en que cada ramal tira de la polea motriz (desde O<sub>1</sub> hacia la polea accionada). Se conserva el signo de D<sub>2</sub> − D<sub>1</sub>.</p>`;
+    $('fc_tab').innerHTML = `<table class="results">
+      <tr><th>Aporte sobre O<sub>1</sub></th><th>Fuerza en X [kN]</th><th>Fuerza en Y [kN]</th></tr>
+      <tr><td>Ramal A: T<sub>A</sub>·a</td><td class="num">${N(r.FAx, 3)}</td><td class="num">${N(r.FAy, 3)}</td></tr>
+      <tr><td>Ramal B: T<sub>B</sub>·b</td><td class="num">${N(r.FBx, 3)}</td><td class="num">${N(r.FBy, 3)}</td></tr>
+      <tr><td><b>Total sobre el eje del motorreductor</b></td><td class="num"><b>F<sub>x</sub> = ${N(r.Fx, 3)}</b></td><td class="num"><b>F<sub>y</sub> = ${N(r.Fy, 3)}</b></td></tr></table>`;
+    fcPrint(s, r); fcVer();
+  }
+  function fcVer() {
+    const filas = FC_VER.map(v => {
+      const q = calcFuerzasCorrea(Object.assign({ M: NaN, Tt: NaN, Tf: NaN, q: NaN }, v.s));
+      const ok = q.ok && Math.abs(Math.round(q.Fx * 1000) / 1000 - v.Fx) < 5e-4 && Math.abs(Math.round(q.Fy * 1000) / 1000 - v.Fy) < 5e-4;
+      return `<tr><td>${esc(v.nom)}</td><td class="num">${N(v.Fx, 3)} ; ${N(v.Fy, 3)}</td><td class="num">${N(q.Fx, 3)} ; ${N(q.Fy, 3)}</td><td>${ok ? '<span class="chip ok">OK</span>' : '<span class="chip bad">REVISAR</span>'}</td></tr>`;
+    }).join('');
+    $('fc_ver').innerHTML = `<table class="results"><tr><th>Caso (D<sub>1</sub> = 200 mm, ΔX = 1.000 mm, ΔY = 0, T<sub>t</sub> = 6 kN, T<sub>f</sub> = 2 kN)</th><th>Esperado F<sub>x</sub> ; F<sub>y</sub> [kN]</th><th>Planilla F<sub>x</sub> ; F<sub>y</sub> [kN]</th><th>Estado</th></tr>${filas}</table>
+      <p class="note">Controles de la fórmula, no son casos de diseño. Caso 2 a mano: s = 200/2.000 = 0,1; c = 0,99499; F<sub>x</sub> = (6 + 2)·0,99499 = 7,960 kN; F<sub>y</sub> = (6 − 2)·0,1 = 0,400 kN.</p>`;
+  }
+  function fcPrint(s, r) {
+    const row = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-input" colspan="3">${v}</td></tr>`;
+    const tr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-num" colspan="3">${v}</td></tr>`;
+    const modoNom = (FC_MODOS.find(m => m.id === s.modo) || {}).nom || '—';
+    const datos = `<div class="xlsx-title-bar">DATOS — FUERZAS DE CORREA SOBRE EL EJE DEL MOTORREDUCTOR</div><table class="xlsx-table"><tbody>
+      ${row('ΔX — coordenada de O<sub>2</sub> respecto de O<sub>1</sub> [mm]', N(s.dx, 0))}${row('ΔY — coordenada de O<sub>2</sub> respecto de O<sub>1</sub> [mm]', N(s.dy, 0))}
+      ${row('D<sub>1</sub> — diámetro primitivo polea del motorreductor [mm]', N(s.D1, 0))}${row('D<sub>2</sub> — diámetro primitivo polea accionada [mm]', N(s.D2, 0))}
+      ${row('Modo de cálculo', esc(modoNom))}${row('Ramal tenso', esc(s.ramal))}
+      ${isFinite(s.M) ? row('M — torque en el eje de salida del reductor [N·m]', N(s.M, 1)) : ''}
+      ${isFinite(s.Tt) ? row('T<sub>t</sub> — tensión ramal tenso, total del conjunto [kN]', N(s.Tt, 3)) : ''}
+      ${isFinite(s.Tf) ? row('T<sub>f</sub> — tensión ramal flojo en operación, total del conjunto [kN]', N(s.Tf, 3)) : ''}
+      ${isFinite(s.q) ? row('q = T<sub>t</sub>/T<sub>f</sub> — relación de tensiones en operación [–]', N(s.q, 3)) : ''}</tbody></table>`;
+    const fig = `<div style="text-align:center;margin:.4rem 0">${svgFuerzasCorrea(s, r, { id: 'fcPrintFig' })}</div>`;
+    let res;
+    if (!r.ok) res = `<div class="xlsx-section">Resultado</div><table class="xlsx-table"><tbody>${tr('Sin resultado', esc([...(r.falta.length ? ['falta ' + r.falta.join(', ')] : []), ...r.invalido].join('; ')))}</tbody></table>`;
+    else {
+      res = `<div class="xlsx-section">Tensiones por ramal</div><table class="xlsx-table"><tbody>
+        ${tr('ΔT [kN]', N(r.dT, 3))}${tr('T<sub>t</sub> [kN]', N(r.Tt, 3))}${tr('T<sub>f</sub> [kN]', N(r.Tf, 3))}
+        ${tr(s.modo === '1' ? 'M<sub>calc</sub> = (T<sub>t</sub> − T<sub>f</sub>)·D<sub>1</sub>/2 [N·m]' : 'M [N·m]', N(r.Mcalc, 1))}
+        ${tr('T<sub>A</sub> ; T<sub>B</sub> [kN]', N(r.TA, 3) + ' ; ' + N(r.TB, 3))}</tbody></table>
+        <div class="xlsx-section">Geometría</div><table class="xlsx-table"><tbody>
+        ${tr('C = √(ΔX² + ΔY²) [mm]', N(r.C, 1) + ' &gt; (D<sub>1</sub> + D<sub>2</sub>)/2 = ' + N(r.Cmin, 1))}${tr('u<sub>x</sub> ; u<sub>y</sub> [–]', N(r.ux, 5) + ' ; ' + N(r.uy, 5))}
+        ${tr('s = (D<sub>2</sub> − D<sub>1</sub>)/(2C) ; c = √(1 − s²) [–]', N(r.s, 5) + ' ; ' + N(r.c, 5))}
+        ${tr('a<sub>x</sub> ; a<sub>y</sub> (ramal A) [–]', N(r.ax, 5) + ' ; ' + N(r.ay, 5))}${tr('b<sub>x</sub> ; b<sub>y</sub> (ramal B) [–]', N(r.bx, 5) + ' ; ' + N(r.by, 5))}</tbody></table>
+        <div class="xlsx-section">Aportes sobre O<sub>1</sub> [kN]</div><table class="xlsx-table"><tbody>
+        ${tr('Ramal A: T<sub>A</sub>·a<sub>x</sub> ; T<sub>A</sub>·a<sub>y</sub>', N(r.FAx, 3) + ' ; ' + N(r.FAy, 3))}
+        ${tr('Ramal B: T<sub>B</sub>·b<sub>x</sub> ; T<sub>B</sub>·b<sub>y</sub>', N(r.FBx, 3) + ' ; ' + N(r.FBy, 3))}
+        ${tr('<b>F<sub>x</sub> sobre el eje del motorreductor</b>', `<b>${N(r.Fx, 3)} kN = ${N(r.Fx / FC_GN, 3)} tf</b>`)}
+        ${tr('<b>F<sub>y</sub> sobre el eje del motorreductor</b>', `<b>${N(r.Fy, 3)} kN = ${N(r.Fy / FC_GN, 3)} tf</b>`)}
+        ${tr('|F| ; ángulo desde +X', `${N(r.R, 3)} kN = ${N(r.R / FC_GN, 3)} tf ; ${N(r.th, 2)}°`)}</tbody></table>`;
+    }
+    const conv = `<div class="xlsx-section">Convención</div><table class="xlsx-table"><tbody>${tr('Ejes y ramales', 'Origen O<sub>1</sub> (eje del motorreductor); +X a la derecha, +Y hacia arriba; ramal A a la izquierda de O<sub>1</sub>→O<sub>2</sub>, B a la derecha. Ramales rectos de correa abierta con sen β = (D<sub>2</sub> − D<sub>1</sub>)/(2C).')}</tbody></table>`;
+    xlsxSetPrintSheets(datos, fig + res + conv, fig + res);
+  }
+  container.querySelectorAll('input,select').forEach(el => { el.addEventListener('input', recalc); el.addEventListener('change', recalc); });
+  recalc();
+}
+
+/* Rediseño: solo datos faltantes o no válidos (no hay verificación de resistencia) */
+window.REDISENO_DIAG = window.REDISENO_DIAG || {};
+window.REDISENO_DIAG['fuerzas-correa'] = function () {
+  const L = window.FC_LAST; if (!L) return [];
+  const out = [];
+  if (L.r.falta.length) out.push({ el: 'Datos', falla: 'Faltan datos.', falta: `Ingresar: ${L.r.falta.join(', ')}.` });
+  L.r.invalido.forEach(t => {
+    const geo = /circunferencias/.test(t);
+    out.push({ el: geo ? 'Geometría' : 'Datos', falla: t + '.', falta: geo ? `Aumentar la distancia entre centros a C > ${fcN(L.r.Cmin, 0)} mm, o reducir D1 o D2.` : 'Corregir el valor ingresado.' });
+  });
+  return out;
+};
+
+const CALC_RENDERERS = { fuerzasCorrea: renderFuerzasCorrea, impactoCaida: renderImpactoCaida, empujeVentilador: renderEmpujeVentilador, soCalzado: renderSoCalzado, arriostramientos: renderArriostramientos, informes: renderInformes, murosTrafo: renderMurosTrafo, memorias: renderMemorias, eett: renderEETT, vigaFundTorsion: renderVigaFundTorsion, costaneras: renderCostaneras, perfilesH: renderPerfilesH, flexionAtiesadores: renderFlexionAtiesadores,
   estanqueAcero: renderEstanqueAcero, fundacionEquipoDinamico: renderFundacionEquipoDinamico,
   muroBerlines: renderMuroBerlines, costanerasMadera: renderCostanerasMadera,
   soldaduras: renderSoldaduras, placasBase: renderPlacasBase, anclajesHilti: renderAnclajesHilti,
