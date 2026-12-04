@@ -58819,6 +58819,9 @@ function alCapCanaleta(forma, b, h, bl, iPm, n) {
   const y = h - bl; if (!(y > 0)) return { Q: NaN, y };
   return { Q: alManning(b * y, b + 2 * y, n, S), y, A: b * y };
 }
+// factor de sección para flujo uniforme: Manning reordenado, A·R^(2/3) = Q·n/√i, con R = A/P (área / perímetro mojados), en m^(8/3)
+function alFS(A, P) { return A > 0 && P > 0 ? A * Math.pow(A / P, 2 / 3) : NaN; }
+const AL_FS_CM = Math.pow(100, 8 / 3);   // m^(8/3) → cm^(8/3)
 // canaletas según UNE-EN 12056-3, con las expresiones de HR Wallingford SR 620 (May, 2003) «Manual for the design of roof
 // drainage systems — A guide to the use of European Standard BS EN 12056-3:2000», Sección 6 (mm, L/s):
 //   alero: Q_N = 2,78·10⁻⁵·A_E^1,25 (semicircular, ec. 6.3) · Q_N = 3,48·10⁻⁵·F_D·F_S·A_E^1,25 (rectangular, ec. 6.4; EN 5.1.4), W = Z
@@ -59026,7 +59029,7 @@ function alDefault() {
     baj: [],              // nodos "k|j" con bajada
     proh: [],             // nodos "k|j" donde no se puede bajar
     col: [],              // colectores aéreos: {pts:["k|j",…], D, i, mat}
-    sep: '0.30', hlib: '', bl: '', rs: '1/3', fyD: '0.5', bajp: {},
+    sep: '0.30', hlib: '', bl: '', bh: '2', rs: '1/3', fyD: '0.5', bajp: {},
     poz: alPzDefault()
   };
 }
@@ -59207,7 +59210,7 @@ function renderAguasLluvias(container) {
     </div>
     <div class="panel">
       <h3>4 · Canaletas</h3>
-      <div class="field-grid"><div class="field"><label>Bordo libre mínimo (mm)</label><input type="text" inputmode="decimal" id="al_bl" value="${esc(st.bl)}" placeholder="criterio del proyectista"></div></div>
+      <div class="field-grid"><div class="field"><label>Bordo libre mínimo (mm)</label><input type="text" inputmode="decimal" id="al_bl" value="${esc(st.bl)}" placeholder="criterio del proyectista"></div><div class="field"><label>Relación b/h de diseño (–)</label><input type="text" inputmode="decimal" id="al_bh" value="${esc(st.bh || '2')}"></div></div>
       <div id="al_can" style="overflow-x:auto"></div>
     </div>
     <div class="panel">
@@ -59405,10 +59408,47 @@ function renderAguasLluvias(container) {
     const cans = R.tramos.map(t => {
       const r = t.r, cp = st.can[r.id] = st.can[r.id] || {};
       const Qmax = t.piezas.reduce((m, p) => Math.max(m, p.Qm || 0, p.Qp || 0), 0);
-      const mat = AL_NMAT[cp.mat] ? cp.mat : 'AG', forma = cp.forma === 'S' || cp.forma === 'C' ? cp.forma : 'R';
+      const mat = AL_NMAT[cp.mat] ? cp.mat : 'AG', forma = ['S', 'C', 'L'].includes(cp.forma) ? cp.forma : 'R';
       const b = parseFloat(cp.b) / 1000, h = parseFloat(cp.h) / 1000, iP = parseFloat(cp.i), bl = (parseFloat(st.bl) || 0) / 1000;
       const cat = forma === 'C' ? AL_MARLEY[+cp.cat || 0] : null;
-      const cap = cat ? { Q: NaN } : alCapCanaleta(forma, b, h, bl, iP, AL_NMAT[mat].n);
+      const nM = AL_NMAT[mat].n;
+      const Al = parseFloat(cp.A) / 1e4, Pl = parseFloat(cp.P) / 100;          // forma libre: A (cm²), P (cm) mojados
+      const cap = cat ? { Q: NaN } : forma === 'L' ? { Q: alManning(Al, Pl, nM, iP / 1000), A: Al, P: Pl } : alCapCanaleta(forma, b, h, bl, iP, nM);
+      // uso de una sección (por lado de cada salida): EN 12056-3 (salvo forma libre) y, con pendiente, Manning; manda la menor
+      const usoSec = (fm, bS, hS, QMan) => {
+        const QM = iP > 0 && isFinite(QMan) ? QMan : Infinity;
+        let u = 0, Qgob = Infinity, av = '', met = '', en0 = null;
+        t.piezas.forEach(pz => [[pz.Lm, pz.Qm], [pz.Lp, pz.Qp]].forEach(([Ls, Qs]) => {
+          if (!(Ls > 0.01)) return;
+          const en = fm === 'L' ? { Q: Infinity } : alCapEN(fm, r.tipo, bS * 1000, hS * 1000, Ls * 1000, iP);
+          if (en.aviso) av = en.aviso;
+          const Qc = Math.min(isFinite(en.Q) || en.Q === Infinity ? en.Q : Infinity, QM);
+          if (!isFinite(Qc)) return;
+          if (Qc < Qgob) { Qgob = Qc; met = Qc === QM ? 'Manning' : 'EN'; en0 = fm === 'L' ? null : en; }
+          if (isFinite(Qs)) u = Math.max(u, Qs / Qc);
+        }));
+        return { u, Qgob: isFinite(Qgob) ? Qgob : NaN, av, met, en: en0 };
+      };
+      // factor de sección requerido (Manning, i > 0) y propuesto; sección mínima con la relación b/h de diseño
+      const fsReq = !cat && iP > 0 && Qmax > 0 ? Qmax / 1000 * nM / Math.sqrt(iP / 1000) : NaN;
+      let fsProp = NaN;
+      if (!cat) {
+        if (forma === 'L') fsProp = alFS(Al, Pl);
+        else if (forma === 'S') { const y = b / 2 - bl; if (y > 0) { const g = alSegmento(b / 2, y); fsProp = alFS(g.A, g.P); } }
+        else { const y = h - bl; if (y > 0) fsProp = alFS(b * y, b + 2 * y); }
+      }
+      let secMin = '—';
+      if (!cat && forma !== 'L' && Qmax > 0 && R.hayI) {
+        const rbh = parseFloat(String(st.bh || '2').replace(',', '.'));
+        for (let hm = 20; hm <= 1000; hm += 5) {
+          const bS = forma === 'S' ? 2 * hm : Math.ceil((rbh > 0 ? rbh : 2) * hm / 5) * 5, hS = forma === 'S' ? hm : hm;
+          const QMn = alCapCanaleta(forma, bS / 1000, hS / 1000, bl, iP, nM).Q;
+          const us = usoSec(forma, bS / 1000, hS / 1000, QMn);
+          if (!us.av && isFinite(us.Qgob) && us.u <= 1) { secMin = forma === 'S' ? `Ø ${bS}` : `${bS} × ${hS}`; break; }
+        }
+        if (secMin === '—') secMin = '> 1000 mm';
+      }
+      t.fsReq = fsReq; t.fsProp = fsProp; t.secMin = secMin;
       let est = '—';
       if (cat) {
         // salida con aporte por ambos lados → capacidad «centro»; por un solo lado → «extremo»
@@ -59417,18 +59457,11 @@ function renderAguasLluvias(container) {
         if (R.hayI && t.piezas.length) est = `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`;
       } else {
         // capacidad por lado de cada salida: EN 12056-3 (SR 620) con el largo de drenaje de ese lado; con pendiente, además Manning; manda la menor
-        const QM = iP > 0 && isFinite(cap.Q) ? cap.Q : Infinity;
-        let u = 0, Qgob = Infinity, av = '', met = '';
-        t.piezas.forEach(pz => [[pz.Lm, pz.Qm], [pz.Lp, pz.Qp]].forEach(([Ls, Qs]) => {
-          if (!(Ls > 0.01)) return;
-          const en = alCapEN(forma, r.tipo, b * 1000, h * 1000, Ls * 1000, iP);
-          if (en.aviso) av = en.aviso;
-          const Qc = Math.min(isFinite(en.Q) ? en.Q : Infinity, QM);
-          if (!isFinite(Qc)) return;
-          if (Qc < Qgob) { Qgob = Qc; met = Qc === QM ? 'Manning' : 'EN'; cap.en = en; }
-          if (isFinite(Qs)) u = Math.max(u, Qs / Qc);
-        }));
-        cap.Qgob = isFinite(Qgob) ? Qgob : NaN; cap.met = met; cap.u = u;
+        const us = usoSec(forma, b, h, cap.Q);
+        let av = us.av;
+        if (forma === 'L' && !(iP > 0)) av = 'forma libre: requiere pendiente';
+        cap.Qgob = us.Qgob; cap.met = us.met; cap.u = us.u; if (us.en) cap.en = us.en;
+        const u = us.u;
         if (av) est = `<span style="color:#dc2626">${av}</span>`;
         else if (isFinite(cap.Qgob) && R.hayI) est = `<span style="color:${u <= 1 ? '#15803d' : '#dc2626'}">${n2(u * 100, 0)} % ${u <= 1 ? 'cumple' : 'no cumple'}</span>`;
         if (iP > 10) est += ' <span style="color:#b45309">(i > 10 ‰)</span>';
@@ -59436,14 +59469,19 @@ function renderAguasLluvias(container) {
       t.cap = cap; t.Qmax = Qmax; t.mat = mat; t.forma = forma;
       return `<tr><td><b>${r.id}</b></td><td>${R.hayI ? n2(Qmax, 2) : '—'}</td>
         <td><select data-can="${esc(r.id)}" data-p="mat" style="width:5.8rem"${cat ? ' disabled' : ''}>${[['AG', 'Acero galv.'], ['AP', 'Acero prep.'], ['PVC', 'PVC']].map(([k, t]) => `<option value="${k}"${mat === k ? ' selected' : ''}>${t}</option>`).join('')}</select></td>
-        <td><select data-can="${esc(r.id)}" data-p="forma" style="width:6.2rem"><option value="R"${forma === 'R' ? ' selected' : ''}>Rect.</option><option value="S"${forma === 'S' ? ' selected' : ''}>Semicirc.</option><option value="C"${forma === 'C' ? ' selected' : ''}>Catálogo</option></select></td>
-        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="b" value="${esc(cat ? '' : (cp.b || ''))}" style="width:3.3rem"${cat ? ' disabled' : ''}></td>
-        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="h" value="${esc(forma !== 'R' ? '' : (cp.h || ''))}" style="width:3.3rem"${forma === 'S' ? ' disabled placeholder="b/2"' : cat ? ' disabled' : ''}></td>
+        <td><select data-can="${esc(r.id)}" data-p="forma" style="width:6.2rem"><option value="R"${forma === 'R' ? ' selected' : ''}>Rect.</option><option value="S"${forma === 'S' ? ' selected' : ''}>Semicirc.</option><option value="C"${forma === 'C' ? ' selected' : ''}>Catálogo</option><option value="L"${forma === 'L' ? ' selected' : ''}>Libre</option></select></td>
+        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="b" value="${esc(cat || forma === 'L' ? '' : (cp.b || ''))}" style="width:3.3rem"${cat || forma === 'L' ? ' disabled' : ''}></td>
+        <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="h" value="${esc(forma !== 'R' ? '' : (cp.h || ''))}" style="width:3.3rem"${forma === 'S' ? ' disabled placeholder="b/2"' : cat || forma === 'L' ? ' disabled' : ''}></td>
         <td><input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="i" value="${esc(cat ? '' : (cp.i || ''))}" style="width:3.3rem"${cat ? ' disabled' : ''}></td>
-        <td>${cat ? `${n2(cat[2], 2)} / ${n2(cat[3], 2)}` : isFinite(cap.Qgob) ? `${n2(cap.Qgob, 2)} <span style="font-size:.75rem;color:#64748b">${cap.met}</span>` : '—'}</td><td>${est}</td></tr>${cat ? `<tr><td></td><td colspan="8" style="white-space:normal">Perfil Marley Alutec: <select data-can="${esc(r.id)}" data-p="cat" style="width:30rem;max-width:100%">${AL_MARLEY.map((m, i) => `<option value="${i}"${(+cp.cat || 0) === i ? ' selected' : ''}>${esc(m[0])} · bajada ${esc(m[1])} · ${vtTxt(m[2], 2)} / ${vtTxt(m[3], 2)} L/s</option>`).join('')}</select></td></tr>` : ''}`;
+        <td>${cat ? `${n2(cat[2], 2)} / ${n2(cat[3], 2)}` : isFinite(cap.Qgob) ? `${n2(cap.Qgob, 2)} <span style="font-size:.75rem;color:#64748b">${cap.met}</span>` : '—'}</td><td>${est}</td></tr>${cat ? `<tr><td></td><td colspan="8" style="white-space:normal">Perfil Marley Alutec: <select data-can="${esc(r.id)}" data-p="cat" style="width:30rem;max-width:100%">${AL_MARLEY.map((m, i) => `<option value="${i}"${(+cp.cat || 0) === i ? ' selected' : ''}>${esc(m[0])} · bajada ${esc(m[1])} · ${vtTxt(m[2], 2)} / ${vtTxt(m[3], 2)} L/s</option>`).join('')}</select></td></tr>` : ''}${forma === 'L' ? `<tr><td></td><td colspan="8" style="white-space:normal">Sección libre, hasta el nivel de agua de diseño: área mojada A <input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="A" value="${esc(cp.A || '')}" style="width:4rem"> cm² · perímetro mojado P <input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="P" value="${esc(cp.P || '')}" style="width:4rem"> cm${Al > 0 && Pl > 0 ? ` · R = A/P = ${n2(Al / Pl * 100, 2)} cm` : ''}</td></tr>` : ''}`;
     }).join('');
+    const fsT = v => isFinite(v) ? n2(v * AL_FS_CM, 0) : '—';
+    const tFS = R.tramos.map(t => { const ok = isFinite(t.fsReq) && isFinite(t.fsProp) ? t.fsProp >= t.fsReq : null; return `<tr><td><b>${t.r.id}</b></td><td>${R.hayI ? n2(t.Qmax, 2) : '—'}</td><td>${t.forma === 'C' ? '—' : vtTxt(AL_NMAT[t.mat].n, 3)}</td><td>${t.forma === 'C' ? '0' : esc((st.can[t.r.id] || {}).i || '—')}</td><td>${fsT(t.fsReq)}</td><td>${t.forma === 'C' ? '—' : fsT(t.fsProp)}</td><td>${ok == null ? '—' : `<span style="color:${ok ? '#15803d' : '#dc2626'}">${ok ? 'cumple' : 'no cumple'}</span>`}</td><td>${t.secMin}</td></tr>`; }).join('');
+    const bhTxt = String(parseFloat(String(st.bh || '2').replace(',', '.')) || 2).replace('.', ',');
     $('al_can').innerHTML = R.tramos.length ? `<table class="results"><tr><th>Canaleta</th><th>Tipo</th><th>L (m)</th><th>B trib. (m)</th><th>Salidas</th><th>Lmáx (m)</th><th>A (m²)</th><th>Qmáx (L/s)</th></tr>${cant}</table>
       <table class="results" style="margin-top:.6rem"><tr><th>Canaleta</th><th>Qmáx (L/s)</th><th>Material</th><th>Forma</th><th>b (mm)</th><th>h (mm)</th><th>i (‰)</th><th>Qc (L/s)</th><th>Uso</th></tr>${cans}</table>
+      <table class="results" style="margin-top:.6rem"><tr><th>Canaleta</th><th>Qmáx (L/s)</th><th>n</th><th>i (‰)</th><th>AR<sup>2/3</sup> req. (cm<sup>8/3</sup>)</th><th>AR<sup>2/3</sup> prop.</th><th>Verif.</th><th>Mín. b/h = ${bhTxt} (mm)</th></tr>${tFS}</table>
+      <div class="note al-web">Factor de sección A·R<sup>2/3</sup> (Manning reordenado): requerido = Qmáx·n/√i; R = A/P es el radio hidráulico (área mojada dividida por perímetro mojado). Úselo para definir la canaleta según la arquitectura: cualquier forma cumple Manning si su A·R<sup>2/3</sup> propuesto es mayor o igual que el requerido (para forma libre ingrese A y P en la fila de la canaleta). Sin pendiente (i = 0) rige solo UNE-EN 12056-3 y el factor no aplica. Sección mín.: menor b × h (o Ø) que cumple UNE-EN 12056-3 y Manning con la relación b/h elegida, en pasos de 5 mm.</div>
       <div class="note al-web">L: largo de la canaleta. B trib.: ancho tributario del faldón en planta. Lmáx: mayor recorrido del agua hasta una salida. A: área tributaria. Qmáx: mayor caudal que llega a una salida por un lado. b, h: ancho y alto de la sección (semicircular: b = diámetro). i: pendiente longitudinal. Qc: capacidad de la canaleta según UNE-EN 12056-3 (expresiones de HR Wallingford SR 620), con el largo de drenaje de cada lado de la salida y la revancha de la Tabla 5 en limahoyas y canaletas junto a muro; si tiene pendiente, también Manning con altura de agua h − bordo libre, y manda la menor (EN o Manning, indicado al lado); con perfil de catálogo, capacidad del fabricante con salida en el extremo / al centro (canaleta horizontal). Uso: Qmáx / Qc. Nombre: eje longitudinal · lado (i: nave izquierda, d: nave derecha; sin lado: limahoya) · ejes de marco. Las divisorias quedan a medio camino entre salidas consecutivas. Manning supone flujo uniforme con el caudal total que llega a la salida (no considera el flujo espacialmente variado); por eso se compara con EN 12056-3 y manda la menor. Pendiente máxima recomendada: 10 ‰ (SR 620, p. 17).</div>` : '<div class="note">No hay canaletas: revise la geometría.</div>';
     $('al_can').querySelectorAll('[data-can]').forEach(el => { const f = () => { (st.can[el.dataset.can] = st.can[el.dataset.can] || {})[el.dataset.p] = String(el.value).replace(',', '.'); guardar(); }; el.addEventListener('change', () => { f(); recalc(); }); });
     const notasB = new Set();
@@ -59619,7 +59657,8 @@ function renderAguasLluvias(container) {
     if (id === 'al_C') return [{ v: '1', t: 'C = 1,00 — toda la lluvia escurre', d: 'Cubierta impermeable sin retención: criterio del lado seguro.' }, { v: '0.95', t: 'C = 0,95 — techos, máximo', d: 'Máximo del rango para techos 0,75–0,95, Guía MINVU 1996, Tabla 3.1.2.7 (ASCE 1972; Viessman et al. 1977; Manual de Carreteras 1981).' }, { v: '0.75', t: 'C = 0,75 — techos, mínimo', d: 'Mínimo del mismo rango de la Tabla 3.1.2.7.' }];
     if (id === 'al_bl') return [{ v: '0', t: '0 mm — sin bordo adicional', d: 'La capacidad UNE-EN 12056-3 ya descuenta la revancha de su Tabla 5; el bordo libre solo reduce la altura útil en el cálculo por Manning.' }, { v: '25', t: '25 mm', d: 'Revancha de UNE-EN 12056-3 Tabla 5 para canaletas de altura Z < 85 mm.' }, { v: '75', t: '75 mm', d: 'Revancha máxima de la Tabla 5 (Z > 250 mm). Para 85 ≤ Z ≤ 250 mm la Tabla 5 da 0,3·Z.' }];
     if (el.dataset.can != null && P === 'mat') return ['AG', 'AP', 'PVC'].map(k => ({ v: k, t: `${AL_NMAT[k].txt} — n = ${vtTxt(AL_NMAT[k].n, 3)}`, d: `Rugosidad de Manning: ${AL_NMAT[k].ref}.` }));
-    if (el.dataset.can != null && P === 'forma') return [{ v: 'R', t: 'Rectangular', d: 'Canaleta plegada a medida: ingrese el ancho b y el alto h.' }, { v: 'S', t: 'Semicircular', d: 'Ingrese el diámetro como b; el alto es b/2. UNE-EN 12056-3 usa el coeficiente de sección semicircular.' }, { v: 'C', t: 'Perfil de catálogo', d: 'Perfiles Marley Alutec (pp. 54–55): la capacidad sale del catálogo, con salida en el extremo o al centro.' }];
+    if (el.dataset.can != null && P === 'forma') return [{ v: 'R', t: 'Rectangular', d: 'Canaleta plegada a medida: ingrese el ancho b y el alto h.' }, { v: 'S', t: 'Semicircular', d: 'Ingrese el diámetro como b; el alto es b/2. UNE-EN 12056-3 usa el coeficiente de sección semicircular.' }, { v: 'C', t: 'Perfil de catálogo', d: 'Perfiles Marley Alutec (pp. 54–55): la capacidad sale del catálogo, con salida en el extremo o al centro.' }, { v: 'L', t: 'Forma libre', d: 'Cualquier geometría (trapecio, cajón con pestañas, forma de arquitectura): ingrese el área y el perímetro mojados. Se verifica solo por Manning, A·R^(2/3) ≥ Q·n/√i; requiere pendiente.' }];
+    if (id === 'al_bh') return [{ v: '1', t: 'b/h = 1 — cuadrada', d: 'Sección más alta: mayor tirante y mejor factor F_D de UNE-EN 12056-3 (F_D crece con W/T); ocupa menos ancho.' }, { v: '1.5', t: 'b/h = 1,5', d: 'Intermedia: equilibra ancho en el alero y altura de plegado.' }, { v: '2', t: 'b/h = 2 — óptima por Manning', d: 'Para un área dada, el rectángulo de menor perímetro mojado (mayor R = A/P) tiene b = 2·y. Con bordo libre, y = h − bordo.' }, { v: '3', t: 'b/h = 3 — ancha y baja', d: 'Para limahoyas o donde la altura es limitada por la arquitectura; requiere más área.' }, { v: '4', t: 'b/h = 4', d: 'Muy plana: capacidad EN 12056-3 menor por F_D; úsela solo si la altura está restringida.' }];
     if (el.dataset.can != null && P === 'i') return [{ v: '0', t: '0 ‰ — a nivel', d: 'Capacidad solo por UNE-EN 12056-3 (canaleta sin pendiente).' }, { v: '4', t: '4 ‰', d: 'Desde 4 ‰, en canaletas largas (L/W > 200) UNE-EN 12056-3 aumenta la capacidad por 1,10 + 0,075·(i − 4). Con pendiente se calcula también Manning y manda la menor.' }, { v: '10', t: '10 ‰', d: 'Pendiente máxima considerada por UNE-EN 12056-3 para ese aumento; sobre 10 ‰ la planilla avisa.' }];
     if (id === 'al_rs') return [{ v: '1/3', t: 'rs = 1/3', d: 'Llenado máximo de la sección según ASPE. Es el único valor tabulado para PVC en IAPMO/ASPE WP 2-2024, Tabla 2.2.' }, { v: '7/24', t: 'rs = 7/24', d: 'Criterio del National Standard Plumbing Code (NSPC). En PVC se usa la columna de fierro fundido (valores menores).' }, { v: '1/4', t: 'rs = 1/4', d: 'Criterio de Dawson y Kalinske, el más conservador de la tabla.' }];
     if (el.dataset.baj != null && P === 'mat') return [{ v: 'PVC', t: 'PVC', d: 'Tabla IAPMO/ASPE para PVC (pared lisa); solo con rs = 1/3.' }, { v: 'FF', t: 'Fierro fundido / acero', d: 'Tabla IAPMO/ASPE para fierro fundido; con rs = 1/3, 7/24 o 1/4.' }];
@@ -59696,6 +59735,7 @@ function renderAguasLluvias(container) {
       ${rr('Intensidad de lluvia', !R.hayI ? '—' : sv ? `I = ${n2(R.I, 1)} mm/h (T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min; SERVIU Metropolitano Cap. 5 §5.4.2, P10 = ${n2(+st.P10, 1)} mm, ${esc(st.P10f)})` : `I = ${n2(R.I, 1)} mm/h${st.T ? ` (T = ${esc(st.T)} años` : ''}${st.dur ? `, D = ${esc(st.dur)} min` : ''}${st.T ? ')' : ''}; ${esc(st.fuente)}`)}
       ${rr('Coeficiente de escorrentía', `C = ${n2(R.C, 2)}`)}
       ${rr('Bordo libre de canaletas', `${n2(parseFloat(st.bl) || 0, 0)} mm`)}
+      ${rr('Relación b/h de diseño de canaletas', vtTxt(parseFloat(String(st.bh || '2').replace(',', '.')) || 2, 2))}
       ${rr('Llenado de bajadas / colectores', `rs = ${esc(st.rs)} / y/D = ${n2(parseFloat(st.fyD), 2)}`)}
       ${PZ && PZ.res.length ? `${rr('Pozos: lluvia de diseño', `T = ${PZ.T} años; P<sub>24</sub><sup>10</sup> = ${n2(PZ.P24, 1)} mm (${PZ.P24org === 'ingresada' ? esc(st.poz.P24f) : PZ.P24org === 'tabla' ? `Guía Tabla 3.1.2.2, DGA 1994${PZ.ciu[3][1] ? ', estación ' + PZ.ciu[3][1] : ''}` : esc(st.P10f)}); CF<sub>T</sub> = ${n2(PZ.CF, 2)}; coeficientes: ${PZ.fuenteLl || '—'}`)}
       ${rr('Pozos: suelo y napa', `f = ${n2(PZ.f, 1)} mm/h${st.poz.ff ? ` (${esc(st.poz.ff)})` : ''}; napa máx. estacional ${isFinite(PZ.napa) ? n2(PZ.napa, 2) + ' m' : 'no indicada'}; recubrimiento ${n2(PZ.rec, 2)} m`)}
@@ -59703,12 +59743,14 @@ function renderAguasLluvias(container) {
     </tbody></table>`;
     const svgP = ($('al_svgPlanta') || {}).outerHTML || '', svgC = ($('al_esq') || {}).innerHTML || '';
     const tCan1 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Canaleta</th><th>Tipo</th><th>L (m)</th><th>B trib. (m)</th><th>Salidas</th><th>Lmáx (m)</th><th>A (m²)</th><th>Qmáx (L/s)</th></tr>${R.tramos.map(t => { const r = t.r; return `<tr><td>${r.id}</td><td>${{ V: 'Limahoya', A: 'Alero', M: 'Junto a muro' }[r.tipo]}</td><td>${n2(g.Y[r.b] - g.Y[r.a], 2)}</td><td>${n2(r.ancho, 2)}</td><td>${t.outs.map(j => g.letra(r.k) + '-' + (j + 1)).join(', ') || '—'}</td><td>${n2(t.piezas.reduce((m, p) => Math.max(m, p.Lm, p.Lp), 0), 2)}</td><td>${n2(t.piezas.reduce((a, p) => a + p.A, 0), 1)}</td><td>${n2(t.Qmax, 2)}</td></tr>`; }).join('')}</table>`;
-    const tCan2 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Canaleta</th><th>Material (n)</th><th>Sección</th><th>i (‰)</th><th>EN 12056-3 (mm, –)</th><th>Qc (L/s)</th><th>Qmáx (L/s)</th><th>Uso</th></tr>${R.tramos.map(t => { const cp = st.can[t.r.id] || {}; return `<tr><td>${t.r.id}</td><td>${AL_NMAT[t.mat].txt} (${vtTxt(AL_NMAT[t.mat].n, 3)})</td><td>${t.forma === 'C' && t.cap.cat ? `${esc(t.cap.cat[0])}, bajada ${esc(t.cap.cat[1])} (Marley Alutec p. ${t.cap.cat[4]})` : t.forma === 'S' ? `semicircular Ø ${esc(cp.b || '—')} mm` : `rectangular ${esc(cp.b || '—')} × ${esc(cp.h || '—')} mm`}</td><td>${t.forma === 'C' ? '0' : esc(cp.i || '—')}</td><td>${t.cap && t.cap.en ? `W ${n2(t.cap.en.W, 0)}; F<sub>D</sub> ${n2(t.cap.en.Fd, 3)}; F<sub>L</sub> ${n2(t.cap.en.FL, 3)}` : '—'}</td><td>${t.cap && t.cap.cat ? `${n2(t.cap.cat[2], 2)} / ${n2(t.cap.cat[3], 2)}` : t.cap && isFinite(t.cap.Qgob) ? `${n2(t.cap.Qgob, 2)} (${t.cap.met})` : '—'}</td><td>${n2(t.Qmax, 2)}</td><td>${t.cap && isFinite(t.cap.u) && (t.cap.cat || isFinite(t.cap.Qgob)) ? `${n2(t.cap.u * 100, 0)} % ${t.cap.u <= 1 ? 'cumple' : 'NO CUMPLE'}` : '—'}</td></tr>`; }).join('')}</table>`;
+    const bhP = String(parseFloat(String(st.bh || '2').replace(',', '.')) || 2).replace('.', ',');
+    const tCanFS = `<table class="xlsx-table xlsx-calc-table"><tr><th>Canaleta</th><th>Qmáx (L/s)</th><th>n</th><th>i (‰)</th><th>AR<sup>2/3</sup> req. (cm<sup>8/3</sup>)</th><th>AR<sup>2/3</sup> prop.</th><th>Verif.</th><th>Mín. b/h = ${bhP} (mm)</th></tr>${R.tramos.map(t => { const ok = isFinite(t.fsReq) && isFinite(t.fsProp) ? t.fsProp >= t.fsReq : null; const f = v => isFinite(v) ? n2(v * AL_FS_CM, 0) : '—'; return `<tr><td>${t.r.id}</td><td>${n2(t.Qmax, 2)}</td><td>${t.forma === 'C' ? '—' : vtTxt(AL_NMAT[t.mat].n, 3)}</td><td>${t.forma === 'C' ? '0' : esc((st.can[t.r.id] || {}).i || '—')}</td><td>${f(t.fsReq)}</td><td>${t.forma === 'C' ? '—' : f(t.fsProp)}</td><td>${ok == null ? '—' : ok ? 'cumple' : 'NO CUMPLE'}</td><td>${t.secMin || '—'}</td></tr>`; }).join('')}</table>`;
+    const tCan2 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Canaleta</th><th>Material (n)</th><th>Sección</th><th>i (‰)</th><th>EN 12056-3 (mm, –)</th><th>Qc (L/s)</th><th>Qmáx (L/s)</th><th>Uso</th></tr>${R.tramos.map(t => { const cp = st.can[t.r.id] || {}; return `<tr><td>${t.r.id}</td><td>${AL_NMAT[t.mat].txt} (${vtTxt(AL_NMAT[t.mat].n, 3)})</td><td>${t.forma === 'C' && t.cap.cat ? `${esc(t.cap.cat[0])}, bajada ${esc(t.cap.cat[1])} (Marley Alutec p. ${t.cap.cat[4]})` : t.forma === 'S' ? `semicircular Ø ${esc(cp.b || '—')} mm` : t.forma === 'L' ? `libre A ${esc(cp.A || '—')} cm², P ${esc(cp.P || '—')} cm` : `rectangular ${esc(cp.b || '—')} × ${esc(cp.h || '—')} mm`}</td><td>${t.forma === 'C' ? '0' : esc(cp.i || '—')}</td><td>${t.cap && t.cap.en ? `W ${n2(t.cap.en.W, 0)}; F<sub>D</sub> ${n2(t.cap.en.Fd, 3)}; F<sub>L</sub> ${n2(t.cap.en.FL, 3)}` : '—'}</td><td>${t.cap && t.cap.cat ? `${n2(t.cap.cat[2], 2)} / ${n2(t.cap.cat[3], 2)}` : t.cap && isFinite(t.cap.Qgob) ? `${n2(t.cap.Qgob, 2)} (${t.cap.met})` : '—'}</td><td>${n2(t.Qmax, 2)}</td><td>${t.cap && isFinite(t.cap.u) && (t.cap.cat || isFinite(t.cap.Qgob)) ? `${n2(t.cap.u * 100, 0)} % ${t.cap.u <= 1 ? 'cumple' : 'NO CUMPLE'}` : '—'}</td></tr>`; }).join('')}</table>`;
     const tBaj = `<table class="xlsx-table xlsx-calc-table"><tr><th>Bajada</th><th>Eje</th><th>Recibe</th><th>A (m²)</th><th>Q (L/s)</th><th>Material</th><th>Di (mm)</th><th>Qadm (L/s)</th><th>Uso</th></tr>${R.bajadas.map((b, i) => `<tr><td>B${i + 1}</td><td>${b.nombre}${b.fachada ? ' (fachada)' : ''}</td><td>${[...b.runs, ...b.llegan.map(c => 'C' + c)].join(', ') || '—'}</td><td>${n2(b.A, 1)}</td><td>${n2(b.Q, 2)}</td><td>${b.mat === 'FF' ? 'Fierro fundido / acero' : 'PVC'}</td><td>${esc((st.bajp[b.key] || {}).D || '—')}</td><td>${b.cap ? n2(b.cap.Q, 2) : '—'}</td><td>${uso(b.Q, b.cap && b.cap.Q)}</td></tr>`).join('')}</table>`;
     const tCol = R.cols.length ? `<table class="xlsx-table xlsx-calc-table"><tr><th>Colector</th><th>Recorrido</th><th>Destino</th><th>L (m)</th><th>Material (n)</th><th>Di (mm)</th><th>i (‰)</th><th>Δz (m)</th><th>Q (L/s)</th><th>Qc (L/s)</th><th>Uso</th></tr>${R.cols.map(cc => `<tr><td>C${cc.i + 1}</td><td>${cc.pts.map(key => { const [k, j] = key.split('|').map(Number); return g.letra(k) + '-' + (j + 1); }).join(' → ')}</td><td>${{ bajada: 'bajada', colector: 'otro colector', fachada: 'fachada' }[cc.destino] || '—'}</td><td>${n2(cc.L, 2)}</td><td>${cc.mat ? AL_NMAT[cc.mat].txt + ' (' + vtTxt(AL_NMAT[cc.mat].n, 3) + ')' : '—'}</td><td>${esc(cc.c.D || '—')}</td><td>${esc(cc.c.i || '—')}</td><td>${n2(cc.dz, 3)}</td><td>${n2(cc.Q, 2)}</td><td>${n2(cc.Qc, 2)}</td><td>${uso(cc.Q, cc.Qc)}</td></tr>`).join('')}</table>` : '';
     const notas = $('al_not').innerHTML;
     const secs = [['PLANTA DEL TECHO — CANALETAS, BAJADAS Y COLECTORES', `<div style="text-align:center">${svgP}</div><div style="text-align:center">${svgC}</div>`],
-      ['CANALETAS — ÁREAS Y CAUDALES', tCan1], ['CANALETAS — CAPACIDAD (UNE-EN 12056-3, MANNING O CATÁLOGO)', tCan2], ['BAJADAS', tBaj]];
+      ['CANALETAS — ÁREAS Y CAUDALES', tCan1], ['CANALETAS — CAPACIDAD (UNE-EN 12056-3, MANNING O CATÁLOGO)', tCan2], ['CANALETAS — FACTOR DE SECCIÓN A·R²ᐟ³ Y SECCIÓN MÍNIMA', tCanFS], ['BAJADAS', tBaj]];
     if (tCol) secs.push(['EVACUACIÓN AÉREA — COLECTORES', tCol]);
     let tPoz = '';
     if (PZ && PZ.res.length) {
@@ -59725,7 +59767,7 @@ function renderAguasLluvias(container) {
   }
   function recalc() {
     st.vanos = $('al_vanos').value;
-    ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'rs', 'fyD'].forEach(p => { st[p] = $('al_' + p).value; });
+    ['I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'bh', 'rs', 'fyD'].forEach(p => { st[p] = $('al_' + p).value; });
     const sv = st.met === 'serviu';
     container.querySelectorAll('.al-sv').forEach(e => { e.hidden = !sv; }); container.querySelectorAll('.al-man').forEach(e => { e.hidden = sv; });
     let idf = null;
@@ -59752,6 +59794,7 @@ function renderAguasLluvias(container) {
       <li>Intensidad: ${!R.hayI ? 'sin ingresar' : sv ? `I = ${n2(R.I, 1)} mm/h, T = ${esc(st.Ts)} años, D = ${esc(st.Ds)} min, por coeficientes de SERVIU Metropolitano, Cap. 5 «Diseño elementos urbanos de infraestructura de aguas lluvias», §5.4.2, con P10 = ${n2(+st.P10, 1)} mm (${esc(st.P10f || 'fuente sin indicar')})` : `I = ${n2(R.I, 1)} mm/h${st.T ? `, T = ${esc(st.T)} años` : ''}${st.dur ? `, duración ${esc(st.dur)} min` : ''}; fuente: ${esc(st.fuente || '(sin indicar)')}`}. C = ${n2(R.C, 2)}.</li>
       <li>Período de retorno (SERVIU Metropolitano, Cap. 5, §5.4.3): tormenta de diseño de 2 a 10 años según el estándar de servicio, y de verificación de 50 a 100 años. Duración mínima: 5 min (§5.4.4.1).</li>
       <li>Canaletas: UNE-EN 12056-3, con las expresiones de HR Wallingford SR 620 (2003), Sección 6: Q<sub>N</sub> = 3,48·10⁻⁵·F<sub>D</sub>·F<sub>S</sub>·A<sub>E</sub><sup>1,25</sup> en alero y 3,89·10⁻⁵·F<sub>D</sub>·F<sub>S</sub>·A<sub>W</sub><sup>1,25</sup> en limahoya o junto a muro (semicircular: 2,78·10⁻⁵ y 3,09·10⁻⁵), F<sub>D</sub> = (W/T)<sup>0,25</sup>, F<sub>S</sub> = 1 (rectangular), revancha de la Tabla 5, Q<sub>C</sub> = 0,9·F<sub>L</sub>·Q<sub>N</sub> con F<sub>L</sub> de las ec. 6.8, 6.9 y 6.11 según L/W, con L = largo de drenaje desde la salida hasta la divisoria o el extremo.</li>
+      <li>Factor de sección para flujo uniforme: Manning reordenado, A·R<sup>2/3</sup> = Q·n/i<sup>1/2</sup>, con R = A/P (área mojada / perímetro mojado). Cualquier forma de canaleta cumple Manning si el A·R<sup>2/3</sup> de su sección mojada (hasta h − bordo libre) es mayor o igual que el requerido; solo se aplica con pendiente (i > 0). La sección mínima se busca en pasos de 5 mm de alto, con b = (b/h)·h redondeado a 5 mm, y cumple UNE-EN 12056-3 y, con pendiente, Manning.</li>
       <li>Canaletas con pendiente y colectores: Manning, Q = (1/n)·A·R<sup>2/3</sup>·i<sup>1/2</sup>. Valores de n: ${Object.keys(AL_NMAT).map(k => `${AL_NMAT[k].txt} n = ${vtTxt(AL_NMAT[k].n, 3)} (${AL_NMAT[k].ref})`).join('; ')}.</li>
       <li>Bajadas: capacidad de tubo vertical de IAPMO/ASPE White Paper 2-2024 «Capacities of Stacks and Horizontal Drains in Storm Drainage Systems», Tabla 2.2, con rs = ${esc(st.rs)}.</li>
       <li>Perfiles de catálogo: capacidades de Marley Alutec, Product Brochure, «Gutter flow rates», pp. 54–55, con salida en el extremo (aporte por un lado) o al centro (aporte por ambos lados); la bajada indicada es la del catálogo.</li>
@@ -59779,12 +59822,12 @@ function renderAguasLluvias(container) {
     while (st.naves.length < n) { const u = st.naves[st.naves.length - 1]; st.naves.push({ L: u.L, tipo: 'D', a: u.a, b: u.b, d: 1, h: nE }); }
     st.naves.length = n; dibujarNaves(); recalc();
   });
-  ['al_met', 'al_P10', 'al_P10f', 'al_Ts', 'al_Ds', 'al_bl', 'al_rs', 'al_fyD'].forEach(id => $(id).addEventListener('change', () => recalc()));
+  ['al_met', 'al_P10', 'al_P10f', 'al_Ts', 'al_Ds', 'al_bl', 'al_bh', 'al_rs', 'al_fyD'].forEach(id => $(id).addEventListener('change', () => recalc()));
   ['al_vanos', 'al_I', 'al_T', 'al_dur', 'al_C', 'al_fuente', 'al_sep', 'al_hlib', 'al_P10', 'al_P10f'].forEach(id => $(id).addEventListener('input', () => { if (id === 'al_vanos') { recalc(); dibujarNaves(); } else recalc(); }));
   // guardado con «Guardar cálculo» y caché al cambiar de planilla
   root.__fsExtra = {
     capture: () => JSON.parse(JSON.stringify(st)),
-    restore: v => { st = Object.assign(alDefault(), v); st.poz = alPzMerge(v && v.poz); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'rs', 'fyD'].forEach(p => { $('al_' + p).value = st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
+    restore: v => { st = Object.assign(alDefault(), v); st.poz = alPzMerge(v && v.poz); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'bh', 'rs', 'fyD'].forEach(p => { $('al_' + p).value = st[p] == null ? '' : st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
   };
   NUEVO_HOOKS['aguas-lluvias'] = {
     guardar: () => JSON.parse(JSON.stringify(st)),
