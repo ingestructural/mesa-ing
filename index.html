@@ -43596,15 +43596,742 @@ function calcLosaIndividual(inp) {
     Bpos: disenaSeccion(Mbpo, dbot, armadura.Bpos),
   };
 
-  const globalOk = estadoH && arm.Aneg.ok && arm.Apos.ok && arm.Bneg.ok && arm.Bpos.ok;
+  let globalOk = estadoH && arm.Aneg.ok && arm.Apos.ok && arm.Bneg.ok && arm.Bpos.ok;
 
-  return {
+  const res = {
     Lx, Ly, La, Lb, m, shortIsX, countA, countB, caso, casoDesc:LI_CASE_DESC[caso],
     confianzaMedia: !!LI_CASE_CONFIANZA_MEDIA[caso],
     coef:{Cane, Cadl, Call, Cbne, Cbdl, Cbll},
     pp, wu, wud, wul, dirAEdges, dirBEdges, Mva, Mvb, Mane, Mapo, Mbne, Mbpo,
     Ln, beta, hmin, hreal:h, estadoH, dtop, dbot, arm, globalOk,
   };
+  // Vano y/o columna interior: análisis de placa (ACI 318-19 §8.2.1 / §8.5.4.1) y rediseño de las mallas
+  if (inp.vano && inp.col) {
+    const placa = liAnalisisPlaca(inp, res);
+    res.placa = placa;
+    if (placa) {
+      if (placa.errores.length) { res.globalOk = false; return res; }
+      res.arm0 = arm;
+      res.arm = {
+        Aneg: disenaSeccion(placa.Mdis.Aneg, dtop, armadura.Aneg),
+        Apos: disenaSeccion(placa.Mdis.Apos, dbot, armadura.Apos),
+        Bneg: disenaSeccion(placa.Mdis.Bneg, dtop, armadura.Bneg),
+        Bpos: disenaSeccion(placa.Mdis.Bpos, dbot, armadura.Bpos),
+      };
+      if (placa.hasC) { res.estadoH = placa.hminCol.ok; }
+      res.globalOk = res.estadoH && res.arm.Aneg.ok && res.arm.Apos.ok && res.arm.Bneg.ok && res.arm.Bpos.ok &&
+        (!placa.hasV || placa.vanoOk) && (!placa.hasC || placa.colOk);
+    }
+  }
+  return res;
+}
+
+/* =========================================================================
+   LOSA RECTANGULAR INDIVIDUAL — VANO Y COLUMNA INTERIOR
+   Análisis de placa delgada (Kirchhoff) por elementos finitos rectangulares
+   no conformes de 12 GDL (Adini–Clough–Melosh, ACM; Zienkiewicz & Taylor,
+   «The Finite Element Method», vol. 2, cap. 4) sobre malla rectangular no
+   uniforme, con el vano como zona sin elementos y la columna como apoyo
+   puntual de área (w = 0 en su huella). Permite la verificación por análisis
+   exigida por ACI 318-19 §8.2.1 y §8.5.4.1. ν = 0,2 (hormigón no fisurado,
+   EN 1992-1-1 §3.1.3(4)). Los momentos no dependen de E.
+   Unidades internas: m, kgf; momentos en kgf·m/m.
+   ========================================================================= */
+const LIF_NU = 0.2;
+
+function lifGridLines(L, forced, nTarget) {
+  const pts = [0, L];
+  forced.forEach(v => { if (v > 1e-6 && v < L - 1e-6) pts.push(v); });
+  pts.sort((a, b) => a - b);
+  const u = [];
+  pts.forEach(v => { if (!u.length || v - u[u.length - 1] > 1e-4) u.push(v); });
+  const hT = L / nTarget;
+  const out = [u[0]];
+  for (let i = 1; i < u.length; i++) {
+    const a = u[i - 1], b = u[i], n = Math.max(1, Math.round((b - a) / hT));
+    for (let k = 1; k <= n; k++) out.push(a + (b - a) * k / n);
+  }
+  return out;
+}
+
+// Matriz C (12×12) e inversa para un rectángulo a×b con nodos (0,0),(a,0),(a,b),(0,b); GDL por nodo: w, w,x, w,y
+function lifP(x, y) { return [1, x, y, x*x, x*y, y*y, x*x*x, x*x*y, x*y*y, y*y*y, x*x*x*y, x*y*y*y]; }
+function lifPx(x, y) { return [0, 1, 0, 2*x, y, 0, 3*x*x, 2*x*y, y*y, 0, 3*x*x*y, y*y*y]; }
+function lifPy(x, y) { return [0, 0, 1, 0, x, 2*y, 0, x*x, 2*x*y, 3*y*y, x*x*x, 3*x*y*y]; }
+function lifPxx(x, y) { return [0,0,0,2,0,0,6*x,2*y,0,0,6*x*y,0]; }
+function lifPyy(x, y) { return [0,0,0,0,0,2,0,0,2*x,6*y,0,6*x*y]; }
+function lifPxy(x, y) { return [0,0,0,0,1,0,0,2*x,2*y,0,3*x*x,3*y*y]; }
+function lifInv(A) {
+  const n = A.length, M = A.map((r, i) => r.concat(Array.from({length:n}, (_, j) => i === j ? 1 : 0)));
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    const d = M[c][c]; for (let j = 0; j < 2*n; j++) M[c][j] /= d;
+    for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c]; if (f) for (let j = 0; j < 2*n; j++) M[r][j] -= f * M[c][j]; }
+  }
+  return M.map(r => r.slice(n));
+}
+const LIF_ELCACHE = {};
+function lifElement(a, b) {
+  const key = a.toFixed(6) + '|' + b.toFixed(6);
+  if (LIF_ELCACHE[key]) return LIF_ELCACHE[key];
+  const nodes = [[0,0],[a,0],[a,b],[0,b]];
+  const C = [];
+  nodes.forEach(([x, y]) => { C.push(lifP(x, y)); C.push(lifPx(x, y)); C.push(lifPy(x, y)); });
+  const Ci = lifInv(C);
+  const gp = [-Math.sqrt(0.6), 0, Math.sqrt(0.6)], gw = [5/9, 8/9, 5/9];
+  const nu = LIF_NU, Dm = [[1, nu, 0], [nu, 1, 0], [0, 0, (1 - nu) / 2]];
+  const Kp = Array.from({length:12}, () => new Float64Array(12)), Fp = new Float64Array(12);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+    const x = a * (gp[i] + 1) / 2, y = b * (gp[j] + 1) / 2, w = gw[i] * gw[j] * a * b / 4;
+    const B = [lifPxx(x, y).map(v => -v), lifPyy(x, y).map(v => -v), lifPxy(x, y).map(v => -2 * v)];
+    const DB = [0,1,2].map(r => B[0].map((_, c) => Dm[r][0]*B[0][c] + Dm[r][1]*B[1][c] + Dm[r][2]*B[2][c]));
+    for (let p = 0; p < 12; p++) for (let q = 0; q < 12; q++) Kp[p][q] += w * (B[0][p]*DB[0][q] + B[1][p]*DB[1][q] + B[2][p]*DB[2][q]);
+    const P = lifP(x, y); for (let p = 0; p < 12; p++) Fp[p] += w * P[p];
+  }
+  // K = Ciᵀ Kp Ci ; F = Ciᵀ Fp (por unidad de rigidez D y de carga q)
+  const T = Ci.map(r => Array.from(r));
+  const KC = Kp.map(r => T[0].map((_, c) => { let s = 0; for (let k = 0; k < 12; k++) s += r[k] * T[k][c]; return s; }));
+  const K = T[0].map((_, i) => T[0].map((_, j) => { let s = 0; for (let k = 0; k < 12; k++) s += T[k][i] * KC[k][j]; return s; }));
+  const F = T[0].map((_, i) => { let s = 0; for (let k = 0; k < 12; k++) s += T[k][i] * Fp[k]; return s; });
+  // Operador de momentos en los 4 nodos: M = Dm·κ, κ = B·Ci·u  (por unidad de D)
+  const Mop = nodes.map(([x, y]) => {
+    const B = [lifPxx(x, y).map(v => -v), lifPyy(x, y).map(v => -v), lifPxy(x, y).map(v => -2 * v)];
+    const BC = B.map(r => T[0].map((_, c) => { let s = 0; for (let k = 0; k < 12; k++) s += r[k] * T[k][c]; return s; }));
+    return [0,1,2].map(rr => BC[0].map((_, c) => Dm[rr][0]*BC[0][c] + Dm[rr][1]*BC[1][c] + Dm[rr][2]*BC[2][c]));
+  });
+  return (LIF_ELCACHE[key] = {K, F, Mop});
+}
+
+/* model: {Lx, Ly, h (m), q (kgf/m², carga uniforme), bordes:{Superior,Inferior,Derecho,Izquierdo: {cond, Mv (kgf·m/m)}},
+           vano:{x0,y0,a,b}|null, col:{xc,yc,c1,c2}|null, drop:{x0,x1,y0,y1,hc (m), q (kgf/m² extra)}|null, nT} */
+function lifSolve(model) {
+  const {Lx, Ly, h, q, bordes, vano, col, drop} = model;
+  const nT = model.nT || 28;
+  const fx = [], fy = [];
+  if (vano) { fx.push(vano.x0, vano.x0 + vano.a); fy.push(vano.y0, vano.y0 + vano.b); }
+  if (col) { fx.push(col.xc - col.c1/2, col.xc + col.c1/2, col.xc); fy.push(col.yc - col.c2/2, col.yc + col.c2/2, col.yc); }
+  if (drop) { fx.push(drop.x0, drop.x1); fy.push(drop.y0, drop.y1); }
+  (model.extraX || []).forEach(v => fx.push(v)); (model.extraY || []).forEach(v => fy.push(v));
+  const xs = lifGridLines(Lx, fx, nT), ys = lifGridLines(Ly, fy, Math.max(8, Math.round(nT * Ly / Math.max(Lx, Ly) * (Lx >= Ly ? 1 : 1))));
+  const nx = xs.length, ny = ys.length;
+  const tol = 1e-6;
+  const inVano = (x, y) => vano && x > vano.x0 + tol && x < vano.x0 + vano.a - tol && y > vano.y0 + tol && y < vano.y0 + vano.b - tol;
+  // elementos activos
+  const elAct = [];
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const xm = (xs[i] + xs[i+1]) / 2, ym = (ys[j] + ys[j+1]) / 2;
+    elAct.push(!inVano(xm, ym));
+  }
+  const nodeAct = new Uint8Array(nx * ny);
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) if (elAct[j*(nx-1)+i]) {
+    nodeAct[j*nx+i] = nodeAct[j*nx+i+1] = nodeAct[(j+1)*nx+i] = nodeAct[(j+1)*nx+i+1] = 1;
+  }
+  // restricciones
+  const fixed = new Uint8Array(nx * ny * 3);
+  const setFix = (n, k) => { fixed[n*3+k] = 1; };
+  const edgeNodes = {
+    Inferior: Array.from({length:nx}, (_, i) => i),
+    Superior: Array.from({length:nx}, (_, i) => (ny-1)*nx + i),
+    Izquierdo: Array.from({length:ny}, (_, j) => j*nx),
+    Derecho: Array.from({length:ny}, (_, j) => j*nx + nx - 1),
+  };
+  Object.keys(edgeNodes).forEach(e => {
+    const cond = bordes[e].cond, horiz = (e === 'Inferior' || e === 'Superior');
+    edgeNodes[e].forEach(n => {
+      setFix(n, 0);
+      setFix(n, horiz ? 1 : 2);           // pendiente tangencial nula (w = 0 a lo largo del borde)
+      if (cond === 'Continuo') setFix(n, horiz ? 2 : 1);   // empotramiento: pendiente normal nula
+    });
+  });
+  const colNodes = [];
+  if (col) {
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      if (xs[i] >= col.xc - col.c1/2 - tol && xs[i] <= col.xc + col.c1/2 + tol && ys[j] >= col.yc - col.c2/2 - tol && ys[j] <= col.yc + col.c2/2 + tol) {
+        colNodes.push(j*nx+i); setFix(j*nx+i, 0);
+      }
+    }
+  }
+  // numeración de GDL libres (recorrido por la dirección más corta para reducir la banda)
+  const order = [];
+  if (nx <= ny) { for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) order.push(j*nx+i); }
+  else { for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) order.push(j*nx+i); }
+  const eq = new Int32Array(nx * ny * 3).fill(-1);
+  let neq = 0;
+  order.forEach(n => { if (!nodeAct[n]) return; for (let k = 0; k < 3; k++) if (!fixed[n*3+k]) eq[n*3+k] = neq++; });
+  // ancho de banda
+  let bw = 0;
+  const elDofs = (i, j) => { const ns = [j*nx+i, j*nx+i+1, (j+1)*nx+i+1, (j+1)*nx+i]; const d = []; ns.forEach(n => { for (let k = 0; k < 3; k++) d.push(n*3+k); }); return d; };
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) if (elAct[j*(nx-1)+i]) {
+    const e = elDofs(i, j).map(d => eq[d]).filter(v => v >= 0);
+    if (e.length) bw = Math.max(bw, Math.max(...e) - Math.min(...e));
+  }
+  const B = bw + 1;
+  const Kb = new Float64Array(neq * B);   // Kb[i*B + (j-i)], j ≥ i
+  const F = new Float64Array(neq);
+  const Dfac = (hh) => hh * hh * hh / 12 / (1 - LIF_NU * LIF_NU);   // E = 1
+  const inDrop = (x, y) => drop && x > drop.x0 - tol && x < drop.x1 + tol && y > drop.y0 - tol && y < drop.y1 + tol;
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    if (!elAct[j*(nx-1)+i]) continue;
+    const a = xs[i+1] - xs[i], b = ys[j+1] - ys[j];
+    const xm = (xs[i] + xs[i+1]) / 2, ym = (ys[j] + ys[j+1]) / 2;
+    const dr = inDrop(xm, ym);
+    const D = Dfac(dr ? h + drop.hc : h), qq = q + (dr ? drop.q : 0);
+    const E = lifElement(a, b), d = elDofs(i, j);
+    for (let p = 0; p < 12; p++) {
+      const ip = eq[d[p]]; if (ip < 0) continue;
+      F[ip] += qq * E.F[p];
+      for (let r = 0; r < 12; r++) { const ir = eq[d[r]]; if (ir < ip) continue; Kb[ip*B + (ir-ip)] += D * E.K[p][r]; }
+    }
+  }
+  // momentos aplicados por voladizos (hogging) en los bordes: carga nodal sobre la pendiente normal
+  const edgeSign = {Izquierdo:[1,-1], Derecho:[1,1], Inferior:[2,-1], Superior:[2,1]};
+  Object.keys(edgeNodes).forEach(e => {
+    const Mv = bordes[e].Mv || 0; if (!Mv) return;
+    const [k, sg] = edgeSign[e], ns = edgeNodes[e], co = (e === 'Inferior' || e === 'Superior') ? xs : ys;
+    ns.forEach((n, t) => {
+      const trib = ((t > 0 ? co[t] - co[t-1] : 0) + (t < ns.length - 1 ? co[t+1] - co[t] : 0)) / 2;
+      const ie = eq[n*3+k]; if (ie >= 0) F[ie] += sg * Mv * trib;
+    });
+  });
+  // Cholesky en banda
+  for (let i = 0; i < neq; i++) {
+    const jmax = Math.min(neq - 1, i + B - 1);
+    let s = Kb[i*B];
+    const kmin = Math.max(0, i - B + 1);
+    for (let k = kmin; k < i; k++) { const v = Kb[k*B + (i-k)]; s -= v * v; }
+    if (!(s > 0)) return {error: 'Modelo inestable: revise apoyos'};
+    const dii = Math.sqrt(s); Kb[i*B] = dii;
+    for (let jj = i + 1; jj <= jmax; jj++) {
+      let t = Kb[i*B + (jj-i)];
+      const k0 = Math.max(kmin, jj - B + 1);
+      for (let k = k0; k < i; k++) t -= Kb[k*B + (i-k)] * Kb[k*B + (jj-k)];
+      Kb[i*B + (jj-i)] = t / dii;
+    }
+  }
+  const y = new Float64Array(neq);
+  for (let i = 0; i < neq; i++) { let s = F[i]; for (let k = Math.max(0, i - B + 1); k < i; k++) s -= Kb[k*B + (i-k)] * y[k]; y[i] = s / Kb[i*B]; }
+  const u = new Float64Array(neq);
+  for (let i = neq - 1; i >= 0; i--) { let s = y[i]; for (let k = i + 1; k <= Math.min(neq - 1, i + B - 1); k++) s -= Kb[i*B + (k-i)] * u[k]; u[i] = s / Kb[i*B]; }
+  const U = n3 => eq[n3] >= 0 ? u[eq[n3]] : 0;
+  // momentos nodales promediados
+  const Mx = new Float64Array(nx*ny), My = new Float64Array(nx*ny), Mxy = new Float64Array(nx*ny), cnt = new Float64Array(nx*ny);
+  const Rw = new Float64Array(nx*ny);   // reacciones en GDL w restringidos (columna)
+  const colSet = new Set(colNodes);
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    if (!elAct[j*(nx-1)+i]) continue;
+    const a = xs[i+1] - xs[i], b = ys[j+1] - ys[j];
+    const xm = (xs[i] + xs[i+1]) / 2, ym = (ys[j] + ys[j+1]) / 2;
+    const dr = inDrop(xm, ym), D = Dfac(dr ? h + drop.hc : h), qq = q + (dr ? drop.q : 0);
+    const E = lifElement(a, b), d = elDofs(i, j), ue = d.map(U);
+    const ns = [j*nx+i, j*nx+i+1, (j+1)*nx+i+1, (j+1)*nx+i];
+    ns.forEach((n, c) => {
+      const op = E.Mop[c];
+      let mx = 0, my = 0, mxy = 0;
+      for (let p = 0; p < 12; p++) { mx += op[0][p]*ue[p]; my += op[1][p]*ue[p]; mxy += op[2][p]*ue[p]; }
+      Mx[n] += D*mx; My[n] += D*my; Mxy[n] += D*mxy; cnt[n]++;
+      if (colSet.has(n)) {
+        let r = -qq * E.F[c*3]; for (let p = 0; p < 12; p++) r += D * E.K[c*3][p] * ue[p];
+        Rw[n] += r;
+      }
+    });
+  }
+  for (let n = 0; n < nx*ny; n++) if (cnt[n]) { Mx[n] /= cnt[n]; My[n] /= cnt[n]; Mxy[n] /= cnt[n]; }
+  let R = 0, MRx = 0, MRy = 0;
+  colNodes.forEach(n => { const i = n % nx, j = (n - i) / nx; R += Rw[n]; MRx += Rw[n] * (xs[i] - col.xc); MRy += Rw[n] * (ys[j] - col.yc); });
+  let wmax = 0; for (let n = 0; n < nx*ny; n++) wmax = Math.max(wmax, Math.abs(U(n*3)));
+  return {xs, ys, nx, ny, nodeAct, Mx, My, Mxy, R, MRx, MRy, colNodes, wmax, neq};
+}
+
+// Promedio de un campo nodal a lo largo de una línea de la malla, en ventanas de ancho w.
+// dir 'x': campo M en la columna de malla i, a lo largo de y. Devuelve {max, min} entre ventanas aceptadas.
+function lifLineAvg(S, field, dir, idx, w, lo, hi, accept) {
+  const co = dir === 'x' ? S.ys : S.xs, n = co.length;
+  const val = t => { const nn = dir === 'x' ? t*S.nx + idx : idx*S.nx + t; return S.nodeAct[nn] ? field[nn] : NaN; };
+  const v = co.map((_, t) => val(t));
+  // integral acumulada piecewise-linear
+  const at = s => { // valor interpolado en coordenada s
+    let k = 0; while (k < n - 2 && co[k+1] < s) k++;
+    const t = (s - co[k]) / (co[k+1] - co[k] || 1); return v[k] + (v[k+1] - v[k]) * Math.min(1, Math.max(0, t));
+  };
+  const integ = (s0, s1) => { // ∫ s0..s1
+    let sum = 0;
+    for (let k = 0; k < n - 1; k++) {
+      const a = Math.max(s0, co[k]), b = Math.min(s1, co[k+1]); if (b <= a) continue;
+      sum += (b - a) * (at(a) + at(b)) / 2;
+    }
+    return sum;
+  };
+  let mx = -Infinity, mn = Infinity;
+  const L = Math.min(w, hi - lo);
+  if (L <= 1e-6) return {max: NaN, min: NaN};
+  const starts = co.filter(s => s >= lo - 1e-9 && s + L <= hi + 1e-9);
+  co.forEach(s => { if (s - L >= lo - 1e-9 && s <= hi + 1e-9) starts.push(s - L); });
+  if (!starts.length) starts.push(lo);
+  starts.forEach(s0 => {
+    const s1 = s0 + L;
+    if (accept && !accept(s0, s1)) return;
+    // ventanas que cruzan nodos inactivos se descartan
+    for (let k = 0; k < n; k++) if (co[k] > s0 - 1e-9 && co[k] < s1 + 1e-9 && !isFinite(v[k])) return;
+    const m = integ(s0, s1) / L;
+    if (m > mx) mx = m; if (m < mn) mn = m;
+  });
+  return {max: isFinite(mx) ? mx : NaN, min: isFinite(mn) ? mn : NaN};
+}
+
+
+/* ---- Diseño con vano y/o columna interior (usa lifSolve) ----
+   Fuentes: ACI 318-19 §8.2.1 y §8.5.4.1 (análisis), §8.5.4.2 (reposición de la armadura
+   interrumpida por el vano a los lados), §8.2.4 (ábaco) y §8.2.5 (capitel de corte),
+   §8.3.1.1 Tabla 8.3.1.1 (espesor mínimo sin vigas interiores), §8.4.1.5 (franja de columna),
+   §8.4.2.2.2 y §8.4.4.2.2–3 (γf, γv, Jc), §8.7.4.1.3 (extensión de la armadura superior),
+   §8.7.4.2 (integridad), §8.7.6.3 y §8.7.7.1.2 (espaciamientos), §21.2.1 (φ = 0,75),
+   §22.5.5.1.3 (λs), §22.6.4.1–3 (secciones críticas, efecto del vano), Tabla 22.6.5.2 (vc),
+   §22.6.6.1–3 (vc y vmáx con refuerzo), §22.6.7 (estribos), §22.6.8 (pernos de corte con cabeza),
+   §25.2.1 (separación libre mínima), §25.4.2.4 (longitud de desarrollo).
+   Pernos de corte ASTM A1044: fy = 51 ksi = 3586 kgf/cm². */
+const LIV_MPA = 10.19716;                 // kgf/cm² por MPa
+const LIV_STUDS = [[9.5, '3/8"'], [12.7, '1/2"'], [15.9, '5/8"'], [19.1, '3/4"']];
+const LIV_FYT_STUD = 3586;                // ASTM A1044 (51 ksi)
+const LIV_EST_D = [8, 10, 12];
+const LIF_CACHE = new Map();
+function lifSolveCached(model) {
+  const k = JSON.stringify(model);
+  if (LIF_CACHE.has(k)) return LIF_CACHE.get(k);
+  const S = lifSolve(model);
+  if (LIF_CACHE.size > 60) LIF_CACHE.clear();
+  LIF_CACHE.set(k, S);
+  return S;
+}
+function livAsFlex(Mu_tm, d, fc, fy) {   // cm²/m, sin mínimo
+  if (!(Mu_tm > 0) || !(d > 0)) return 0;
+  const Ru = Mu_tm * 1e5 / (0.9 * 100 * d * d), disc = 1 - 2 * Ru / (0.85 * fc);
+  if (disc < 0) return NaN;
+  return (0.85 * fc / fy) * (1 - Math.sqrt(disc)) * 100 * d;
+}
+function livParseArm(sel) { const p = String(sel).split('@'); const d = parseFloat(p[0]) || 0, s = parseFloat(p[1]) || 0; return {d, s, As: s > 0 ? Math.PI / 4 * Math.pow(d / 10, 2) * 100 / s : 0}; }
+function livAb(dmm) { return Math.PI / 4 * Math.pow(dmm / 10, 2); }
+// Longitud de desarrollo en tracción, ACI 318-19 Ec. 25.4.2.4a (Ktr = 0), mín. 300 mm. Resultado en cm.
+function livLd(db, fc, fy, cover_cm, spacing_cm, top, h_cm) {
+  const fcM = Math.min(fc / LIV_MPA, 8.3 * 8.3), fyM = fy / LIV_MPA;
+  const psiT = (top && h_cm > 30) ? 1.3 : 1.0, psiE = 1.0, psiS = db <= 19.1 ? 0.8 : 1.0;
+  const psiG = fyM <= 420 + 1 ? 1.0 : (fyM <= 550 ? 1.15 : 1.3);
+  const cb = Math.min(cover_cm + db / 20, spacing_cm / 2);
+  const conf = Math.min(2.5, cb / (db / 10));
+  const ld_mm = fyM / (1.1 * Math.sqrt(fcM)) * (Math.min(1.7, psiT * psiE) * psiS * psiG / conf) * db;
+  return {ld: Math.max(30, ld_mm / 10), psiT, psiS, psiG, conf};
+}
+function livVcMPa(fc, d_cm, bo_cm, beta, alphaS) {
+  const s = Math.sqrt(fc / LIV_MPA), lam = Math.min(1, Math.sqrt(2 / (1 + 0.004 * d_cm * 10)));
+  const v1 = 0.33 * s, v2 = 0.17 * (1 + 2 / beta) * s, v3 = 0.083 * (2 + alphaS * d_cm / bo_cm) * s;
+  return {lam, v1: lam * v1, v2: lam * v2, v3: lam * v3, vc: lam * Math.min(v1, v2, v3), sq: s};
+}
+// longitud del perímetro b1×b2 (centrado en c) que queda en la «sombra» del vano (ACI 318-19 §22.6.4.3)
+function livSombra(cx, cy, b1, b2, v) {
+  if (!v) return 0;
+  const N = 800, P = 2 * (b1 + b2); let ef = 0;
+  for (let k = 0; k < N; k++) {
+    let t = (k + 0.5) / N * P, px, py;
+    if (t < b1) { px = cx - b1 / 2 + t; py = cy - b2 / 2; }
+    else if ((t -= b1) < b2) { px = cx + b1 / 2; py = cy - b2 / 2 + t; }
+    else if ((t -= b2) < b1) { px = cx + b1 / 2 - t; py = cy + b2 / 2; }
+    else { t -= b1; px = cx - b1 / 2; py = cy + b2 / 2 - t; }
+    const dx = px - cx, dy = py - cy;
+    // rayo c + s·(dx,dy), s > 0, contra el rectángulo del vano
+    let s0 = 0, s1 = Infinity;
+    [[dx, cx, v.x0, v.x0 + v.a], [dy, cy, v.y0, v.y0 + v.b]].forEach(([dd, c0, lo, hi]) => {
+      if (Math.abs(dd) < 1e-12) { if (c0 < lo || c0 > hi) s1 = -1; }
+      else { let a = (lo - c0) / dd, b = (hi - c0) / dd; if (a > b) [a, b] = [b, a]; s0 = Math.max(s0, a); s1 = Math.min(s1, b); }
+    });
+    if (s1 >= s0 && s1 > 0) ef += P / N;
+  }
+  return ef;
+}
+function livRectDist(ax0, ax1, ay0, ay1, bx0, bx1, by0, by1) {
+  const dx = Math.max(0, bx0 - ax1, ax0 - bx1), dy = Math.max(0, by0 - ay1, ay0 - by1);
+  return Math.hypot(dx, dy);
+}
+
+/* Punzonamiento en una sección crítica rectangular alrededor de un «apoyo» c1×c2 (cm) centrado en (xc,yc) m.
+   R (kgf), Msc (kgf·m) en X e Y, q_in (kgf/m²) carga dentro del perímetro (además de qExtra·Aextra). */
+function livPunz(o) {
+  const {fc, d, c1, c2, xc, yc, R, MscX, MscY, qArea, vano, h} = o;
+  const b1 = c1 + d, b2 = c2 + d;                        // cm
+  let bo = 2 * (b1 + b2);
+  const distV = vano ? livRectDist(xc - c1 / 200, xc + c1 / 200, yc - c2 / 200, yc + c2 / 200, vano.x0, vano.x0 + vano.a, vano.y0, vano.y0 + vano.b) : Infinity;
+  let sombra = 0;
+  if (vano && distV <= 4 * h / 100 + 1e-9) sombra = livSombra(xc, yc, b1 / 100, b2 / 100, vano) * 100;
+  bo = Math.max(1e-6, bo - sombra);
+  const Vu = Math.max(0, R - qArea(b1 / 100, b2 / 100));   // kgf
+  const gfX = 1 / (1 + (2 / 3) * Math.sqrt(b1 / b2)), gvX = 1 - gfX;
+  const gfY = 1 / (1 + (2 / 3) * Math.sqrt(b2 / b1)), gvY = 1 - gfY;
+  const JcX = d * Math.pow(b1, 3) / 6 + b1 * Math.pow(d, 3) / 6 + d * b2 * b1 * b1 / 2;
+  const JcY = d * Math.pow(b2, 3) / 6 + b2 * Math.pow(d, 3) / 6 + d * b1 * b2 * b2 / 2;
+  const vV = Vu / (bo * d), vMx = gvX * Math.abs(MscX) * 100 * (b1 / 2) / JcX, vMy = gvY * Math.abs(MscY) * 100 * (b2 / 2) / JcY;
+  const vu = vV + vMx + vMy;                               // kgf/cm²
+  const beta = Math.max(c1, c2) / Math.max(1e-6, Math.min(c1, c2));
+  const V = livVcMPa(fc, d, bo, beta, 40);
+  const vc = V.vc * LIV_MPA, phi = 0.75;
+  return {b1, b2, bo, bo0: 2 * (b1 + b2), sombra, distV, Vu, gvX, gvY, JcX, JcY, vV, vMx, vMy, vu, beta, lam: V.lam, v1: V.v1 * LIV_MPA, v2: V.v2 * LIV_MPA, v3: V.v3 * LIV_MPA, vc, phi, phivc: phi * vc, dc: vu / (phi * vc), ok: vu <= phi * vc + 1e-9, d};
+}
+
+/* Refuerzo de punzonamiento (pernos de corte o estribos) para la sección interior P. */
+function livRefPunz(tipo, P, o) {
+  const {fc, d, c1, c2, R, qArea, MscX, MscY, dstud, dest, fy} = o;
+  const sq = Math.sqrt(fc / LIV_MPA), lam = P.lam, phi = 0.75;
+  const out = {tipo, posible: true, motivo: ''};
+  if (tipo === 'Estribos') {
+    if (d < 15 || d < 16 * dest / 10) { out.posible = false; out.motivo = 'd = ' + d.toFixed(1) + ' cm < máx(15 cm; 16·db = ' + (1.6 * dest).toFixed(1) + ' cm) (ACI 318-19 §22.6.7.1)'; return out; }
+  }
+  const studs = tipo === 'Pernos de corte';
+  const vcs = (studs ? lam * Math.min(0.25 * sq, 0.17 * (1 + 2 / P.beta) * sq, 0.083 * (2 + 40 * d / P.bo) * sq) : lam * 0.17 * sq) * LIV_MPA;
+  const vmax = (studs ? 0.66 : 0.5) * sq * LIV_MPA;
+  out.vcs = vcs; out.vmax = vmax; out.phivmax = phi * vmax;
+  if (P.vu > phi * vmax) { out.posible = false; out.motivo = 'vu = ' + P.vu.toFixed(2) + ' > φ·vmáx = ' + (phi * vmax).toFixed(2) + ' kgf/cm² (ACI 318-19 §22.6.6.3): aumentar espesor, columna o cartela'; return out; }
+  const fyt = studs ? LIV_FYT_STUD : Math.min(fy, 4200);
+  const vsReq = Math.max(0, P.vu / phi - vcs);
+  const AvsReq = Math.max(vsReq * P.bo / fyt, studs ? 0.17 * sq * LIV_MPA * P.bo / fyt : 0);   // cm²/cm
+  const s0 = Math.floor(d / 2);                                    // primera línea ≤ d/2
+  const s = studs ? Math.floor((P.vu <= phi * 0.5 * sq * LIV_MPA ? 0.75 : 0.5) * d) : Math.floor(d / 2);
+  const Abar = studs ? livAb(dstud) : livAb(dest);
+  const AvLine = AvsReq * s;
+  const bo1 = 2 * (c1 + c2) + 8 * s0;                              // perímetro en la primera línea (aprox.)
+  let nR = Math.max(8, Math.ceil(AvLine / Abar), Math.ceil(bo1 / (2 * d)));
+  nR = Math.ceil(nR / 4) * 4;                                      // simétrico en las 4 caras
+  const vsProv = nR * Abar * fyt / (P.bo * s);
+  // sección crítica exterior (d/2 más allá de la última línea): poligonal con tramos a 45° en las esquinas
+  const vlim = phi * lam * 0.17 * sq * LIV_MPA;
+  let m = 1, ext = null;
+  for (; m <= 40; m++) {
+    const e = s0 + (m - 1) * s + d / 2;                            // cm desde la cara
+    const boOut = 2 * (c1 + c2) + 4 * Math.SQRT2 * e;
+    const Aout = (c1 * c2 + 2 * e * (c1 + c2) + 2 * e * e) / 1e4;   // m²
+    const Vu = Math.max(0, R - qArea(null, null, Aout));
+    const b1 = c1 + 2 * e, b2 = c2 + 2 * e;
+    const gvX = 1 - 1 / (1 + (2 / 3) * Math.sqrt(b1 / b2)), gvY = 1 - 1 / (1 + (2 / 3) * Math.sqrt(b2 / b1));
+    const JcX = d * b1 ** 3 / 6 + b1 * d ** 3 / 6 + d * b2 * b1 * b1 / 2, JcY = d * b2 ** 3 / 6 + b2 * d ** 3 / 6 + d * b1 * b2 * b2 / 2;
+    const vu = Vu / (boOut * d) + gvX * Math.abs(MscX) * 100 * (b1 / 2) / JcX + gvY * Math.abs(MscY) * 100 * (b2 / 2) / JcY;
+    if (vu <= vlim) { ext = {e, boOut, Vu, vu, vlim, extFace: s0 + (m - 1) * s}; break; }
+  }
+  if (!ext) { out.posible = false; out.motivo = 'La sección exterior no verifica dentro de 40 líneas: aumentar espesor o agregar cartela'; return out; }
+  Object.assign(out, {fyt, vsReq, AvsReq, s0, s, Abar, nR, vsProv, nLin: m, ext, ok: P.vu <= phi * (vcs + vsProv) + 1e-9 && vsProv * P.bo / fyt * 1 >= AvsReq * 0.999,
+    dlabel: studs ? (LIV_STUDS.find(x => Math.abs(x[0] - dstud) < 0.05) || [0, dstud + ' mm'])[1] : 'Ø' + dest});
+  return out;
+}
+
+function liAnalisisPlaca(st, r) {
+  const V = st.vano, C = st.col;
+  const hasV = V.on === 'Sí', hasC = C.on === 'Sí';
+  if (!hasV && !hasC) return null;
+  const p = {hasV, hasC, errores: [], avisos: []};
+  const Lx = st.Lx, Ly = st.Ly, h = st.h, bw = Math.max(0.1, st.bw || 0.5);
+  p.bw = bw;
+  const fc = st.fc, fy = st.fy, rec = st.rec;
+  const vano = hasV ? {x0: V.x0, y0: V.y0, a: V.a, b: V.b} : null;
+  if (hasV) {
+    if (!(V.a > 0 && V.b > 0)) p.errores.push('El vano debe tener ancho y alto mayores que cero.');
+    if (V.x0 <= 0 || V.y0 <= 0 || V.x0 + V.a >= Lx || V.y0 + V.b >= Ly) p.errores.push('El vano debe quedar completamente dentro de la losa, sin tocar los bordes (0 < x₀, x₀ + a < Lx; 0 < y₀, y₀ + b < Ly).');
+  }
+  let drop = null, dropTipo = 'Sin cartela';
+  const c1m = C.c1 / 100, c2m = C.c2 / 100;
+  if (hasC) {
+    if (!(C.c1 > 0 && C.c2 > 0)) p.errores.push('La columna debe tener dimensiones c₁ y c₂ mayores que cero.');
+    const dsl = h - rec - st.dbs / 10;
+    if (C.xc - c1m / 2 - dsl / 200 <= 0 || C.xc + c1m / 2 + dsl / 200 >= Lx || C.yc - c2m / 2 - dsl / 200 <= 0 || C.yc + c2m / 2 + dsl / 200 >= Ly)
+      p.errores.push('La columna debe ser interior: su sección crítica (d/2 desde las caras) debe quedar dentro de la losa.');
+    if (C.cartela === 'Con cartela') {
+      const hc = C.hc / 100, Lcx = C.Lcx, Lcy = C.Lcy;
+      if (!(hc > 0 && Lcx > c1m && Lcy > c2m)) p.errores.push('La cartela debe tener espesor > 0 y dimensiones en planta mayores que la columna.');
+      else {
+        drop = {x0: C.xc - Lcx / 2, x1: C.xc + Lcx / 2, y0: C.yc - Lcy / 2, y1: C.yc + Lcy / 2, hc, q: 1.2 * 2400 * hc};
+        if (drop.x0 <= 0 || drop.x1 >= Lx || drop.y0 <= 0 || drop.y1 >= Ly) p.errores.push('La cartela debe quedar dentro de la losa.');
+        const lxM = Math.max(C.xc, Lx - C.xc), lyM = Math.max(C.yc, Ly - C.yc);
+        const c824 = hc >= h / 100 / 4 - 1e-9 && Lcx / 2 >= lxM / 6 - 1e-9 && Lcy / 2 >= lyM / 6 - 1e-9;
+        const c825 = (Lcx - c1m) / 2 >= hc - 1e-9 && (Lcy - c2m) / 2 >= hc - 1e-9;
+        dropTipo = c824 ? 'Ábaco (drop panel), ACI 318-19 §8.2.4' : (c825 ? 'Capitel de corte (shear cap), ACI 318-19 §8.2.5' : 'No cumple §8.2.4 ni §8.2.5');
+        p.drop824 = {hcMin: h / 4, LcxMin: 2 * lxM / 6, LcyMin: 2 * lyM / 6, c824, c825};
+        if (!c824 && !c825) { p.avisos.push('La cartela no cumple ACI 318-19 §8.2.4 (ábaco) ni §8.2.5 (capitel de corte): no se considera en el punzonamiento.'); }
+      }
+    }
+    if (hasV && livRectDist(C.xc - c1m / 2, C.xc + c1m / 2, C.yc - c2m / 2, C.yc + c2m / 2, V.x0, V.x0 + V.a, V.y0, V.y0 + V.b) < 1e-6)
+      p.errores.push('El vano no puede tocar la columna.');
+  }
+  p.dropTipo = dropTipo; p.drop = drop;
+  if (p.errores.length) return p;
+
+  const q = r.wu;                                      // kgf/m²
+  const bordes = {};
+  LI_EDGE_NAMES.forEach(e => { bordes[e] = {cond: st.bordes[e].cond, Mv: st.bordes[e].cond === 'Voladizo' ? r.wu * Math.pow(st.bordes[e].Lv, 2) / 2 : 0}; });
+  const col = hasC ? {xc: C.xc, yc: C.yc, c1: c1m, c2: c2m} : null;
+  const nT = 28;
+  const extraX = [], extraY = [];
+  if (vano) { extraX.push(vano.x0 - bw, vano.x0 + vano.a + bw); extraY.push(vano.y0 - bw, vano.y0 + vano.b + bw); }
+  const S0 = lifSolveCached({Lx, Ly, h: h / 100, q, bordes, vano: null, col: null, drop: null, nT, extraX, extraY});
+  const S1 = lifSolveCached({Lx, Ly, h: h / 100, q, bordes, vano, col, drop, nT, extraX, extraY});
+  if (S0.error || S1.error) { p.errores.push(S1.error || S0.error); return p; }
+  p.S0 = S0; p.S1 = S1;
+
+  // ---- momentos promediados (franjas de ancho bw) ----
+  const excl = vano ? [{x0: vano.x0 - bw, x1: vano.x0 + vano.a + bw, y0: vano.y0 - bw, y1: vano.y0 + vano.b + bw}] : [];
+  const colZone = hasC ? [{x0: C.xc - Lx / 8 - c1m / 2, x1: C.xc + Lx / 8 + c1m / 2, y0: C.yc - Ly / 8 - c2m / 2, y1: C.yc + Ly / 8 + c2m / 2}] : [];
+  function fieldPos(S, field, dir, zones) {
+    let best = 0;
+    const lines = dir === 'x' ? S.xs : S.ys;
+    lines.forEach((c, idx) => {
+      const acc = (s0, s1) => !zones.some(z => (dir === 'x' ? (c > z.x0 && c < z.x1 && s1 > z.y0 && s0 < z.y1) : (c > z.y0 && c < z.y1 && s1 > z.x0 && s0 < z.x1)));
+      const rr = lifLineAvg(S, field, dir, idx, bw, 0, dir === 'x' ? Ly : Lx, acc);
+      if (isFinite(rr.max) && rr.max > best) best = rr.max;
+    });
+    return best;
+  }
+  function edgeNeg(S, field, edge) {
+    if (st.bordes[edge].cond === 'Simplemente apoyado') return 0;
+    const dir = (edge === 'Izquierdo' || edge === 'Derecho') ? 'x' : 'y';
+    const idx = edge === 'Izquierdo' ? 0 : edge === 'Derecho' ? S.nx - 1 : edge === 'Inferior' ? 0 : S.ny - 1;
+    const rr = lifLineAvg(S, field, dir, idx, bw, 0, dir === 'x' ? Ly : Lx, null);
+    return isFinite(rr.min) ? Math.max(0, -rr.min) : 0;
+  }
+  const mX = {pos0: fieldPos(S0, S0.Mx, 'x', []), pos1: fieldPos(S1, S1.Mx, 'x', excl.concat([])),
+              neg0: Math.max(edgeNeg(S0, S0.Mx, 'Izquierdo'), edgeNeg(S0, S0.Mx, 'Derecho')), neg1: Math.max(edgeNeg(S1, S1.Mx, 'Izquierdo'), edgeNeg(S1, S1.Mx, 'Derecho'))};
+  const mY = {pos0: fieldPos(S0, S0.My, 'y', []), pos1: fieldPos(S1, S1.My, 'y', excl.concat([])),
+              neg0: Math.max(edgeNeg(S0, S0.My, 'Inferior'), edgeNeg(S0, S0.My, 'Superior')), neg1: Math.max(edgeNeg(S1, S1.My, 'Inferior'), edgeNeg(S1, S1.My, 'Superior'))};
+  p.mX = mX; p.mY = mY;
+  // asignación a A/B
+  const A = r.shortIsX ? mX : mY, B = r.shortIsX ? mY : mX;
+  const kf = (m1, m0) => (m0 > 1e-6 ? Math.max(1, m1 / m0) : 1);
+  p.metodo = hasC ? 'MEF' : '9casos×k';
+  if (!hasC) {
+    p.k = {Apos: kf(A.pos1, A.pos0), Aneg: kf(A.neg1, A.neg0), Bpos: kf(B.pos1, B.pos0), Bneg: kf(B.neg1, B.neg0)};
+    p.Mdis = {Aneg: r.Mane * p.k.Aneg, Apos: r.Mapo * p.k.Apos, Bneg: r.Mbne * p.k.Bneg, Bpos: r.Mbpo * p.k.Bpos};
+  } else {
+    p.k = null;
+    // con columna el método de los 9 casos no es aplicable: momentos del MEF (con vano y columna)
+    p.Mdis = {Aneg: Math.max(A.neg1 / 1000, (r.shortIsX ? r.Mva : r.Mvb) ? (r.shortIsX ? r.Mva : r.Mvb) : 0), Apos: A.pos1 / 1000,
+              Bneg: Math.max(B.neg1 / 1000, (r.shortIsX ? r.Mvb : r.Mva) || 0), Bpos: B.pos1 / 1000};
+  }
+
+  // ---- refuerzo junto al vano (franjas de ancho bw a cada lado) ----
+  const armX = {bot: livParseArm(r.shortIsX ? st.armadura.Apos : st.armadura.Bpos), top: livParseArm(r.shortIsX ? st.armadura.Aneg : st.armadura.Bneg)};
+  const armY = {bot: livParseArm(r.shortIsX ? st.armadura.Bpos : st.armadura.Apos), top: livParseArm(r.shortIsX ? st.armadura.Bneg : st.armadura.Aneg)};
+  p.armX = armX; p.armY = armY;
+  if (hasV) {
+    const db = V.db, Ab = livAb(db);
+    const smin = Math.max(2.5, db / 10);                       // cm, ACI 318-19 §25.2.1 (sin verificar 4/3·dagg)
+    const ldB = livLd(db, fc, fy, rec, 15, false, h).ld, ldT = livLd(db, fc, fy, rec, 15, true, h).ld;
+    p.ld = {bot: ldB, top: ldT, detalle: livLd(db, fc, fy, rec, 15, false, h)};
+    // ¿el vano está en zona de momento negativo del modelo sin vano?
+    function negEnVano(field) {
+      for (let j = 0; j < S0.ny; j++) for (let i = 0; i < S0.nx; i++) {
+        const x = S0.xs[i], y = S0.ys[j];
+        if (x >= vano.x0 && x <= vano.x0 + vano.a && y >= vano.y0 && y <= vano.y0 + vano.b && field[j * S0.nx + i] < 0) return true;
+      }
+      return false;
+    }
+    const lados = [];
+    function banda(nombre, dirBar, lo, hi, along0, along1) {
+      // dirBar 'X': barras paralelas a X, franja en y∈[lo,hi], tramo x∈[along0, along1]; momento Mx
+      const S = S1, field = dirBar === 'X' ? S.Mx : S.My;
+      const w = hi - lo;
+      let mmax = 0, mmin = 0;
+      const lines = dirBar === 'X' ? S.xs : S.ys;
+      lines.forEach((c, idx) => {
+        if (c < along0 - 1e-9 || c > along1 + 1e-9) return;
+        const rr = lifLineAvg(S, field, dirBar === 'X' ? 'x' : 'y', idx, w, lo, hi, null);
+        if (isFinite(rr.max)) mmax = Math.max(mmax, rr.max);
+        if (isFinite(rr.min)) mmin = Math.min(mmin, rr.min);
+      });
+      const arm = dirBar === 'X' ? armX : armY;
+      const largoV = dirBar === 'X' ? vano.b : vano.a;          // longitud del vano que corta estas barras
+      const dbot = h - rec - st.dbi / 20, dtop = h - rec - st.dbs / 20;
+      const AsFlexBot = livAsFlex(mmax / 1000, dbot, fc, fy) * w;   // cm² en la franja
+      const AsFlexTop = livAsFlex(-mmin / 1000, dtop, fc, fy) * w;
+      const AsIntBot = arm.bot.As * largoV, AsIntTop = negEnVano(dirBar === 'X' ? S0.Mx : S0.My) ? arm.top.As * largoV : 0;
+      const AsAddBot = Math.max(AsIntBot / 2, AsFlexBot - arm.bot.As * w, 0);
+      const AsAddTop = Math.max(AsIntTop / 2, AsFlexTop, 0);
+      const nBot = AsAddBot > 0 ? Math.ceil(AsAddBot / Ab - 1e-9) : 0, nTop = AsAddTop > 1e-9 ? Math.ceil(AsAddTop / Ab - 1e-9) : 0;
+      const cabe = n => n <= 1 || (n * db / 10 + (n - 1) * smin) <= w * 100 + 1e-9;
+      const Lspan = dirBar === 'X' ? Lx : Ly, lenV = dirBar === 'X' ? vano.a : vano.b;
+      const largo = (ld) => Math.min(Lspan, lenV + 2 * ld / 100);
+      const ok = isFinite(AsFlexBot) && isFinite(AsFlexTop) && cabe(nBot) && cabe(nTop);
+      lados.push({nombre, dirBar, w, mmax: mmax / 1000, mmin: mmin / 1000, AsFlexBot, AsFlexTop, AsIntBot, AsIntTop, AsMeshBot: arm.bot.As * w,
+        AsAddBot, AsAddTop, nBot, nTop, AsProvBot: nBot * Ab, AsProvTop: nTop * Ab, largoBot: largo(ldB), largoTop: largo(ldT),
+        aApoyoBot: lenV + 2 * ldB / 100 >= Lspan, aApoyoTop: lenV + 2 * ldT / 100 >= Lspan, cabeBot: cabe(nBot), cabeTop: cabe(nTop), ok});
+    }
+    banda('Bajo el vano (barras en X)', 'X', Math.max(0, vano.y0 - bw), vano.y0, vano.x0, vano.x0 + vano.a);
+    banda('Sobre el vano (barras en X)', 'X', vano.y0 + vano.b, Math.min(Ly, vano.y0 + vano.b + bw), vano.x0, vano.x0 + vano.a);
+    banda('Izquierda del vano (barras en Y)', 'Y', Math.max(0, vano.x0 - bw), vano.x0, vano.y0, vano.y0 + vano.b);
+    banda('Derecha del vano (barras en Y)', 'Y', vano.x0 + vano.a, Math.min(Lx, vano.x0 + vano.a + bw), vano.y0, vano.y0 + vano.b);
+    p.lados = lados; p.dbV = db; p.sminV = smin;
+    p.vanoOk = lados.every(l => l.ok);
+    if (lados.some(l => l.w < bw - 1e-6)) p.avisos.push('El vano está a menos de bw de un borde: la franja de refuerzo se reduce al espacio disponible.');
+  }
+
+  // ---- columna: armadura superior, espesor mínimo y punzonamiento ----
+  if (hasC) {
+    const R = -S1.R, MscX = -S1.MRx, MscY = -S1.MRy;   // kgf (hacia arriba), kgf·m
+    p.R = R; p.MscX = MscX; p.MscY = MscY;
+    const l1 = Lx / 2, l2 = Ly / 2, wcs = 0.25 * Math.min(l1, l2);  // semiancho de franja de columna (§8.4.1.5)
+    p.wcs = wcs;
+    function colNeg(field, dir) {
+      const S = S1; let mn = 0;
+      const faces = dir === 'x' ? [C.xc - c1m / 2, C.xc + c1m / 2] : [C.yc - c2m / 2, C.yc + c2m / 2];
+      const lines = dir === 'x' ? S.xs : S.ys;
+      faces.forEach(fv => {
+        let idx = 0; lines.forEach((c, k) => { if (Math.abs(c - fv) < Math.abs(lines[idx] - fv)) idx = k; });
+        const lo = (dir === 'x' ? C.yc : C.xc) - wcs, hi = (dir === 'x' ? C.yc : C.xc) + wcs;
+        const rr = lifLineAvg(S, field, dir, idx, hi - lo, lo, hi, null);
+        if (isFinite(rr.min)) mn = Math.min(mn, rr.min);
+      });
+      return -mn / 1000;
+    }
+    const dtop = h - rec - st.dbs / 20;
+    const topX = livParseArm(C.armX), topY = livParseArm(C.armY);
+    const MnX = colNeg(S1.Mx, 'x'), MnY = colNeg(S1.My, 'y');
+    const AsX = Math.max(livAsFlex(MnX, dtop, fc, fy), 0.0018 * 100 * h), AsY = Math.max(livAsFlex(MnY, dtop, fc, fy), 0.0018 * 100 * h);
+    const sMax = Math.min(2 * h, 45);
+    const lnX = Math.max(C.xc - c1m / 2, Lx - C.xc - c1m / 2), lnY = Math.max(C.yc - c2m / 2, Ly - C.yc - c2m / 2);
+    const fr = drop && p.drop824 && p.drop824.c824 ? 0.33 : 0.30;
+    p.topCol = {
+      X: {Mu: MnX, d: dtop, Asreq: AsX, sel: C.armX, As: topX.As, s: topX.s, sMax, ok: topX.As >= AsX && topX.s <= sMax, ln: lnX, ext: fr * lnX, largo: c1m + 2 * fr * lnX, ancho: 2 * wcs},
+      Y: {Mu: MnY, d: dtop, Asreq: AsY, sel: C.armY, As: topY.As, s: topY.s, sMax, ok: topY.As >= AsY && topY.s <= sMax, ln: lnY, ext: fr * lnY, largo: c2m + 2 * fr * lnY, ancho: 2 * wcs},
+      fr};
+    // espesor mínimo, losas sin vigas interiores (Tabla 8.3.1.1), paneles con bordes apoyados en muros/vigas
+    const ln = Math.max(lnX, lnY);
+    const conAbaco = !!(drop && p.drop824 && p.drop824.c824);
+    const den = fy <= 2800 + 1 ? (conAbaco ? 40 : 36) : (conAbaco ? 36 : 33);
+    p.hminCol = {ln, den, hmin: Math.max(ln * 100 / den, conAbaco ? 10 : 12.5), conAbaco};
+    p.hminCol.ok = h >= p.hminCol.hmin - 1e-9;
+    if (fy > 4200 + 1) p.avisos.push('Tabla 8.3.1.1 tabulada para fy ≤ 420 MPa; con fy mayor interpolar según la nota de la tabla.');
+    // punzonamiento
+    const dsl = h - rec - st.dbs / 10;                         // promedio de las dos capas superiores
+    const dropOK = drop && p.drop824 && (p.drop824.c824 || p.drop824.c825);
+    const qIn = (b1m, b2m, Adir) => {
+      const Ar = Adir != null ? Adir : b1m * b2m;
+      let extra = 0;
+      if (drop) extra = drop.q * Math.min(Ar, (drop.x1 - drop.x0) * (drop.y1 - drop.y0));
+      return q * Ar + extra;
+    };
+    const base = {fc, c1: C.c1, c2: C.c2, xc: C.xc, yc: C.yc, R, MscX, MscY, qArea: qIn, vano, h};
+    const Pin = livPunz(Object.assign({}, base, {d: dsl + (dropOK ? C.hc : 0)}));
+    Pin.nombre = 'd/2 desde la cara de la columna';
+    const secciones = [Pin];
+    if (dropOK) {
+      const Lc1 = C.Lcx * 100, Lc2 = C.Lcy * 100;
+      const Pout = livPunz(Object.assign({}, base, {d: dsl, c1: Lc1, c2: Lc2}));
+      Pout.nombre = 'd/2 desde el borde de la cartela';
+      secciones.push(Pout);
+    }
+    p.punz = {dsl, d: dsl + (dropOK ? C.hc : 0), secciones, dropOK: !!dropOK};
+    p.punz.okSinRef = secciones.every(s => s.ok);
+    // refuerzo de punzonamiento elegido (solo sección interior; la exterior la gobierna la cartela)
+    const refSel = C.refPunz || 'Ninguno';
+    p.punz.alt = {};
+    ['Pernos de corte', 'Estribos'].forEach(t => {
+      p.punz.alt[t] = livRefPunz(t, Pin, {fc, d: Pin.d, c1: C.c1, c2: C.c2, R, qArea: qIn, MscX, MscY, dstud: C.dstud, dest: C.dest, fy});
+    });
+    // cartela mínima sugerida (ACI 318-19 §8.2.4) que verifica el punzonamiento sin refuerzo
+    (function () {
+      const lxM = Math.max(C.xc, Lx - C.xc), lyM = Math.max(C.yc, Ly - C.yc);
+      const Lcx = Math.ceil(2 * lxM / 6 / 0.05 - 1e-9) * 0.05, Lcy = Math.ceil(2 * lyM / 6 / 0.05 - 1e-9) * 0.05;
+      let sug = null;
+      for (let hc = Math.ceil(h / 4 - 1e-9); hc <= Math.max(2 * h, 40); hc++) {
+        const Pi = livPunz(Object.assign({}, base, {d: dsl + hc}));
+        const Po = livPunz(Object.assign({}, base, {d: dsl, c1: Lcx * 100, c2: Lcy * 100}));
+        if (Pi.ok && Po.ok) { sug = {hc, Lcx, Lcy, Pi, Po}; break; }
+      }
+      p.punz.cartelaSug = sug || {hc: null, Lcx, Lcy, Po: livPunz(Object.assign({}, base, {d: dsl, c1: Lcx * 100, c2: Lcy * 100}))};
+    })();
+    let okP = p.punz.okSinRef;
+    if (!okP && refSel !== 'Ninguno') {
+      const a = p.punz.alt[refSel];
+      okP = !!(a && a.posible && a.ok) && secciones.slice(1).every(s => s.ok);
+    }
+    p.punz.refSel = refSel; p.punz.ok = okP;
+    p.colOk = okP && p.topCol.X.ok && p.topCol.Y.ok && p.hminCol.ok;
+  }
+  return p;
+}
+
+/* ---- Panel 8b: resultados del análisis de placa (vano / columna) ---- */
+function liPlacaHtml(st, r) {
+  if (!document.getElementById('liNwCss')) { const c = document.createElement('style'); c.id = 'liNwCss'; c.textContent = '.li-nw th{white-space:nowrap;padding:.3rem .4rem}.li-nw td{padding:.25rem .4rem}'; document.head.appendChild(c); }
+  const p = r.placa, f2 = fmt2, f3 = fmt3, ch = ok => chip(ok);
+  if (p.errores.length) return `<div class="note" style="color:#C00000;border-color:#C00000">${p.errores.map(e => '• ' + e).join('<br>')}</div>`;
+  const tm = v => f3(v) + ' tf·m/m';
+  let h = '';
+  if (p.avisos.length) h += `<div class="note" style="color:#9a6700">${p.avisos.map(e => '• ' + e).join('<br>')}</div>`;
+  const A = r.shortIsX ? 'X' : 'Y', B = r.shortIsX ? 'Y' : 'X';
+  const mA = r.shortIsX ? p.mX : p.mY, mB = r.shortIsX ? p.mY : p.mX;
+  const fila = (lbl, m9, m0, m1, k, md) => `<tr><td>${lbl}</td><td class="num">${m9}</td><td class="num">${f3(m0 / 1000)}</td><td class="num">${f3(m1 / 1000)}</td><td class="num">${k}</td><td class="num"><b>${f3(md)}</b></td></tr>`;
+  h += `<div class="note">${p.hasC
+    ? 'Con columna interior el método de los 9 casos no es aplicable (supone la losa apoyada solo en sus bordes). Los momentos de diseño de las mallas se toman del análisis de placa por elementos finitos con vano y columna (ACI 318-19 §8.2.1), promediados en franjas de ancho bw.'
+    : 'Los momentos del método de los 9 casos se amplifican por k = M(MEF con vano) / M(MEF sin vano) ≥ 1, ambos promediados en franjas de ancho bw fuera de la zona del vano (ACI 318-19 §8.5.4.1). La zona junto al vano se refuerza aparte (tabla siguiente).'}</div>
+  <table class="results li-nw" style="margin-top:.4rem"><tr><th>Malla</th><th>9 casos</th><th>MEF₀</th><th>MEF₁</th><th>k</th><th>M diseño</th></tr>
+    ${fila('A — negativo (bordes, barras en ' + A + ')', p.hasC ? 'no aplica' : f3(r.Mane), mA.neg0, mA.neg1, p.k ? f3(p.k.Aneg) : '—', p.Mdis.Aneg)}
+    ${fila('A — positivo (barras en ' + A + ')', p.hasC ? 'no aplica' : f3(r.Mapo), mA.pos0, mA.pos1, p.k ? f3(p.k.Apos) : '—', p.Mdis.Apos)}
+    ${fila('B — negativo (bordes, barras en ' + B + ')', p.hasC ? 'no aplica' : f3(r.Mbne), mB.neg0, mB.neg1, p.k ? f3(p.k.Bneg) : '—', p.Mdis.Bneg)}
+    ${fila('B — positivo (barras en ' + B + ')', p.hasC ? 'no aplica' : f3(r.Mbpo), mB.pos0, mB.pos1, p.k ? f3(p.k.Bpos) : '—', p.Mdis.Bpos)}
+  </table>
+  <div class="note" style="margin-top:.3rem">Momentos en tf·m/m. MEF₀: losa sin ${p.hasC ? 'vano ni columna' : 'vano'}; MEF₁: losa con ${[p.hasV ? 'vano' : '', p.hasC ? 'columna' : ''].filter(Boolean).join(' y ')}. La verificación de las 4 mallas (panel 8) ya usa estos momentos de diseño. MEF: placa delgada, elemento rectangular de 12 GDL (ACM), ν = 0,2 (EN 1992-1-1 §3.1.3), borde continuo = empotrado, simplemente apoyado = w = 0, voladizo = apoyo con el momento wu·Lv²/2 aplicado.</div>`;
+
+  if (p.hasV) {
+    const V = st.vano;
+    h += `<h4 style="margin:.9rem 0 .3rem">Refuerzo junto al vano ${f2(V.a)} × ${f2(V.b)} m (esquina inferior izquierda en x₀ = ${f2(V.x0)} m, y₀ = ${f2(V.y0)} m)</h4>
+    <table class="results li-nw"><tr><th>Franja</th><th>M⁺</th><th>M⁻</th><th>As cortada i/s</th><th>As flexión i/s</th><th>As malla i</th><th>Barras inf.</th><th>Barras sup.</th><th>Estado</th></tr>
+    ${p.lados.map(l => `<tr><td>${l.nombre.replace(' (barras en ', ', ').replace(')', '')} · ${f2(l.w)} m</td><td class="num">${f3(l.mmax)}</td><td class="num">${f3(l.mmin)}</td>
+      <td class="num">${f2(l.AsIntBot)} / ${f2(l.AsIntTop)}</td><td class="num">${f2(l.AsFlexBot)} / ${f2(l.AsFlexTop)}</td><td class="num">${f2(l.AsMeshBot)}</td>
+      <td class="num">${l.nBot ? l.nBot + 'Ø' + p.dbV + ' L = ' + f2(l.largoBot) + ' m' + (l.aApoyoBot ? ' (de apoyo a apoyo)' : '') : '—'}</td>
+      <td class="num">${l.nTop ? l.nTop + 'Ø' + p.dbV + ' L = ' + f2(l.largoTop) + ' m' + (l.aApoyoTop ? ' (de apoyo a apoyo)' : '') : '—'}</td>
+      <td>${ch(l.ok)}${!l.cabeBot || !l.cabeTop ? ' <span class="chip warn">no caben en bw</span>' : ''}</td></tr>`).join('')}
+    </table>
+    <div class="note" style="margin-top:.3rem">M⁺, M⁻: momentos promedio en la franja (tf·m/m). As en cm² en el ancho de la franja (i = inferior, s = superior). Barras adicionales por lado = máx(½ de la armadura cortada por el vano, As de flexión de la franja − malla existente) (ACI 318-19 §8.5.4.2: la armadura interrumpida se repone a los lados del vano). Largo = lado del vano + 2·ℓd, con ℓd = ${f2(p.ld.bot)} cm (ACI 318-19 Ec. 25.4.2.4a, Ktr = 0, ψs = ${f2(p.ld.detalle.psiS)}, ψt = ${f2(p.ld.detalle.psiT)}, (cb+Ktr)/db = ${f2(p.ld.detalle.conf)}; mín. 30 cm). Separación libre mínima ${f2(p.sminV)} cm (§25.2.1; verificar además 4/3 del tamaño máximo del árido). Las barras superiores cortadas se reponen solo si el vano cae en zona de momento negativo del modelo sin vano.</div>`;
+  }
+
+  if (p.hasC) {
+    const C = st.col, T = p.topCol, P = p.punz;
+    h += `<h4 style="margin:.9rem 0 .3rem">Columna interior ${f2(C.c1)} × ${f2(C.c2)} cm en (${f2(C.xc)}; ${f2(C.yc)}) m — ${C.cartela === 'Con cartela' ? esc(p.dropTipo) : 'sin cartela'}</h4>
+    <table class="results">
+      <tr><td>Reacción de la columna Ru (MEF)</td><td class="num">${f2(p.R / 1000)} tf</td></tr>
+      <tr><td>Momento desbalanceado transferido Msc,x / Msc,y (MEF)</td><td class="num">${f3(Math.abs(p.MscX) / 1000)} / ${f3(Math.abs(p.MscY) / 1000)} tf·m</td></tr>
+      <tr><td>Espesor mínimo sin vigas interiores, Tabla 8.3.1.1: ℓn / ${p.hminCol.den}${p.hminCol.conAbaco ? ' (con ábaco)' : ''}, ℓn = ${f2(p.hminCol.ln)} m</td><td class="num">${f2(p.hminCol.hmin)} cm ≤ h = ${f2(st.h)} cm ${ch(p.hminCol.ok)}</td></tr>
+    </table>
+    <table class="results li-nw" style="margin-top:.5rem"><tr><th>Barras sup.</th><th>Mu</th><th>d</th><th>As req.</th><th>Armadura</th><th>As prop.</th><th>Franja</th><th>Largo</th><th>Estado</th></tr>
+      ${['X', 'Y'].map(k => `<tr><td>Barras en ${k}</td><td class="num">${f3(T[k].Mu)}</td><td class="num">${f2(T[k].d)}</td><td class="num">${f2(T[k].Asreq)}</td><td class="num">Ø${T[k].sel}</td><td class="num">${f2(T[k].As)}</td><td class="num">${f2(T[k].ancho)}</td><td class="num">${f2(T[k].largo)}</td><td>${ch(T[k].ok)}</td></tr>`).join('')}
+    </table>
+    <div class="note" style="margin-top:.3rem">Mu en tf·m/m, d en cm, As en cm²/m, franja y largo en m. Momento negativo en la cara de la columna promediado sobre la franja de columna (semiancho 0,25·mín(ℓ1, ℓ2) = ${f2(p.wcs)} m, ACI 318-19 §8.4.1.5). As ≥ 0,0018·b·h. Las barras se prolongan ${T.fr === 0.33 ? '0,33' : '0,30'}·ℓn desde la cara de la columna, con ℓn del vano mayor (ACI 318-19 §8.7.4.1.3, Fig. 8.7.4.1.3). Integridad (§8.7.4.2): al menos 2 barras inferiores de la franja de columna, en cada dirección, deben pasar dentro del núcleo de la columna.</div>
+    <h4 style="margin:.8rem 0 .3rem">Punzonamiento (ACI 318-19 §22.6)</h4>
+    <table class="results li-nw"><tr><th>Sección crítica</th><th>d</th><th>bo</th><th>Vu</th><th>vu</th><th>vc</th><th>φ·vc</th><th>D/C</th><th>Estado</th></tr>
+      ${P.secciones.map(s => `<tr><td>${s.nombre}</td><td class="num">${f2(s.d)}</td><td class="num">${f2(s.bo)}${s.sombra > 0 ? ' (−' + f2(s.sombra) + ' por el vano)' : ''}</td><td class="num">${f2(s.Vu / 1000)}</td>
+        <td class="num"><b>${f2(s.vu)}</b></td><td class="num">${f2(s.vc)}</td><td class="num">${f2(s.phivc)}</td><td class="num">${f2(s.dc)}</td><td>${ch(s.ok)}</td></tr>`).join('')}
+    </table>
+    <div class="note" style="margin-top:.3rem">d y bo en cm, Vu en tf, tensiones en kgf/cm². ${P.secciones.map(s => s.nombre + ': vu = ' + f2(s.vV) + ' + ' + f2(s.vMx) + ' + ' + f2(s.vMy) + ' = ' + f2(s.vu) + '; vc = λs·mín(…) con λs = ' + f3(s.lam) + ': mín(' + f2(s.v1) + '; ' + f2(s.v2) + '; ' + f2(s.v3) + ') = ' + f2(s.vc) + '.').join(' ')}</div>
+    <div class="note" style="margin-top:.3rem">vu = Vu/(bo·d) + γv,x·Msc,x·c/Jc,x + γv,y·Msc,y·c/Jc,y. vc = λs·mín(0,33; 0,17(1+2/β); 0,083(2+αs·d/bo))·√f'c [MPa], Tabla 22.6.5.2. φ = 0,75 (§21.2.1). αs = 40 (columna interior). λs = √(2/(1+0,004·d)) ≤ 1, d en mm (§22.5.5.1.3). γv = 1 − 1/(1 + ⅔·√(b1/b2)) (§8.4.2.2.2, §8.4.4.2.2); Jc según R8.4.4.2.3; se suman los dos momentos (conservador). Vu = Ru − carga dentro del perímetro. Si un vano está a 4h o menos de la columna, se descuenta de bo la parte encerrada por las rectas desde el centro de la columna a los bordes del vano (§22.6.4.3).</div>`;
+    if (!P.okSinRef) {
+      const a1 = P.alt['Pernos de corte'], a2 = P.alt['Estribos'], cs = P.cartelaSug;
+      const altHtml = (a) => !a.posible ? `<div style="color:#C00000">No aplicable: ${esc(a.motivo)}</div>` :
+        `<table class="results"><tr><td>vc con refuerzo / vmáx</td><td class="num">${f2(a.vcs)} / ${f2(a.vmax)} kgf/cm² (φ·vmáx = ${f2(a.phivmax)})</td></tr>
+          <tr><td>vs requerido = vu/φ − vc</td><td class="num">${f2(a.vsReq)} kgf/cm²</td></tr>
+          <tr><td>Av/s requerido (fyt = ${fmt0(a.fyt)} kgf/cm²)</td><td class="num">${f3(a.AvsReq)} cm²/cm</td></tr>
+          <tr><td>Disposición</td><td class="num"><b>${a.nR} ${a.tipo === 'Pernos de corte' ? 'rieles' : 'ramas'} × ${a.nLin} líneas, ${a.dlabel}; primera a ${a.s0} cm de la cara, luego @ ${a.s} cm</b></td></tr>
+          <tr><td>Extensión desde la cara de la columna (última línea)</td><td class="num">${f2(a.ext.extFace)} cm</td></tr>
+          <tr><td>Sección exterior (d/2 más allá de la última línea): vu ≤ φ·0,17·λs·√f'c</td><td class="num">${f2(a.ext.vu)} ≤ ${f2(a.ext.vlim)} kgf/cm² ${ch(true)}</td></tr></table>`;
+      h += `<div class="note" style="margin-top:.5rem;color:#9a6700"><b>El punzonamiento no verifica ${P.dropOK ? 'con la cartela indicada' : 'sin cartela'}.</b> Alternativas (elija en «Refuerzo de punzonamiento adoptado» o cambie los datos):</div>
+      <details style="margin-top:.3rem"><summary style="cursor:pointer;color:var(--accent)">1 · Pernos de corte con cabeza (ACI 318-19 §22.6.8) ${a1.posible ? '— posible' : '— no aplicable'}</summary>
+        <div style="font-size:.9em;margin:.3rem 0">Rieles de pernos con cabeza soldados a una platina, dispuestos en las 4 caras. No requieren altura mínima de losa y admiten vmáx = 0,66√f'c. Espaciamiento ≤ 0,75d si vu ≤ φ·0,5√f'c, si no ≤ 0,5d; primera línea ≤ d/2 (§8.7.7.1.2). Av·fyt/(bo·s) ≥ 0,17√f'c (§22.6.8.3).</div>${altHtml(a1)}</details>
+      <details style="margin-top:.3rem"><summary style="cursor:pointer;color:var(--accent)">2 · Estribos cerrados (ACI 318-19 §22.6.7) ${a2.posible ? '— posible' : '— no aplicable'}</summary>
+        <div style="font-size:.9em;margin:.3rem 0">Estribos cerrados alrededor de barras longitudinales en franjas sobre las caras de la columna. Solo si d ≥ 15 cm y d ≥ 16·db del estribo (§22.6.7.1); vc ≤ 0,17λs√f'c y vmáx = 0,5√f'c; espaciamiento ≤ d/2 (§8.7.6.3).</div>${altHtml(a2)}</details>
+      <details style="margin-top:.3rem"><summary style="cursor:pointer;color:var(--accent)">3 · Cartela (ábaco, ACI 318-19 §8.2.4) ${cs.hc ? '— h_c = ' + cs.hc + ' cm, ' + f2(cs.Lcx) + ' × ' + f2(cs.Lcy) + ' m' : '— no basta con h_c ≤ 2h'}</summary>
+        <div style="font-size:.9em;margin:.3rem 0">Engrosamiento bajo la losa alrededor de la columna: proyección ≥ h/4 y extensión desde el eje ≥ 1/6 de la luz en cada dirección (§8.2.4). Aumenta d en la sección junto a la columna; hay que verificar además la sección a d/2 del borde de la cartela. Dimensiones mínimas por §8.2.4 redondeadas a 5 cm; h_c es el menor entero ≥ h/4 que verifica ambas secciones.</div>
+        ${cs.hc ? `<table class="results"><tr><td>Sección junto a la columna (d = ${f2(cs.Pi.d)} cm)</td><td class="num">vu = ${f2(cs.Pi.vu)} ≤ φvc = ${f2(cs.Pi.phivc)} kgf/cm² ${ch(true)}</td></tr><tr><td>Sección junto al borde de la cartela (d = ${f2(cs.Po.d)} cm)</td><td class="num">vu = ${f2(cs.Po.vu)} ≤ φvc = ${f2(cs.Po.phivc)} kgf/cm² ${ch(true)}</td></tr></table>` : `<div style="color:#C00000">En el borde de la cartela mínima vu = ${f2(cs.Po.vu)} > φvc = ${f2(cs.Po.phivc)} kgf/cm²: aumentar la cartela en planta, el espesor de la losa o f'c.</div>`}</details>
+      <details style="margin-top:.3rem"><summary style="cursor:pointer;color:var(--accent)">4 · Aumentar espesor de losa, columna o f'c</summary>
+        <div style="font-size:.9em;margin:.3rem 0">Aumentar h o las dimensiones de la columna eleva d y bo; aumentar f'c eleva vc en √f'c. Use el botón Rediseño para el valor factible más cercano.</div></details>`;
+      if (P.refSel !== 'Ninguno') {
+        const a = P.alt[P.refSel];
+        h += `<div class="verdict-row" style="margin-top:.4rem"><span>Punzonamiento con ${esc(P.refSel.toLowerCase())}</span><span>${ch(P.ok)}</span></div>${a && !a.posible ? `<div class="note" style="color:#C00000">${esc(a.motivo)}</div>` : ''}`;
+      }
+    }
+  }
+  return h;
 }
 
 /* ---- esquema consolidado de la losa (dimensiones, bordes, Mu, malla, cuantías) ---- */
@@ -43687,7 +44414,7 @@ function svgLosaIndividual(state, r) {
   let edgeBoxesSvg = '';
   LI_EDGE_NAMES.forEach(name => {
     const isA = r.dirAEdges.indexOf(name) !== -1;
-    const Mneg = isA ? r.Mane : r.Mbne;
+    const Mneg = isA ? r.arm.Aneg.Mu : r.arm.Bneg.Mu;
     const mlabel = isA ? 'Ma,neg' : 'Mb,neg';
     const rholabel = isA ? 'ρa,neg' : 'ρb,neg';
     const armSel = isA ? state.armadura.Aneg : state.armadura.Bneg;
@@ -43702,12 +44429,14 @@ function svgLosaIndividual(state, r) {
     edgeBoxesSvg += liLabel(px, py, edgeBoxAnchor[name], boxLines, {color: st.stroke, leaderFrom: mid}).svg;
   });
 
-  const centroALines = ['Dirección A — positivo', 'Ma,pos = ' + fmt3(r.Mapo) + ' t·m/m', 'Malla: Ø' + state.armadura.Apos, 'ρa,pos = ' + fmt3(r.arm.Apos.rho) + ' %'];
-  const centroA = liLabel(cx, cursorY, 'below', centroALines, {color:'#1F3864', fontSize:fsCentro, lineH:lhCentro});
-  cursorY += fsCentro * 0.8 + (centroALines.length - 1) * lhCentro + blockGap;
+  const fuera = !!(r.placa && ((state.vano && state.vano.on === 'Sí') || (state.col && state.col.on === 'Sí')));
+  if (fuera) cursorY = y1 + 110;
+  const centroALines = ['Dirección A — positivo', 'Ma,pos = ' + fmt3(r.arm.Apos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Apos, 'ρa,pos = ' + fmt3(r.arm.Apos.rho) + ' %'];
+  const centroA = liLabel(fuera ? x0 - 120 : cx, cursorY, 'below', centroALines, {color:'#1F3864', fontSize:fsCentro, lineH:lhCentro});
+  if (!fuera) cursorY += fsCentro * 0.8 + (centroALines.length - 1) * lhCentro + blockGap;
 
-  const centroBLines = ['Dirección B — positivo', 'Mb,pos = ' + fmt3(r.Mbpo) + ' t·m/m', 'Malla: Ø' + state.armadura.Bpos, 'ρb,pos = ' + fmt3(r.arm.Bpos.rho) + ' %'];
-  const centroB = liLabel(cx, cursorY, 'below', centroBLines, {color:'#1F3864', fontSize:fsCentro, lineH:lhCentro});
+  const centroBLines = ['Dirección B — positivo', 'Mb,pos = ' + fmt3(r.arm.Bpos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Bpos, 'ρb,pos = ' + fmt3(r.arm.Bpos.rho) + ' %'];
+  const centroB = liLabel(fuera ? x1 + 120 : cx, cursorY, 'below', centroBLines, {color:'#1F3864', fontSize:fsCentro, lineH:lhCentro});
 
   const legend = '<g font-family="IBM Plex Sans, sans-serif" font-size="11" fill="var(--ink-muted)">' +
     '<line x1="' + (cx-260).toFixed(1) + '" y1="' + (H-26).toFixed(1) + '" x2="' + (cx-220).toFixed(1) + '" y2="' + (H-26).toFixed(1) + '" stroke="#1F1F1F" stroke-width="3"/>' +
@@ -43717,9 +44446,65 @@ function svgLosaIndividual(state, r) {
     '<line x1="' + (cx+140).toFixed(1) + '" y1="' + (H-26).toFixed(1) + '" x2="' + (cx+180).toFixed(1) + '" y2="' + (H-26).toFixed(1) + '" stroke="#C00000" stroke-width="3.4" stroke-dasharray="11,4,2,4"/>' +
     '<text x="' + (cx+188).toFixed(1) + '" y="' + (H-22).toFixed(1) + '">Voladizo</text></g>';
 
+  // ---- vano y columna (coordenadas desde la esquina inferior izquierda) ----
+  let extra = '';
+  const X = xm => x0 + xm * scale, Y = ym => y1 - ym * scale;
+  const pl = r.placa, okP = pl && !pl.errores.length;
+  const txt = (x, y, t, o) => { o = o || {}; return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" font-size="' + (o.fs || 11) + '" font-weight="' + (o.fw || 400) + '" fill="' + (o.c || '#1F1F1F') + '" font-family="IBM Plex Mono, monospace" text-anchor="' + (o.a || 'middle') + '"' + (o.rot ? ' transform="rotate(-90 ' + x.toFixed(1) + ' ' + y.toFixed(1) + ')"' : '') + '>' + t + '</text>'; };
+  if (state.vano && state.vano.on === 'Sí' && state.vano.a > 0 && state.vano.b > 0) {
+    const v = state.vano, vx0 = X(v.x0), vx1 = X(v.x0 + v.a), vy0 = Y(v.y0 + v.b), vy1 = Y(v.y0);
+    extra += '<rect x="' + vx0.toFixed(1) + '" y="' + vy0.toFixed(1) + '" width="' + (vx1 - vx0).toFixed(1) + '" height="' + (vy1 - vy0).toFixed(1) + '" fill="url(#liHatch)" stroke="#1F1F1F" stroke-width="1.6"/>' +
+      '<line x1="' + vx0.toFixed(1) + '" y1="' + vy0.toFixed(1) + '" x2="' + vx1.toFixed(1) + '" y2="' + vy1.toFixed(1) + '" stroke="#1F1F1F" stroke-width="1"/>' +
+      '<line x1="' + vx1.toFixed(1) + '" y1="' + vy0.toFixed(1) + '" x2="' + vx0.toFixed(1) + '" y2="' + vy1.toFixed(1) + '" stroke="#1F1F1F" stroke-width="1"/>' +
+      '<rect x="' + ((vx0 + vx1) / 2 - 46).toFixed(1) + '" y="' + ((vy0 + vy1) / 2 - 9).toFixed(1) + '" width="92" height="14" fill="#fff" opacity=".9"/>' +
+      txt((vx0 + vx1) / 2, (vy0 + vy1) / 2 + 2, 'VANO ' + fmt2(v.a) + '×' + fmt2(v.b), {fs: 10, fw: 700});
+    // cotas x0, y0 (líneas de referencia punteadas desde los bordes izquierdo e inferior)
+    extra += '<line x1="' + x0.toFixed(1) + '" y1="' + (vy1 + 10).toFixed(1) + '" x2="' + vx0.toFixed(1) + '" y2="' + (vy1 + 10).toFixed(1) + '" stroke="#7a4b00" stroke-width="1" stroke-dasharray="3,2" marker-start="url(#liArrowV)" marker-end="url(#liArrowV)"/>' +
+      txt((x0 + vx0) / 2, vy1 + 22, 'x₀=' + fmt2(v.x0), {fs: 10, c: '#7a4b00'}) +
+      '<line x1="' + (vx0 - 10).toFixed(1) + '" y1="' + y1.toFixed(1) + '" x2="' + (vx0 - 10).toFixed(1) + '" y2="' + vy1.toFixed(1) + '" stroke="#7a4b00" stroke-width="1" stroke-dasharray="3,2" marker-start="url(#liArrowV)" marker-end="url(#liArrowV)"/>' +
+      txt(vx0 - 14, (y1 + vy1) / 2, 'y₀=' + fmt2(v.y0), {fs: 10, c: '#7a4b00', rot: true});
+    if (okP && pl.lados) {
+      pl.lados.forEach(l => {
+        if (!l.nBot && !l.nTop) return;
+        const lab = [l.nBot ? l.nBot + 'Ø' + pl.dbV + ' inf' : '', l.nTop ? l.nTop + 'Ø' + pl.dbV + ' sup' : ''].filter(Boolean).join(' + ');
+        if (l.dirBar === 'X') {
+          const above = /Sobre/.test(l.nombre), yb = above ? vy0 - 14 * 0 - 3 : vy1 + 3, half = (l.largoBot * scale) / 2, cxv = (vx0 + vx1) / 2;
+          const yy = above ? vy0 - 3 : vy1 + 3;
+          extra += '<line x1="' + Math.max(x0, cxv - half).toFixed(1) + '" y1="' + yy.toFixed(1) + '" x2="' + Math.min(x1, cxv + half).toFixed(1) + '" y2="' + yy.toFixed(1) + '" stroke="#C00000" stroke-width="2.2"/>' +
+            txt(Math.max(x0, cxv - half) - 4, yy + 3.5, lab, {fs: 9, c: '#C00000', a: 'end'});
+          void yb;
+        } else {
+          const left = /Izquierda/.test(l.nombre), xx = left ? vx0 - 3 : vx1 + 3, half = (l.largoBot * scale) / 2, cyv = (vy0 + vy1) / 2;
+          extra += '<line x1="' + xx.toFixed(1) + '" y1="' + Math.max(y0, cyv - half).toFixed(1) + '" x2="' + xx.toFixed(1) + '" y2="' + Math.min(y1, cyv + half).toFixed(1) + '" stroke="#C00000" stroke-width="2.2"/>' +
+            txt(xx + (left ? -2 : 2), Math.min(y1, cyv + half) + 11, lab, {fs: 9, c: '#C00000', a: left ? 'end' : 'start'});
+        }
+      });
+    }
+  }
+  if (state.col && state.col.on === 'Sí' && state.col.c1 > 0 && state.col.c2 > 0) {
+    const c = state.col, cw = c.c1 / 100 * scale, chh = c.c2 / 100 * scale, cx0 = X(c.xc) - cw / 2, cy0 = Y(c.yc) - chh / 2;
+    if (c.cartela === 'Con cartela' && c.Lcx > 0 && c.Lcy > 0) {
+      extra += '<rect x="' + (X(c.xc) - c.Lcx * scale / 2).toFixed(1) + '" y="' + (Y(c.yc) - c.Lcy * scale / 2).toFixed(1) + '" width="' + (c.Lcx * scale).toFixed(1) + '" height="' + (c.Lcy * scale).toFixed(1) + '" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-dasharray="7,4"/>' +
+        txt(X(c.xc), Y(c.yc) + c.Lcy * scale / 2 + 12, 'cartela h_c=' + fmt2(c.hc) + ' cm', {fs: 9.5});
+    }
+    if (okP && pl.punz) {
+      const s0 = pl.punz.secciones[0], b1 = s0.b1 / 100 * scale, b2 = s0.b2 / 100 * scale;
+      extra += '<rect x="' + (X(c.xc) - b1 / 2).toFixed(1) + '" y="' + (Y(c.yc) - b2 / 2).toFixed(1) + '" width="' + b1.toFixed(1) + '" height="' + b2.toFixed(1) + '" fill="none" stroke="' + (pl.punz.ok ? '#15803d' : '#C00000') + '" stroke-width="1.2" stroke-dasharray="2,2"/>';
+    }
+    extra += '<rect x="' + cx0.toFixed(1) + '" y="' + cy0.toFixed(1) + '" width="' + cw.toFixed(1) + '" height="' + chh.toFixed(1) + '" fill="#595959" stroke="#1F1F1F" stroke-width="1"/>' +
+      txt(X(c.xc), Y(c.yc) - chh / 2 - 6, 'C ' + fmt0(c.c1) + '×' + fmt0(c.c2), {fs: 10, fw: 700});
+    if (okP && pl.topCol) {
+      const T = pl.topCol;
+      extra += txt(X(c.xc), Y(c.yc) + chh / 2 + 12, 'sup. X Ø' + T.X.sel + ' L=' + fmt2(T.X.largo), {fs: 9, c: '#1F3864'}) +
+        txt(X(c.xc), Y(c.yc) + chh / 2 + 23, 'sup. Y Ø' + T.Y.sel + ' L=' + fmt2(T.Y.largo), {fs: 9, c: '#1F3864'});
+    }
+  }
+
   return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="display:block; width:100%; max-width:760px; height:auto; overflow:visible; margin:0 auto;" role="img" aria-label="Esquema de la losa: dimensiones, bordes, momentos, malla y cuantías">' +
-    '<defs><marker id="liArrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#2E5395"/></marker></defs>' +
-    lines + dimLx + dimLy + losaLabel + edgeBoxesSvg + centroA.svg + centroB.svg + legend +
+    '<defs><marker id="liArrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#2E5395"/></marker>' +
+    '<marker id="liArrowV" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#7a4b00"/></marker>' +
+    '<pattern id="liHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9a9a9a" stroke-width="1"/></pattern></defs>' +
+    lines + dimLx + dimLy + losaLabel + edgeBoxesSvg + centroA.svg + centroB.svg + extra + legend +
     '</svg>';
 }
 
@@ -43795,7 +44580,25 @@ function liDatosHtml(state) {
       ${row('Armadura A — positivo (centro, dirección A)', 'Ø' + state.armadura.Apos + ' mm')}
       ${row('Armadura B — negativo (bordes de dirección B)', 'Ø' + state.armadura.Bneg + ' mm')}
       ${row('Armadura B — positivo (centro, dirección B)', 'Ø' + state.armadura.Bpos + ' mm')}
-    </tbody></table>`;
+    </tbody></table>
+    ${state.vano && state.vano.on === 'Sí' ? `<div class="xlsx-section">G. Vano en la losa (coordenadas desde la esquina inferior izquierda)</div>
+    <table class="xlsx-table"><tbody>
+      ${row('x₀ — esquina inferior izquierda del vano [m]', xlsxNum(state.vano.x0, 2))}
+      ${row('y₀ — esquina inferior izquierda del vano [m]', xlsxNum(state.vano.y0, 2))}
+      ${row('a — ancho del vano en X [m]', xlsxNum(state.vano.a, 2))}
+      ${row('b — alto del vano en Y [m]', xlsxNum(state.vano.b, 2))}
+      ${row('Ø barras de refuerzo junto al vano [mm]', xlsxNum(state.vano.db, 0))}
+      ${row('bw — ancho de franja de refuerzo y promediado [m]', xlsxNum(state.bw, 2))}
+    </tbody></table>` : ''}
+    ${state.col && state.col.on === 'Sí' ? `<div class="xlsx-section">${state.vano && state.vano.on === 'Sí' ? 'H' : 'G'}. Columna interior (sin vigas)</div>
+    <table class="xlsx-table"><tbody>
+      ${row('x_c, y_c — centro de la columna [m]', xlsxNum(state.col.xc, 2) + ' ; ' + xlsxNum(state.col.yc, 2))}
+      ${row('c₁ × c₂ — sección de la columna [cm]', xlsxNum(state.col.c1, 0) + ' × ' + xlsxNum(state.col.c2, 0))}
+      ${row('Cartela', state.col.cartela + (state.col.cartela === 'Con cartela' ? ' — h_c = ' + xlsxNum(state.col.hc, 0) + ' cm; ' + xlsxNum(state.col.Lcx, 2) + ' × ' + xlsxNum(state.col.Lcy, 2) + ' m' : ''))}
+      ${row('Armadura superior sobre la columna (X / Y)', 'Ø' + state.col.armX + ' / Ø' + state.col.armY + ' mm')}
+      ${row('Refuerzo de punzonamiento adoptado', state.col.refPunz)}
+      ${state.vano && state.vano.on === 'Sí' ? '' : row('bw — ancho de franja de promediado [m]', xlsxNum(state.bw, 2))}
+    </tbody></table>` : ''}`;
 }
 
 function liArmSeccionRows(prefix, nombreSeccion) {
@@ -43866,12 +44669,92 @@ const LI_CALC_SECTIONS = [
   ]},
 ];
 
+function liPlacaSections(rr) {
+  const p = rr.placa; if (!p) return [];
+  if (p.errores.length) return [{ num: '7', title: 'Vano / columna — datos no válidos', hdrDE: false, rows: [
+    ...p.errores.map(e => ({ t: 'desc', text: e })), { t: 'chk', label: 'Datos del vano / columna', estL: 'pl_err', forceNA: true }] }];
+  const secs = [];
+  const rows = [
+    { t: 'desc', text: p.hasC ? 'Con columna interior el método de los 9 casos no es aplicable: momentos de diseño de las mallas desde el análisis de placa por elementos finitos (ACI 318-19 §8.2.1), promediados en franjas de ancho bw.' :
+      'Momentos de los 9 casos amplificados por k = M(MEF con vano)/M(MEF sin vano) ≥ 1, promediados en franjas de ancho bw fuera de la zona del vano (ACI 318-19 §8.5.4.1).' },
+    { t: 'var1', label: 'Ma,neg de diseño [tf·m/m]', f: 'pl_MAneg', d: 3 }, { t: 'var1', label: 'Ma,pos de diseño [tf·m/m]', f: 'pl_MApos', d: 3 },
+    { t: 'var1', label: 'Mb,neg de diseño [tf·m/m]', f: 'pl_MBneg', d: 3 }, { t: 'var1', label: 'Mb,pos de diseño [tf·m/m]', f: 'pl_MBpos', d: 3 },
+  ];
+  if (p.k) rows.push({ t: 'text', label: 'k (A neg / A pos / B neg / B pos)', f: 'pl_k' });
+  secs.push({ num: '7', title: 'Análisis de placa (MEF) y momentos de diseño', hdrDE: false, rows });
+  let n = 8;
+  if (p.hasV) {
+    const rv = [];
+    p.lados.forEach((l, i) => {
+      rv.push({ t: 'label', text: '— ' + l.nombre + ' (franja ' + xlsxNum(l.w, 2) + ' m) —' });
+      rv.push({ t: 'var1', label: 'M⁺ / M⁻ promedio en la franja [tf·m/m]', f: 'pl_v' + i + '_M', d: 3 });
+      rv.push({ t: 'text', label: 'As cortada por el vano inf. / sup. [cm²]', f: 'pl_v' + i + '_int' });
+      rv.push({ t: 'text', label: 'Barras adicionales inferiores', f: 'pl_v' + i + '_bot' });
+      rv.push({ t: 'text', label: 'Barras adicionales superiores', f: 'pl_v' + i + '_top' });
+      rv.push({ t: 'chk', label: 'Estado — ' + l.nombre, estL: 'pl_v' + i + '_ok', forceNA: true });
+    });
+    rv.push({ t: 'desc', text: 'Barras por lado = máx(½ As cortada, As flexión de la franja − malla) (ACI 318-19 §8.5.4.2). Largo = lado del vano + 2·ℓd, ℓd = ' + xlsxNum(p.ld.bot, 1) + ' cm (Ec. 25.4.2.4a).' });
+    secs.push({ num: String(n++), title: 'Refuerzo junto al vano', hdrDE: false, rows: rv });
+  }
+  if (p.hasC) {
+    const rc = [
+      { t: 'var1', label: 'Ru — reacción de la columna (MEF) [tf]', f: 'pl_R', d: 2 },
+      { t: 'text', label: 'Cartela', f: 'pl_cart' },
+      { t: 'var1', label: 'h mínimo, Tabla 8.3.1.1 [cm]', f: 'pl_hmin', d: 2 },
+      { t: 'chk', label: 'Estado — espesor mínimo sin vigas interiores', estL: 'pl_hok', forceNA: true },
+      { t: 'text', label: 'Armadura superior X: Mu [tf·m/m] / As req. [cm²/m] / adoptada / largo [m]', f: 'pl_tX' },
+      { t: 'chk', label: 'Estado — armadura superior X', estL: 'pl_tXok', forceNA: true },
+      { t: 'text', label: 'Armadura superior Y: Mu [tf·m/m] / As req. [cm²/m] / adoptada / largo [m]', f: 'pl_tY' },
+      { t: 'chk', label: 'Estado — armadura superior Y', estL: 'pl_tYok', forceNA: true },
+    ];
+    p.punz.secciones.forEach((sc, i) => {
+      rc.push({ t: 'label', text: '— Punzonamiento: ' + sc.nombre + ' —' });
+      rc.push({ t: 'var1', label: 'd [cm]', f: 'pl_p' + i + '_d', d: 2 });
+      rc.push({ t: 'var1', label: 'bo [cm]', f: 'pl_p' + i + '_bo', d: 1 });
+      rc.push({ t: 'var1', label: 'Vu [tf]', f: 'pl_p' + i + '_Vu', d: 2 });
+      rc.push({ t: 'var1', label: 'vu = Vu/(bo·d) + γv·Msc·c/Jc [kgf/cm²]', f: 'pl_p' + i + '_vu', d: 2 });
+      rc.push({ t: 'var1', label: 'φ·vc, Tabla 22.6.5.2 (φ = 0,75) [kgf/cm²]', f: 'pl_p' + i + '_pvc', d: 2 });
+      rc.push({ t: 'chk', label: 'Estado — punzonamiento sin refuerzo', estL: 'pl_p' + i + '_ok', dcL: 'pl_p' + i + '_dc', forceNA: true });
+    });
+    if (!p.punz.okSinRef && p.punz.refSel !== 'Ninguno') {
+      rc.push({ t: 'text', label: 'Refuerzo de punzonamiento adoptado', f: 'pl_ref' });
+      rc.push({ t: 'chk', label: 'Estado — punzonamiento con refuerzo', estL: 'pl_pok', forceNA: true });
+    }
+    rc.push({ t: 'desc', text: 'Punzonamiento ACI 318-19 §22.6: vc = λs·mín(0,33; 0,17(1+2/β); 0,083(2+αs·d/bo))·√f\'c [MPa], αs = 40, λs = √(2/(1+0,004d)) ≤ 1. Integridad §8.7.4.2: 2 barras inferiores por dirección pasan por el núcleo de la columna.' });
+    secs.push({ num: String(n++), title: 'Columna interior: armadura superior y punzonamiento', hdrDE: false, rows: rc });
+  }
+  return secs;
+}
+function liPlacaRR(rr) {
+  const p = rr.placa; if (!p) return;
+  rr.pl_err = false;
+  if (p.errores.length) return;
+  rr.pl_MAneg = p.Mdis.Aneg; rr.pl_MApos = p.Mdis.Apos; rr.pl_MBneg = p.Mdis.Bneg; rr.pl_MBpos = p.Mdis.Bpos;
+  if (p.k) rr.pl_k = [p.k.Aneg, p.k.Apos, p.k.Bneg, p.k.Bpos].map(v => xlsxNum(v, 3)).join(' / ');
+  if (p.hasV) p.lados.forEach((l, i) => {
+    rr['pl_v' + i + '_M'] = l.mmax; rr['pl_v' + i + '_int'] = xlsxNum(l.AsIntBot, 2) + ' / ' + xlsxNum(l.AsIntTop, 2) + '   (M⁻ = ' + xlsxNum(l.mmin, 3) + ' tf·m/m)';
+    rr['pl_v' + i + '_bot'] = l.nBot ? l.nBot + 'Ø' + p.dbV + ' mm, L = ' + xlsxNum(l.largoBot, 2) + ' m' : '—';
+    rr['pl_v' + i + '_top'] = l.nTop ? l.nTop + 'Ø' + p.dbV + ' mm, L = ' + xlsxNum(l.largoTop, 2) + ' m' : '—';
+    rr['pl_v' + i + '_ok'] = l.ok;
+  });
+  if (p.hasC) {
+    rr.pl_R = p.R / 1000; rr.pl_cart = st_cart(p); rr.pl_hmin = p.hminCol.hmin; rr.pl_hok = p.hminCol.ok;
+    ['X', 'Y'].forEach(k => { const t = p.topCol[k]; rr['pl_t' + k] = xlsxNum(t.Mu, 3) + ' / ' + xlsxNum(t.Asreq, 2) + ' / Ø' + t.sel + ' / ' + xlsxNum(t.largo, 2); rr['pl_t' + k + 'ok'] = t.ok; });
+    p.punz.secciones.forEach((sc, i) => { rr['pl_p' + i + '_d'] = sc.d; rr['pl_p' + i + '_bo'] = sc.bo; rr['pl_p' + i + '_Vu'] = sc.Vu / 1000; rr['pl_p' + i + '_vu'] = sc.vu; rr['pl_p' + i + '_pvc'] = sc.phivc; rr['pl_p' + i + '_ok'] = sc.ok; rr['pl_p' + i + '_dc'] = sc.dc; });
+    const a = p.punz.alt[p.punz.refSel];
+    rr.pl_ref = a && a.posible ? p.punz.refSel + ': ' + a.nR + (a.tipo === 'Pernos de corte' ? ' rieles' : ' ramas') + ' × ' + a.nLin + ' líneas ' + a.dlabel + ', s₀ = ' + a.s0 + ' cm, s = ' + a.s + ' cm' : p.punz.refSel + ' (no aplicable)';
+    rr.pl_pok = p.punz.ok;
+  }
+}
+function st_cart(p) { return p.drop ? p.dropTipo : 'Sin cartela'; }
+
 function liCalcHtml(rr, opts) {
   const resumen = !!(opts && opts.resumen);
-  return xlsxBuildCalculoHtml(LI_CALC_SECTIONS, rr, {
+  const extra = liPlacaSections(rr);
+  return xlsxBuildCalculoHtml(LI_CALC_SECTIONS.concat(extra), rr, {
     resumen,
     intro: 'Diseño de una losa rectangular aislada con los 4 bordes independientemente configurables (Continuo, Simplemente apoyado o Voladizo): método de los 9 casos ACI 318-63/CRSI (coeficientes Ca/Cb) para momentos de diseño, verificación de espesor mínimo y diseño de armadura a flexión en ambas direcciones (ACI 318-19).',
-    globalNum: '7', globalTitle: 'ESTATUS GLOBAL',
+    globalNum: String(7 + extra.length), globalTitle: 'ESTATUS GLOBAL',
     global: { estL: 'globalOk' },
   });
 }
@@ -43886,6 +44769,7 @@ function liBuildPrintSheets(state, r) {
     casoTxt: String(r.caso) + (r.confianzaMedia ? ' (confianza MEDIA)' : '') + ' — ' + r.casoDesc,
     hminDc: dc(r.hmin, r.hreal),
   });
+  liPlacaRR(rr);
   ['Aneg', 'Apos', 'Bneg', 'Bpos'].forEach(k => {
     const a = r.arm[k];
     rr[k + '_Mu'] = a.Mu; rr[k + '_d'] = a.d; rr[k + '_Asreq'] = a.Asreq;
@@ -43921,6 +44805,10 @@ function renderLosaIndividual(container) {
       Izquierdo:{cond:'Simplemente apoyado', Lv:0},
     },
     armadura: {Aneg:'10@15', Apos:'10@15', Bneg:'10@15', Bpos:'10@15'},
+    bw: 0.50,
+    vano: {on:'No', x0:1.50, y0:1.50, a:1.00, b:1.00, db:12},
+    col: {on:'No', xc:2.50, yc:2.50, c1:30, c2:30, cartela:'Sin cartela', hc:10, Lcx:1.80, Lcy:1.80,
+          armX:'12@15', armY:'12@15', refPunz:'Ninguno', dstud:12.7, dest:8},
   };
 
   const optSel = (opts, val, suffix) => opts.map(v => `<option value="${v}" ${v===val?'selected':''}>${v}${suffix||''}</option>`).join('');
@@ -43983,6 +44871,62 @@ function renderLosaIndividual(container) {
     </div>
 
     <div class="panel">
+      <h3>3b · Vano en la losa</h3>
+      <div class="note">Coordenadas medidas desde la esquina inferior izquierda de la losa (intersección de los bordes Inferior e Izquierdo), hasta la esquina inferior izquierda del vano. Con vano, los momentos se corrigen con un análisis de placa por elementos finitos (ACI 318-19 §8.5.4.1) y la armadura cortada por el vano se repone a sus lados (§8.5.4.2).</div>
+      <div class="field-grid" style="margin-top:.6rem">
+        <div class="field"><label>¿Existe un vano en la losa?</label>
+          <select id="li_v_on"><option value="No" ${state.vano.on==='No'?'selected':''}>No</option><option value="Sí" ${state.vano.on==='Sí'?'selected':''}>Sí</option></select></div>
+        <div class="field li-v"><label>x₀ — esquina inferior izquierda del vano, dimensión en planta desde el borde Izquierdo (m)</label>
+          <input type="text" inputmode="decimal" id="li_v_x0" value="${state.vano.x0}"></div>
+        <div class="field li-v"><label>y₀ — esquina inferior izquierda del vano, dimensión en planta desde el borde Inferior (m)</label>
+          <input type="text" inputmode="decimal" id="li_v_y0" value="${state.vano.y0}"></div>
+        <div class="field li-v"><label>a — ancho del vano en X, dimensión en planta (m)</label>
+          <input type="text" inputmode="decimal" id="li_v_a" value="${state.vano.a}"></div>
+        <div class="field li-v"><label>b — alto del vano en Y, dimensión en planta (m)</label>
+          <input type="text" inputmode="decimal" id="li_v_b" value="${state.vano.b}"></div>
+        <div class="field li-v"><label>Ø de las barras de refuerzo junto al vano (mm)</label>
+          <select id="li_v_db">${optSel([8,10,12,16,18,22,25], state.vano.db, '')}</select></div>
+        <div class="field li-vc"><label>bw — ancho de la franja de refuerzo y de promediado de momentos del MEF, criterio del proyectista (m)</label>
+          <input type="text" inputmode="decimal" id="li_bw" value="${state.bw}"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>3c · Columna interior (sin vigas)</h3>
+      <div class="note">Columna aislada dentro de la losa, sin vigas que lleguen a ella. Se modela como apoyo de área c₁ × c₂ en el análisis de placa; se verifica la armadura superior sobre la columna y el punzonamiento (ACI 318-19 §22.6), con o sin cartela.</div>
+      <div class="field-grid" style="margin-top:.6rem">
+        <div class="field"><label>¿Existe una columna interior?</label>
+          <select id="li_c_on"><option value="No" ${state.col.on==='No'?'selected':''}>No</option><option value="Sí" ${state.col.on==='Sí'?'selected':''}>Sí</option></select></div>
+        <div class="field li-c"><label>x_c — centro de la columna, dimensión en planta desde el borde Izquierdo (m)</label>
+          <input type="text" inputmode="decimal" id="li_c_xc" value="${state.col.xc}"></div>
+        <div class="field li-c"><label>y_c — centro de la columna, dimensión en planta desde el borde Inferior (m)</label>
+          <input type="text" inputmode="decimal" id="li_c_yc" value="${state.col.yc}"></div>
+        <div class="field li-c"><label>c₁ — dimensión de la columna en X (cm)</label>
+          <input type="text" inputmode="decimal" id="li_c_c1" value="${state.col.c1}"></div>
+        <div class="field li-c"><label>c₂ — dimensión de la columna en Y (cm)</label>
+          <input type="text" inputmode="decimal" id="li_c_c2" value="${state.col.c2}"></div>
+        <div class="field li-c"><label>¿Lleva cartela (ábaco bajo la losa)?</label>
+          <select id="li_c_cart"><option value="Sin cartela" ${state.col.cartela==='Sin cartela'?'selected':''}>Sin cartela</option><option value="Con cartela" ${state.col.cartela==='Con cartela'?'selected':''}>Con cartela</option></select></div>
+        <div class="field li-cc"><label>h_c — espesor de la cartela bajo la losa (cm)</label>
+          <input type="text" inputmode="decimal" id="li_c_hc" value="${state.col.hc}"></div>
+        <div class="field li-cc"><label>Cartela — largo total en X (m)</label>
+          <input type="text" inputmode="decimal" id="li_c_Lcx" value="${state.col.Lcx}"></div>
+        <div class="field li-cc"><label>Cartela — largo total en Y (m)</label>
+          <input type="text" inputmode="decimal" id="li_c_Lcy" value="${state.col.Lcy}"></div>
+        <div class="field li-c"><label>Armadura superior sobre la columna — barras en X</label>
+          <select id="li_c_armX">${armSel(state.col.armX)}</select></div>
+        <div class="field li-c"><label>Armadura superior sobre la columna — barras en Y</label>
+          <select id="li_c_armY">${armSel(state.col.armY)}</select></div>
+        <div class="field li-c"><label>Refuerzo de punzonamiento adoptado</label>
+          <select id="li_c_ref">${['Ninguno','Pernos de corte','Estribos'].map(o => `<option value="${o}" ${state.col.refPunz===o?'selected':''}>${o}</option>`).join('')}</select></div>
+        <div class="field li-c"><label>Ø pernos de corte con cabeza ASTM A1044</label>
+          <select id="li_c_dstud">${LIV_STUDS.map(([d, t]) => `<option value="${d}" ${d===state.col.dstud?'selected':''}>${t} (${d} mm)</option>`).join('')}</select></div>
+        <div class="field li-c"><label>Ø estribos de punzonamiento (mm)</label>
+          <select id="li_c_dest">${optSel(LIV_EST_D, state.col.dest, '')}</select></div>
+      </div>
+    </div>
+
+    <div class="panel">
       <h3>4 · Selección de armadura (Ø@espaciamiento)</h3>
       <div class="field-grid">
         <div class="field"><label>Armadura A — negativo (bordes de dirección A)</label>
@@ -44014,6 +44958,11 @@ function renderLosaIndividual(container) {
     <div class="panel">
       <h3>8 · Diseño de armadura — verificación</h3>
       <div id="li_armadura"></div>
+    </div>
+
+    <div class="panel" id="li_placaPanel" hidden>
+      <h3>8b · Vano y columna — análisis de placa y rediseño</h3>
+      <div id="li_placa"></div>
     </div>
 
     <div class="panel" data-resumen="force">
@@ -44051,6 +45000,17 @@ function renderLosaIndividual(container) {
       const el = document.getElementById('li_arm_' + k);
       if (el) state.armadura[k] = el.value;
     });
+    const g = id => document.getElementById(id), num = id => parseFloat(String(g(id).value).replace(',', '.')) || 0;
+    state.bw = num('li_bw');
+    state.vano = {on: g('li_v_on').value, x0: num('li_v_x0'), y0: num('li_v_y0'), a: num('li_v_a'), b: num('li_v_b'), db: num('li_v_db')};
+    state.col = {on: g('li_c_on').value, xc: num('li_c_xc'), yc: num('li_c_yc'), c1: num('li_c_c1'), c2: num('li_c_c2'),
+      cartela: g('li_c_cart').value, hc: num('li_c_hc'), Lcx: num('li_c_Lcx'), Lcy: num('li_c_Lcy'),
+      armX: g('li_c_armX').value, armY: g('li_c_armY').value, refPunz: g('li_c_ref').value, dstud: num('li_c_dstud'), dest: num('li_c_dest')};
+    const vOn = state.vano.on === 'Sí', cOn = state.col.on === 'Sí';
+    container.querySelectorAll('.li-v').forEach(el => { el.hidden = !vOn; });
+    container.querySelectorAll('.li-vc').forEach(el => { el.hidden = !(vOn || cOn); });
+    container.querySelectorAll('.li-c').forEach(el => { el.hidden = !cOn; });
+    container.querySelectorAll('.li-cc').forEach(el => { el.hidden = !(cOn && state.col.cartela === 'Con cartela'); });
   }
 
   function recalc() {
@@ -44097,6 +45057,7 @@ function renderLosaIndividual(container) {
         <tr><td>β = Lb / La</td><td class="num">${fmt2(r.beta)}</td></tr>
         <tr><td>h mínimo = MAX(9, Ln·(0,8+fy/14000)/(36+9β)·100)</td><td class="num">${fmt2(r.hmin)} cm</td></tr>
         <tr><td>h real (adoptado)</td><td class="num">${fmt2(r.hreal)} cm</td></tr>
+        ${r.placa && !r.placa.errores.length && r.placa.hasC ? `<tr><td colspan="2" style="color:var(--ink-muted);font-style:italic">Con columna interior rige la Tabla 8.3.1.1 (losas sin vigas interiores): h mín = ℓn/${r.placa.hminCol.den} = ${fmt2(r.placa.hminCol.hmin)} cm, ℓn = ${fmt2(r.placa.hminCol.ln)} m (ver 8b).</td></tr>` : ''}
         <tr><td>Estado</td><td>${chip(r.estadoH)}</td></tr>
       </table>`;
 
@@ -44120,6 +45081,9 @@ function renderLosaIndividual(container) {
       </table>
       <div class="note" style="margin-top:.5rem">As requerido = MAX(As calculado por flexión, As mínimo de retracción/temperatura 0,0018·b·h). Estado CUMPLE exige As proporcionado ≥ As requerido y espaciamiento ≤ s máx (2h ó 45 cm, el menor).</div>`;
 
+    const pl = r.placa;
+    document.getElementById('li_placaPanel').hidden = !pl;
+    document.getElementById('li_placa').innerHTML = pl ? liPlacaHtml(state, r) : '';
     document.getElementById('li_diagrama').innerHTML = svgLosaIndividual(state, r);
 
     document.getElementById('li_resumen').innerHTML = `
@@ -44128,6 +45092,10 @@ function renderLosaIndividual(container) {
       <div class="verdict-row"><span>Armadura A — positivo</span><span>${chip(r.arm.Apos.ok)}</span></div>
       <div class="verdict-row"><span>Armadura B — negativo</span><span>${chip(r.arm.Bneg.ok)}</span></div>
       <div class="verdict-row"><span>Armadura B — positivo</span><span>${chip(r.arm.Bpos.ok)}</span></div>
+      ${pl && pl.errores.length ? `<div class="verdict-row"><span>Datos del vano / columna</span><span>${chip(false)}</span></div>` : ''}
+      ${pl && !pl.errores.length && pl.hasV ? `<div class="verdict-row"><span>Refuerzo junto al vano</span><span>${chip(pl.vanoOk)}</span></div>` : ''}
+      ${pl && !pl.errores.length && pl.hasC ? `<div class="verdict-row"><span>Armadura superior sobre la columna</span><span>${chip(pl.topCol.X.ok && pl.topCol.Y.ok)}</span></div>
+      <div class="verdict-row"><span>Punzonamiento${pl.punz.okSinRef ? '' : (pl.punz.refSel !== 'Ninguno' ? ' (con ' + pl.punz.refSel.toLowerCase() + ')' : '')}</span><span>${chip(pl.punz.ok)}</span></div>` : ''}
       <div class="global-verdict ${r.globalOk?'ok':'bad'}"><span class="label">ESTATUS GLOBAL</span><span class="label">${r.globalOk?'CUMPLE':'NO CUMPLE'}</span></div>`;
 
     liBuildPrintSheets(state, r);
