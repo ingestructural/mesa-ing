@@ -44252,6 +44252,41 @@ function liAnalisisPlaca(st, r) {
   return p;
 }
 
+/* ---- Recomendación para bw (solo versión web) ----
+   bw no está fijado por ACI 318-19: §8.5.4.2 pide reponer la armadura cortada «a los lados del vano» sin dar un ancho.
+   Se recomienda no superar la separación máxima de las barras de la losa en secciones críticas, mín(2h; 45 cm)
+   (ACI 318-19 §8.7.2.2), y no bajar del ancho que aloja las barras calculadas con la separación libre mínima (§25.2.1). */
+function liBwRecomendacion(st, r) {
+  const box = document.getElementById('li_bwRec'); if (!box) return;
+  const pl = r.placa;
+  const vOn = st.vano && st.vano.on === 'Sí', cOn = st.col && st.col.on === 'Sí';
+  if (!vOn && !cOn) { box.innerHTML = ''; return; }
+  const sMax = Math.min(2 * st.h, 45);                                   // cm
+  let rec = Math.max(10, Math.floor(sMax / 5) * 5);                      // cm, múltiplo de 5
+  let minFit = 0, txtFit = '';
+  if (vOn && pl && !pl.errores.length && pl.lados) {
+    const smin = pl.sminV, db = pl.dbV / 10;
+    pl.lados.forEach(l => { const n = Math.max(l.nBot, l.nTop); if (n > 0) minFit = Math.max(minFit, n * db + (n - 1) * smin); });
+    if (minFit > 0) txtFit = ' El ancho mínimo para alojar las barras calculadas con la separación libre de ACI 318-19 §25.2.1 es ' + fmt1(minFit) + ' cm.';
+  }
+  const fitUp = Math.ceil(minFit / 5) * 5;
+  const porFit = fitUp > rec;
+  if (porFit) rec = fitUp;
+  const recM = rec / 100;
+  const actual = st.bw * 100;
+  const estado = Math.abs(actual - rec) < 0.5 ? '<span style="color:#15803d;font-weight:600">✓ en uso</span>'
+    : `<button type="button" id="li_bwUsar" style="margin-left:.4rem;padding:.05rem .5rem;font-size:.95em;cursor:pointer">Usar ${fmt2(recM)} m</button>`;
+  box.innerHTML = `<b>Recomendado: bw = ${fmt2(recM)} m</b> ${estado}<br>` +
+    (porFit
+      ? `Las barras de reposición no caben en mín(2h; 45 cm) = ${fmt1(sMax)} cm; se recomienda el ancho mínimo que las aloja.${txtFit}`
+      : `Igual a la separación máxima de las barras de la losa, mín(2h; 45 cm) = ${fmt1(sMax)} cm (ACI 318-19 §8.7.2.2), para que el refuerzo quede pegado al ${vOn ? 'vano' : 'elemento'}.${txtFit}`) +
+    `<br><span style="color:var(--ink-muted)">${vOn ? 'ACI 318-19 §8.5.4.2 pide reponer las barras cortadas «a los lados del vano» sin fijar un ancho. ' : ''}` +
+    `Un bw menor da momentos promedio más altos (más conservador) y concentra las barras junto al ${vOn ? 'vano' : 'apoyo'}; un bw mayor suaviza los picos ${vOn ? 'de las esquinas del vano' : 'locales'}, que en un análisis elástico crecen al refinar la malla, pero aleja el refuerzo y reduce el momento de diseño. ` +
+    `${cOn ? 'Sobre la columna no se usa bw: el momento negativo se promedia en la franja de columna (§8.4.1.5).' : ''}</span>`;
+  const b = document.getElementById('li_bwUsar');
+  if (b) b.onclick = () => { const el = document.getElementById('li_bw'); el.value = String(recM); el.dispatchEvent(new Event('input', {bubbles: true})); };
+}
+
 /* ---- Panel 8b: resultados del análisis de placa (vano / columna) ---- */
 function liPlacaHtml(st, r) {
   if (!document.getElementById('liNwCss')) { const c = document.createElement('style'); c.id = 'liNwCss'; c.textContent = '.li-nw th{white-space:nowrap;padding:.3rem .4rem}.li-nw td{padding:.25rem .4rem}'; document.head.appendChild(c); }
@@ -44887,7 +44922,8 @@ function renderLosaIndividual(container) {
         <div class="field li-v"><label>Ø de las barras de refuerzo junto al vano (mm)</label>
           <select id="li_v_db">${optSel([8,10,12,16,18,22,25], state.vano.db, '')}</select></div>
         <div class="field li-vc"><label>bw — ancho de la franja de refuerzo y de promediado de momentos del MEF, criterio del proyectista (m)</label>
-          <input type="text" inputmode="decimal" id="li_bw" value="${state.bw}"></div>
+          <input type="text" inputmode="decimal" id="li_bw" value="${state.bw}">
+          <div id="li_bwRec" class="note" style="margin-top:.35rem;font-size:.86em"></div></div>
       </div>
     </div>
 
@@ -45084,6 +45120,7 @@ function renderLosaIndividual(container) {
     const pl = r.placa;
     document.getElementById('li_placaPanel').hidden = !pl;
     document.getElementById('li_placa').innerHTML = pl ? liPlacaHtml(state, r) : '';
+    liBwRecomendacion(state, r);
     document.getElementById('li_diagrama').innerHTML = svgLosaIndividual(state, r);
 
     document.getElementById('li_resumen').innerHTML = `
