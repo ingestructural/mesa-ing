@@ -66690,7 +66690,7 @@ function svgFuerzasCorrea(s, r, opt) {
   const a = [cs * ux - sn * uy, cs * uy + sn * ux], b = [cs * ux + sn * uy, cs * uy - sn * ux];
   const R1 = g.D1 / 2, R2 = g.D2 / 2;
   const nA = [-a[1], a[0]], nB = [b[1], -b[0]];
-  const W = 560, H = 330, mg = 62;
+  const W = 560, H = 360, mg = 66, WT = ilus ? W : 820;
   const xs = [-R1, R1, g.dx - R2, g.dx + R2, 0, g.dx], ys = [-R1, R1, g.dy - R2, g.dy + R2, 0, g.dy];
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   const k = Math.min((W - 2 * mg) / (x1 - x0 || 1), (H - 2 * mg) / (y1 - y0 || 1));
@@ -66703,9 +66703,10 @@ function svgFuerzasCorrea(s, r, opt) {
   const A1 = P(R1 * nA[0], R1 * nA[1]), A2 = P(g.dx + R2 * nA[0], g.dy + R2 * nA[1]);
   const B1 = P(R1 * nB[0], R1 * nB[1]), B2 = P(g.dx + R2 * nB[0], g.dy + R2 * nB[1]);
   const id = o.id || 'fc_esq';
-  let t = `<svg id="${id}" viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;background:#fff" font-family="Arial" font-size="12">
+  let t = `<svg id="${id}" viewBox="0 0 ${WT} ${H}" width="100%" style="max-width:${WT}px;background:#fff" font-family="Arial" font-size="12">
     <defs><marker id="${id}K" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#000"/></marker>
     <marker id="${id}R" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#c00000"/></marker>
+    <marker id="${id}B" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#0060c1"/></marker>
     <marker id="${id}T" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto"><path d="M1,7 L7,1" stroke="#000" stroke-width="1.2"/></marker></defs>`;
   // línea de centros
   t += ln(O1, O2, 'stroke="#000" stroke-width=".8" stroke-dasharray="10 3 2 3"');
@@ -66743,14 +66744,41 @@ function svgFuerzasCorrea(s, r, opt) {
   const e0 = [W - 62, 64];
   t += ln(e0, [e0[0] + 30, e0[1]], `stroke="#000" marker-end="url(#${id}K)"`) + ln(e0, [e0[0], e0[1] - 30], `stroke="#000" marker-end="url(#${id}K)"`);
   t += tx([e0[0] + 33, e0[1] + 4], '+X') + tx([e0[0] - 4, e0[1] - 34], '+Y');
-  // resultante sobre O1
+  // diagrama de fuerzas sobre la polea motriz (recuadro a la derecha, a escala de fuerzas):
+  // tensiones de ramal T_A, T_B en azul desde los puntos de tangencia; F, Fx, Fy en rojo sobre O1
   if (!ilus && r.R > 0) {
+    const RO = '#c00000', AZ = '#0060c1', bx0 = W + 6, bw = WT - W - 12, rp = 34;
+    const kf = 88 / Math.max(r.R, r.TA, r.TB);
+    const c = [bx0 + bw / 2 - 0.45 * r.Fx * kf, 30 + (H - 120) / 2 + 10 + 0.45 * r.Fy * kf];
+    t += `<rect x="${bx0}" y="24" width="${bw}" height="${H - 96}" fill="none" stroke="#999" stroke-width=".6"/>`;
+    t += `<text x="${bx0 + 6}" y="38" font-size="11" font-weight="bold">Fuerzas sobre la polea motriz (O<tspan font-size="8" dy="3">1</tspan><tspan dy="-3">)</tspan></text>`;
+    t += `<circle cx="${f1(c[0])}" cy="${f1(c[1])}" r="${rp}" fill="none" stroke="#000" stroke-width="1.2"/><circle cx="${f1(c[0])}" cy="${f1(c[1])}" r="2.5" fill="#000"/>`;
+    const fl = (p, vx, vy, col, mk, txt, dash, off, an) => {
+      const q = [p[0] + vx * kf, p[1] - vy * kf];
+      if (Math.hypot(q[0] - p[0], q[1] - p[1]) < 5) return '';
+      return ln(p, q, `stroke="${col}" stroke-width="${dash ? 1.5 : 2.4}" ${dash ? 'stroke-dasharray="5 3"' : ''} marker-end="url(#${id}${mk})"`) +
+        `<text x="${f1(q[0] + off[0])}" y="${f1(q[1] + off[1])}" fill="${col}" font-weight="bold" font-size="11" text-anchor="${an}">${txt}</text>`;
+    };
+    const pA = [c[0] + rp * sA[0], c[1] + rp * sA[1]], pB = [c[0] + rp * sB[0], c[1] + rp * sB[1]];
+    const an = v => v[0] > 0.35 ? 'start' : v[0] < -0.35 ? 'end' : 'middle';
+    t += fl(pA, r.ax * r.TA, r.ay * r.TA, AZ, 'B', `T<tspan font-size="8" dy="3">A</tspan><tspan dy="-3"> = ${fcN(r.TA, 3)}</tspan>`, false, [sA[0] * 10, sA[1] * 14 + 4], an(sA));
+    t += fl(pB, r.bx * r.TB, r.by * r.TB, AZ, 'B', `T<tspan font-size="8" dy="3">B</tspan><tspan dy="-3"> = ${fcN(r.TB, 3)}</tspan>`, false, [sB[0] * 10, sB[1] * 14 + 4], an(sB));
+    const soloX = Math.abs(r.Fy) * kf < 5, soloY = Math.abs(r.Fx) * kf < 5;
+    if (!soloX && !soloY) t += fl(c, r.Fx, 0, RO, 'R', `F<tspan font-size="8" dy="3">x</tspan><tspan dy="-3"> = ${fcN(r.Fx, 3)}</tspan>`, true, [0, r.Fy >= 0 ? 14 : -6], 'middle');
+    if (!soloX && !soloY) t += fl(c, 0, r.Fy, RO, 'R', `F<tspan font-size="8" dy="3">y</tspan><tspan dy="-3"> = ${fcN(r.Fy, 3)}</tspan>`, true, [r.Fx >= 0 ? -5 : 5, r.Fy >= 0 ? -4 : 12], r.Fx >= 0 ? 'end' : 'start');
+    if (Math.abs(r.Fx) * kf > 5 && Math.abs(r.Fy) * kf > 5) {   // líneas de proyección del paralelogramo
+      const q = [c[0] + r.Fx * kf, c[1] - r.Fy * kf];
+      t += ln([q[0], c[1]], q, `stroke="${RO}" stroke-width=".6" stroke-dasharray="2 2"`) + ln([c[0], q[1]], q, `stroke="${RO}" stroke-width=".6" stroke-dasharray="2 2"`);
+    }
+    t += fl(c, r.Fx, r.Fy, RO, 'R', `F = ${fcN(r.R, 3)}${soloX ? ' = F<tspan font-size="8" dy="3">x</tspan>' : soloY ? ' = F<tspan font-size="8" dy="3">y</tspan>' : ''}`, false, soloY ? [0, r.Fy >= 0 ? -6 : 14] : [r.Fx >= 0 ? 6 : -6, r.Fy >= 0 ? -4 : 12], soloY ? 'middle' : (r.Fx >= 0 ? 'start' : 'end'));
+    t += `<text x="${bx0 + 6}" y="${H - 80}" font-size="9.5" fill="#555">Fuerzas en kN, a escala común (no a escala de la polea).</text>`;
+    t += tx([8, H - 52], `F = ${fcN(r.R, 3)} kN · F<tspan font-size="9" dy="3">x</tspan><tspan dy="-3"> = ${fcN(r.Fx, 3)} · F</tspan><tspan font-size="9" dy="3">y</tspan><tspan dy="-3"> = ${fcN(r.Fy, 3)} kN (sobre el eje O</tspan><tspan font-size="9" dy="3">1</tspan><tspan dy="-3">)</tspan>`, `fill="${RO}" font-size="11" font-weight="bold"`);
+    t += tx([8, H - 37], `T<tspan font-size="9" dy="3">A</tspan><tspan dy="-3"> = ${fcN(r.TA, 3)} kN${s.ramal === 'A' ? ' (tenso)' : ' (flojo)'} · T</tspan><tspan font-size="9" dy="3">B</tspan><tspan dy="-3"> = ${fcN(r.TB, 3)} kN${s.ramal === 'B' ? ' (tenso)' : ' (flojo)'} — tensiones de ramal</tspan>`, `fill="${AZ}" font-size="11" font-weight="bold"`);
+    // resultante también en el dibujo principal
     const L = k * R1 + 42, ex = O1[0] + L * r.Fx / r.R, ey = O1[1] - L * r.Fy / r.R;
-    t += ln(O1, [ex, ey], `stroke="#c00000" stroke-width="2.6" marker-end="url(#${id}R)"`);
-    t += tx([ex + (r.Fx >= 0 ? 5 : -5), ey + (r.Fy >= 0 ? -5 : 13)], 'F', `fill="#c00000" font-weight="bold" text-anchor="${r.Fx >= 0 ? 'start' : 'end'}"`);
-    t += tx([8, H - 37], `F = ${fcN(r.R, 3)} kN · F<tspan font-size="9" dy="3">x</tspan><tspan dy="-3"> = ${fcN(r.Fx, 3)} · F</tspan><tspan font-size="9" dy="3">y</tspan><tspan dy="-3"> = ${fcN(r.Fy, 3)} kN</tspan>`, 'fill="#c00000" font-size="11" font-weight="bold"');
+    t += ln(O1, [ex, ey], `stroke="${RO}" stroke-width="2.4" marker-end="url(#${id}R)"`) + tx([ex + (r.Fx >= 0 ? 5 : -5), ey + (r.Fy >= 0 ? -5 : 13)], 'F', `fill="${RO}" font-weight="bold" text-anchor="${r.Fx >= 0 ? 'start' : 'end'}"`);
   }
-  t += tx([W - 6, 16], ilus ? 'Esquema ilustrativo (faltan datos o no son válidos)' : 'Vista frontal · correa abierta · a escala', 'text-anchor="end" font-size="10" fill="#555"');
+  t += tx([W - 6, 14], ilus ? 'Esquema ilustrativo (faltan datos o no son válidos)' : 'Vista frontal · correa abierta · a escala', 'text-anchor="end" font-size="10" fill="#555"');
   return t + '</svg>';
 }
 
