@@ -53164,8 +53164,11 @@ async function mvsEntregar(archivos) {
   }
   for (const a of archivos) await mcmGuardarArchivo(a.nombre, a.blob, a.blob.type || 'application/octet-stream', a.nombre.endsWith('.xlsx') ? 'Planilla Excel' : (a.nombre.endsWith('.pdf') ? 'PDF' : 'Documento Word'), a.nombre.slice(a.nombre.lastIndexOf('.')));
 }
-async function mvsPdf(C, P, B) {
-  return mcmHojaAPdf(mcmSheetHtml({proy:P}, B).replace(/<\/div>$/, mvsAnexoHtml(C) + '</div>'));
+async function mvsPdf(C, P, B) {     // hoja ING (encabezado con logo, márgenes y pie de la memoria modelo); la planilla va como Anexo B
+  const Bx = B.concat(C && C.hoja ? [{t:'pb'}, {t:'ha', text:'ANEXO B — PLANILLA DE CÁLCULO (IMPRESIÓN COMPLETA)'},
+    {t:'p', text:`Impresión completa de la planilla «${C.nombre}» de la Mesa de Cálculo de ING Estructural, con los datos de entrada, el desarrollo del cálculo y los esquemas.`}, {t:'hoja', html:C.hoja}] : []);
+  const R = await mpgPaginar({proy:P}, Bx, {indicePortada:true});
+  return mpgAPdf(R.html);
 }
 /* PDF (carta) de una hoja de memoria ya armada en HTML: lo usan la verificación individual y el archivo de la memoria general */
 async function mcmHojaAPdf(hojaHtml, liviano) {   // liviano: copia para Archivo ING (menos resolución, archivo más chico)
@@ -53422,6 +53425,35 @@ async function mpgPaginar(D, B0, o = {}) {
       if (i < n) nueva();
     }
   };
+  /* impresión de una planilla (anexo): se mide a su ancho natural, se reduce al ancho útil de la hoja ING
+     y se corta en tramos que caben en cada hoja, sin partir filas, figuras ni párrafos */
+  const mpgHoja = async html => {
+    const WN = 760, s = Math.min(1, MPG.CW / WN), CSSH = `width:${WN}px;font-size:13px;line-height:1.35;text-align:left;color:#111;background:#fff`;
+    const me = document.createElement('div'); me.className = 'mvs-hoja mpg-hm'; me.style.cssText = CSSH + ';position:absolute;left:0;top:0;visibility:hidden';
+    me.innerHTML = html; host.appendChild(me);
+    await Promise.all([...me.querySelectorAll('img')].map(im => im.complete ? null : new Promise(r => { im.onload = im.onerror = r; })).filter(Boolean));
+    const r0 = me.getBoundingClientRect(), H = Math.ceil(me.scrollHeight), iv = [];
+    me.querySelectorAll('tr,img,canvas,svg,h1,h2,h3,h4,h5,.xlsx-section,.xlsx-title-bar,p,li,label,.note,.field,.mp-cap,.badge,.verdict,.calc-row,.res-row').forEach(n => {
+      const r = n.getBoundingClientRect(); if (r.height > 0 && r.height < 600) iv.push([r.top - r0.top, r.bottom - r0.top]);
+    });
+    const tit = [...me.querySelectorAll('h1,h2,h3,h4,h5,.xlsx-section,.xlsx-title-bar,.panel > h3')].map(n => n.getBoundingClientRect().top - r0.top);
+    me.remove();
+    const libre = y => !iv.some(([a, z]) => a < y - 0.5 && z > y + 0.5);
+    const cortes = [...new Set(iv.flatMap(([a, z]) => [Math.floor(a) - 1, Math.ceil(z) + 1]))].filter(y => y > 0 && y < H && libre(y)).sort((a, b) => a - b);
+    const tramo = (y0, y1) => `<div class="mpg-hs" style="position:relative;overflow:hidden;width:${MPG.CW}px;height:${Math.ceil((y1 - y0) * s)}px;margin:0 0 4px"><div class="mvs-hoja" style="${CSSH};position:absolute;left:0;top:${-(y0 * s).toFixed(2)}px;transform:scale(${s.toFixed(4)});transform-origin:0 0">${html}</div></div>`;
+    let y = 0;
+    while (y < H - 2) {
+      let used = 0;
+      if (grupos.length) { const mk = document.createElement('div'); bd.appendChild(mk); used = mk.offsetTop + 6; mk.remove(); }
+      const room = (MPG.CH - used - 6) / s;
+      if (H - y <= room) { poner(nodos(tramo(y, H)), false); break; }
+      let c = cortes.filter(v => v > y + 20 && v <= y + room).pop();
+      if (c == null || c - y < room * 0.3) { if (grupos.length && used > MPG.CH * 0.35) { nueva(); continue; } if (c == null) c = Math.floor(y + room); }
+      const t = tit.filter(v => v < c && c - v < 90 && v - 1 > y + room * 0.3 && libre(v - 1)).shift();   // título al pie: pasa a la hoja siguiente
+      if (t != null) c = Math.floor(t - 1);
+      poner(nodos(tramo(y, c)), false); y = c; nueva();
+    }
+  };
   const toc = [];
   const tocEnt = (b, kwnHtml) => { const k = toc.length; toc.push({title:(b.num ? b.num + ' ' : '') + b.text, level:b.t === 'h2' ? 2 : 1, page:0}); return kwnHtml.replace(/^<(h\d)/, `<$1 data-toc="${k}"`); };
   const ixEnt = B.filter(b => b.t === 'h1' || b.t === 'ha' || b.t === 'h2');
@@ -53478,6 +53510,7 @@ async function mpgPaginar(D, B0, o = {}) {
     }
     else if (b.t === 'pb') { if (grupos.length) nueva(); }
     else if (b.t === 'raw') colocar(b.html, !!b.kwn);
+    else if (b.t === 'hoja') await mpgHoja(b.html);
   }
   if (!grupos.length && pages.length > 1) { pages.pop().remove(); }
   // números de página del índice y pie
@@ -59409,7 +59442,7 @@ function renderAguasLluvias(container) {
     <div id="printSheetCompleto"></div><div id="printSheetResumen"></div>`;
   const $ = id => document.getElementById(id);
   const root = $('al_root');
-  if (!document.getElementById('al_cenSt')) { const cs = document.createElement('style'); cs.id = 'al_cenSt'; cs.textContent = '#al_root table th,#al_root table td{text-align:center}'; document.head.appendChild(cs); } // textos centrados bajo sus títulos (pedido de ING, 04-12-2026)
+  if (!document.getElementById('al_cenSt')) { const cs = document.createElement('style'); cs.id = 'al_cenSt'; cs.textContent = '#al_root table th,#al_root table td{text-align:center} #al_root table input,#al_root table select,#al_root .field input,#al_root .field select{text-align:center!important;text-align-last:center}'; document.head.appendChild(cs); } // textos centrados bajo sus títulos (pedido de ING, 04-12-2026)
   // botones «Proponer»: se activan en mousedown (antes del blur, que re-renderiza las tablas) y usan el cálculo vigente
   const alPropAct = {};
   document.addEventListener('mousedown', function alPropDown(ev) {
@@ -65578,7 +65611,10 @@ route();
     }).filter((x, i, a) => x && a.indexOf(x) === i);
     return { n: set.size, items };
   }
-  function cumpleAlgo() { const m = main(); return m && /\bCUMPLE\b/.test(m.innerText || ''); }
+  function cumpleAlgo() {   // planillas con diagnóstico propio (aguas lluvias) escriben «cumple» en minúsculas
+    const m = main(); if (!m) return false; const t = m.innerText || '';
+    return /\bCUMPLE\b/.test(t) || !!(window.REDISENO_DIAG && window.REDISENO_DIAG[herr()]) && /\bcumple\b/i.test(t);
+  }
 
   function etiqueta(el) {
     const f = el.closest('.field');
@@ -65799,6 +65835,7 @@ route();
   .esq-estado.ok{background:#1E7A45}
   .esq-estado.nok{background:#C0261B}
   #esqLive .el-b{position:relative}
+  #solBtn.sol-ok{background:#15803d!important;border-color:#15803d!important;color:#fff!important}
   @media print{#solOv{display:none!important}.esq-estado{display:none!important}}`;
   document.head.appendChild(css);
 
@@ -65945,7 +65982,21 @@ route();
     b.className = 'esq-estado ' + est; b.textContent = txt; b.title = est === 'ok' ? 'Todas las verificaciones cumplen' : f.n + ' verificación(es) no cumplen — usa 🛠 Rediseño';
     estUlt = est;
   }
-  const estProg = () => { clearTimeout(estTmr); estTmr = setTimeout(marcarEsquema, 180); };
+  // botón de la barra: «🛠 Rediseño» si algo no cumple o falta; «✓ Diseño OK» (verde) cuando todo cumple y el diagnóstico no tiene pendientes
+  function marcarBoton() {
+    const b = document.getElementById('solBtn'); if (!b) return;
+    let ok = false;
+    if (main() && fallas().n === 0 && cumpleAlgo()) {
+      const fn = window.REDISENO_DIAG && window.REDISENO_DIAG[herr()]; let d = [];
+      try { d = fn ? fn() || [] : []; } catch (e) { d = []; }
+      ok = !d.length;
+    }
+    const txt = ok ? '✓ Diseño OK' : '🛠 Rediseño';
+    if (b.textContent === txt) return;
+    b.textContent = txt; b.classList.toggle('sol-ok', ok);
+    b.title = ok ? 'Todas las verificaciones cumplen y no hay datos pendientes. Puedes abrirlo igual para revisar alternativas.' : 'Buscar los valores de las variables con los que las verificaciones que no cumplen pasan a CUMPLE';
+  }
+  const estProg = () => { clearTimeout(estTmr); estTmr = setTimeout(() => { marcarEsquema(); marcarBoton(); }, 180); };
   if (window.MutationObserver && main()) new MutationObserver(estProg).observe(main(), { childList: true, subtree: true, characterData: true });
   window.addEventListener('hashchange', estProg); estProg();
 
@@ -65956,6 +66007,7 @@ route();
     b.title = 'Buscar los valores de las variables con los que las verificaciones que no cumplen pasan a CUMPLE';
     b.onclick = abrir;
     pa.insertBefore(b, pa.firstChild);
+    estProg();
   }
 })();
 </script>
