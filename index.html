@@ -3041,9 +3041,9 @@ const TOOLS = [
   { id:'empuje-ventilador', cat:'Cargas', name:'Empuje Axial de Ventilador (fuerza del rotor sobre el eje)', file:'Empuje_Axial_Ventilador.xlsx',
     desc:'Ventilador axial usado, sin curva ni fabricante: empuje aerodinámico que la hélice transmite al eje con diámetro y RPM, F = C_T·ρ·n²·D⁴, con escenarios de C_T y su fuente, y cotas físicas con potencia de placa, velocidad o presión medidas. Resultado en tf, kgf y kN para apoyos y fundación.',
     tag:'Teoría de cantidad de movimiento · ISO 13350', calc:'empujeVentilador' },
-  { id:'impacto-caida', cat:'Cargas', name:'Impacto de Cuerpo en Caída Libre (método energético)', file:'Impacto_Caida_Libre.xlsx',
-    desc:'Fuerza equivalente de impacto de un cuerpo que cae libremente sobre una estructura, a partir de una deformación admisible: modelos elástico, rígido-plástico y elastoplástico, verificación con la rigidez real del modelo (Pref, δref), cálculo inverso, matriz paramétrica y gráficos. Resultado en tf y kN.',
-    tag:'Conservación de la energía · EN 1991-1-7 Anexo C', calc:'impactoCaida' },
+  { id:'impacto-caida', cat:'Cargas', name:'Impacto de Cuerpo en Caída Libre sobre el Modelo RAM', file:null,
+    desc:'Cargue el .zip del modelo RAM Elements, elija el nudo o el punto de una barra donde cae el cuerpo y dé su masa M y la altura H: la planilla calcula la rigidez del punto con el modelo completo (análisis matricial 3D validado contra los resultados de RAM del mismo archivo), la fuerza de impacto en tf y el desplazamiento máximo.',
+    tag:'Conservación de la energía · rigidez del modelo RAM', calc:'impactoCaida' },
 
   { id:'aguas-lluvias', cat:'Hidráulica y pavimentación', name:'Aguas Lluvias de Techos — Canaletas, Bajadas y Evacuación Aérea', file:null,
     desc:'Galpón de 1 a 3 naves sobre una grilla común de ejes (naves de distinto largo y desfasadas): canaletas de alero, limahoya y junto a muro, bajadas y colectores aéreos puestos con clic en la planta, áreas tributarias y caudales por método racional.',
@@ -65844,421 +65844,734 @@ function renderEmpujeVentilador(container) {
 }
 
 /* =========================================================================
-   IMPACTO DE UN CUERPO EN CAÍDA LIBRE SOBRE UNA ESTRUCTURA (método energético)
-   Modelos: elástico lineal, rígido perfectamente plástico, elastoplástico perfecto.
-   Parte de una deformación admisible δadm (la rigidez es resultado) y verifica con
-   la rigidez real del modelo (Pref, δref). Unidades internas: kN, m, kJ.
-   Planilla Excel equivalente: planillas/Impacto_Caida_Libre.xlsx
+   IMPACTO DE UN CUERPO EN CAÍDA LIBRE SOBRE UN MODELO RAM ELEMENTS
+   Rigidez del punto de impacto por análisis matricial 3D del modelo (.zip de
+   RAM Elements: .etz + .sec + .leo + .mat) y fuerza de impacto por
+   conservación de la energía con esa rigidez.
+   Elemento: viga 3D de 2 nudos con deformación por corte (Timoshenko),
+   As = A/fac (fac del .sec; 1,2 si no lo trae), excentricidades rígidas
+   (VigasCacho1y/2y, eje Y global), mallado en nudos intermedios y cruces de
+   barras (como AnalysisRunMesher / MeshAddNodesAtMemberIntersections de RAM),
+   inercias del modelo de línea media de la plantilla .leo (o las del .sec si
+   las trae: I33p, I22p, angPrincRad) y torsión de hormigón × factorTor.
+   Unidades internas: tf, m.
    ========================================================================= */
-const IM_GN = 9.80665;   // kN por tf (gravedad normal convencional)
-const IM_REF = [
-  'Jones, N. (2012). Structural Impact, 2nd ed. Cambridge University Press: respuesta rígido-plástica y disipación de energía en impactos.',
-  'Chopra, A. K. (2017). Dynamics of Structures, 5th ed. Pearson: sistemas de 1 GDL, carga súbita (FA = 2), respuesta elastoplástica y ductilidad.',
-  'Craig, R. R. y Kurdila, A. J. (2006). Fundamentals of Structural Dynamics, 2nd ed. Wiley: modelos de 1 GDL y método de Rayleigh (masa equivalente).',
-  'Young, Budynas y Sadegh. Roark\'s Formulas for Stress and Strain (8ª ed. 2012; 9ª ed. 2020). McGraw-Hill: capítulo «Dynamic and Temperature Stresses», impacto por caída de un peso.',
-  'EN 1991-1-7:2006. Eurocode 1, Part 1-7: Accidental actions. Anexo C (informativo) «Dynamic design for impact».',
-  'ANSI/AISC 360-22 y NCh427/1:2016: resistencias de diseño para Rmax (no contienen la formulación de impacto de esta planilla).',
-];
-const IM_LIM = [
-  'Hipótesis: cuerpo rígido, sin resistencia del aire, sin rebote y en contacto permanente; toda la energía la absorbe la estructura en el punto de impacto, representada por un resorte equivalente de 1 GDL (masa propia nula salvo β·Ms).',
-  'Se distinguen tres fuerzas: la fuerza RESISTENTE REQUERIDA para absorber la energía dentro de δadm (modelos 1–3); la fuerza DINÁMICA EQUIVALENTE de diseño (carga estática que produce la misma deformación máxima: Fmax, Freal); y la fuerza MÁXIMA REAL DE CONTACTO, de corta duración y que puede ser mucho mayor. Esta planilla no calcula la fuerza real de contacto.',
-  'Masa efectiva: si la masa del elemento es comparable a la del cuerpo, parte de la energía se pierde en el choque (α = m/(m+Me) < 1). β = 17/35 (viga simple, impacto al centro) y 33/140 (voladizo, impacto en el extremo) resultan del método de Rayleigh con la deformada estática.',
-  'Rigidez local de contacto y deformabilidad del cuerpo: un contacto blando alarga el impacto y reduce la fuerza; un contacto duro (acero sobre acero) la concentra. El modelo global no lo representa.',
-  'Duración del impacto, ondas de tensión y modos superiores: si el contacto es corto frente al período del elemento aparecen respuestas locales no cubiertas por el resorte equivalente. Se desprecian amortiguamiento, rebote y el aumento de resistencia por velocidad de deformación (lado seguro para Rmax).',
-  'Daño local (plastificación local, punzonamiento, perforación, abolladura, aplastamiento), inestabilidad local y global, conexiones, pernos, soldaduras y apoyos se verifican aparte con la fuerza equivalente y la ductilidad demandada.',
-  'El modelo elastoplástico supone fluencia perfecta sin endurecimiento ni pandeo; la ductilidad disponible μdisp la justifica el proyectista (ensayos, bibliografía o análisis no lineal).',
-];
+const IMR_TOL = 0.002;   // m, tolerancia de coincidencia (MeshTolerance de RAM = 0,2 cm)
 
-function imF(mod, W, he, d, dy) {   // fuerza [kN]; d, dy [m]
-  if (!(d > 0)) return NaN;
-  if (mod === 'pl') return W * (1 + he / d);
-  if (mod === 'ep' && d > dy) return W * (he + d) / (d - dy / 2);
-  return 2 * W * (1 + he / d);
-}
-
-function calcImpacto(s) {
-  const fin = v => typeof v === 'number' && isFinite(v), pos = v => fin(v) && v > 0;
-  const r = { falta: [] };
-  if (!pos(s.m)) r.falta.push('m'); if (!(fin(s.h) && s.h >= 0)) r.falta.push('h'); if (!pos(s.g)) r.falta.push('g');
-  r.dadm = s.modo === 'Ln' ? (pos(s.L) && pos(s.n) ? s.L / s.n : NaN) : s.ddir;   // mm
-  if (!pos(r.dadm)) r.falta.push('δadm');
-  if (!pos(s.R)) r.falta.push('Rmax'); if (!pos(s.Fy)) r.falta.push('Fy'); if (!pos(s.dy)) r.falta.push('δy');
-  const g = s.g, m = s.m, h = s.h, d = r.dadm / 1000, dy = s.dy / 1000, R = s.R * IM_GN, Fy = s.Fy * IM_GN;
-  r.Rk = R; r.Fyk = Fy;
-  r.W = m * g / 1000; r.v = Math.sqrt(2 * g * h); r.Ec = m * g * h / 1000; r.dEp = r.W * d; r.Et = r.Ec + r.dEp;
-  r.Me = (pos(s.beta) && pos(s.Ms)) ? s.beta * s.Ms : 0;
-  r.alfa = m / (m + r.Me); r.he = r.alfa * h; r.Ed = r.alfa * r.Ec + r.dEp;
-  const W = r.W, he = r.he;
-  // modelo 1 · elástico
-  r.F1 = imF('el', W, he, d); r.FA1 = r.F1 / W; r.k1 = r.F1 / d; r.f1 = 1000 / r.k1; r.E1 = 0.5 * r.F1 * d;
-  // modelo 2 · rígido-plástico
-  r.F2 = imF('pl', W, he, d); r.E2 = r.F2 * d;
-  // modelo 3 · elastoplástico
-  r.ep = d > dy; r.F3 = imF('ep', W, he, d, dy);
-  r.de = Math.min(dy, d); r.dp = Math.max(0, d - dy); r.mu = Math.max(1, d / dy);
-  r.Ee = 0.5 * r.F3 * r.de; r.Ep = r.F3 * r.dp; r.pEp = (r.Ee + r.Ep) > 0 ? r.Ep / (r.Ee + r.Ep) : 0;
-  r.ky = Fy / dy;
-  if (!(Fy > W)) { r.dmax = NaN; r.dmaxTxt = 'Fy ≤ W: no detiene el cuerpo'; }
-  else { const a = W / r.ky, de = a + Math.sqrt(a * a + 2 * W * he / r.ky); r.dmax = de <= dy ? de : (W * he + 0.5 * Fy * dy) / (Fy - W); r.dmaxEl = de <= dy; }
-  r.mudem = Math.max(1, r.dmax / dy); r.dres = Math.max(0, r.dmax - dy);
-  // verificación con rigidez real
-  r.okReal = pos(s.Pref) && pos(s.dref);
-  if (r.okReal) {
-    r.kreal = s.Pref * IM_GN / (s.dref / 1000); r.freal = 1000 / r.kreal;
-    r.Freal = W + Math.sqrt(W * W + 2 * r.kreal * W * he); r.dreal = r.Freal / r.kreal;
-    r.dlim = Math.min(R / r.kreal, d); r.Ecap = 0.5 * r.kreal * r.dlim * r.dlim; r.Edem = W * (he + r.dlim); r.rk = r.ky / r.kreal;
+function imrTabla(txt) {
+  const out = []; let lib = '', enc = null;
+  for (const l of String(txt).split(/\r?\n/)) {
+    const s = l.trim();
+    if (/^\[.*\]$/.test(s)) { lib = s.slice(1, -1); enc = null; continue; }
+    const c = l.split('\t');
+    if (!enc) { if (c[0].trim() === 'Name') enc = c.map(x => x.trim()); continue; }
+    if (c.length < 2) continue;
+    const f = { _lib: lib }; enc.forEach((h, j) => { f[h] = (c[j] || '').trim(); });
+    out.push(f);
   }
-  const P = 'PENDIENTE', C = 'CUMPLE', N = 'NO CUMPLE', tol = pos(s.tol) ? s.tol : 0.10;
-  r.V1 = !r.okReal ? P : (r.Freal <= R ? C : N);
-  r.V2 = !r.okReal ? P : (r.dreal <= d ? C : N);
-  r.V3 = !r.okReal ? P : (r.Ecap >= r.Edem ? C : N);
-  r.V4 = !r.okReal ? P : (r.Freal <= R ? 'NO APLICA' : (pos(s.mudisp) ? (isFinite(r.mudem) && r.mudem <= s.mudisp && r.dmax <= d ? C : N) : P));
-  const elOk = r.V1 === C && r.V2 === C && r.V3 === C;   // respuesta elástica verificada: V5 y V6 no gobiernan
-  r.V5 = elOk ? 'NO APLICA' : (r.F3 <= Fy ? C : N);
-  r.V6 = !r.okReal ? P : elOk ? 'NO APLICA' : (Math.abs(1 - r.rk) <= tol ? C : 'REVISAR DATOS');
-  r.glob = (r.V1 === P || r.V2 === P) ? P : (r.V1 === C && r.V2 === C && r.V3 === C) ? C
-    : r.V6 === 'REVISAR DATOS' ? 'REVISAR DATOS' : (r.V4 === C && r.V5 === C) ? 'CUMPLE (con incursión plástica)' : r.V4 === P ? P : N;
-  r.plasticoOk = r.glob === 'CUMPLE (con incursión plástica)';
-  // cálculo inverso
-  r.hmaxE = Math.max(0, d * (R / (2 * W) - 1)) / r.alfa; r.hmaxP = Math.max(0, d * (R / W - 1)) / r.alfa;
-  r.mmaxE = R * d / (2 * (he + d)) * 1000 / g; r.mmaxP = R * d / (he + d) * 1000 / g;
-  r.dnecE = R > 2 * W ? 2 * W * he / (R - 2 * W) : NaN; r.dnecP = R > W ? W * he / (R - W) : NaN;
-  r.kmin = 2 * W * (he + d) / (d * d);
-  r.kmax = R <= 2 * W ? 0 : (he > 0 ? R * (R - 2 * W) / (2 * W * he) : Infinity);
-  r.intervalo = r.kmin <= r.kmax;
-  if (r.okReal) {
-    r.kIn = r.kreal >= r.kmin && r.kreal <= r.kmax;
-    r.hkR = Math.max(0, R * (R - 2 * W) / (2 * r.kreal * W)) / r.alfa;
-    r.hkD = Math.max(0, (r.kreal * d * d / 2 - W * d) / W) / r.alfa;
+  return out;
+}
+function imrNum(f, k) {
+  const key = Object.keys(f).find(h => h.toLowerCase() === k.toLowerCase());
+  if (!key) return NaN;
+  const v = parseFloat(String(f[key]).replace(',', '.'));
+  return isFinite(v) ? v : NaN;
+}
+const IMR_UL = { mm: 1e-3, cm: 1e-2, m: 1, in: 0.0254, ft: 0.3048 };
+// fuerza/longitud² → tf/m²
+const IMR_UE = { 'kg-cm': 10, 'kg-m': 1e-3, 'ton-m': 1, 't-m': 1, 'ton-cm': 1e4, 'kip-in': 703.0696, 'kip-ft': 4.882428, 'kn-m': 0.1019716, 'n-mm': 101.9716, 'n-m': 1.019716e-4, 'kn-mm': 101971.6, 'lb-in': 0.7030696 };
+
+function imrMateriales(archivos) {
+  const out = {};
+  for (const [nom, datos] of Object.entries(archivos || {})) {
+    if (!/\.mat$/i.test(nom)) continue;
+    for (const f of imrTabla(new TextDecoder('latin1').decode(datos))) {
+      const u = String(f.Unit || f.unit || '').toLowerCase(), fe = IMR_UE[u];
+      const E = imrNum(f, 'E'), nu = imrNum(f, 'U');
+      const ftor = imrNum(f, 'factorTor');
+      out[String(f.Name).toUpperCase()] = (fe && E > 0) ? { E: E * fe, nu: isFinite(nu) ? nu : 0.3, ftor: ftor > 0 ? ftor : 1, tipo: f._lib, archivo: nom }
+        : { error: `unidades "${f.Unit}" o E no reconocidos en ${nom}` };
+    }
   }
-  // ejemplo de validación (independiente de las entradas)
-  const Wv = 100 * 9.81 / 1000, Fv = 2 * Wv * (1 + 2 / 0.05);
-  r.val = [['Peso W [kN]', 0.981, Wv], ['Velocidad v [m/s]', 6.264, Math.sqrt(2 * 9.81 * 2)], ['Energía Ec [kJ]', 1.962, 100 * 9.81 * 2 / 1000],
-    ['Energía Et [kJ]', 2.01105, Wv * 2.05], ['Fmax elástico [kN]', 80.442, Fv], ['FA [–]', 82, Fv / Wv], ['k compatible [kN/m]', 1608.84, Fv / 0.05],
-    ['Fmax [tf]', 8.20, Fv / IM_GN], ['Fp rígido-plástico [kN]', 40.221, Wv * (1 + 2 / 0.05)]].map(x => [...x, Math.abs(x[2] / x[1] - 1) <= 5e-4]);
-  const chk = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a));
-  const Fk = W + Math.sqrt(W * W + 2 * r.k1 * W * he);
-  r.chk = [['Balance modelo 1: ½·Fmax·δadm = Ed [kJ]', r.Ed, r.E1], ['Balance modelo 2: Fp·δadm = Ed [kJ]', r.Ed, r.E2],
-    ['Balance modelo 3: Ee + Ep = Ed [kJ]', r.Ed, r.Ee + r.Ep], ['h = 0 (carga súbita): F = 2W [kN]', 2 * W, W + Math.sqrt(W * W)],
-    ['Rigidez real = k compatible ⇒ F = Fmax [kN]', r.F1, Fk], ['Ídem ⇒ δ = δadm [mm]', r.dadm, Fk / r.k1 * 1000]].map(x => [...x, chk(x[1], x[2])]);
-  return r;
+  return out;
 }
 
-/* gráfico XY en SVG (escala numérica real) */
-function imNice(lo, hi, n) {
-  const span = hi - lo || Math.abs(hi) || 1, raw = span / (n || 5), p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
-  const st = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p, a = Math.floor(lo / st) * st, b = Math.ceil(hi / st) * st, t = [];
-  for (let v = a; v <= b + st * 1e-6; v += st) t.push(+v.toPrecision(12));
-  return t;
-}
-function imPlot(id, titulo, xl, yl, series, o) {
-  o = o || {};
-  const Wd = 600, L = 62, Rm = 14, T = 30, Hp = 230;
-  const pts = series.flatMap(s => s.pts.filter(p => isFinite(p[0]) && isFinite(p[1])));
-  if (!pts.length) return `<div id="${id}" class="note">Gráfico sin datos.</div>`;
-  const xs = imNice(o.xmin != null ? o.xmin : Math.min(...pts.map(p => p[0])), Math.max(...pts.map(p => p[0])), 6);
-  const ys = imNice(0, Math.max(...pts.map(p => p[1])) * 1.04, 6);
-  const x0 = xs[0], x1 = xs[xs.length - 1], y0 = ys[0], y1 = ys[ys.length - 1];
-  const X = v => L + (v - x0) / (x1 - x0) * (Wd - L - Rm), Y = v => T + Hp - (v - y0) / (y1 - y0) * Hp;
-  const fmt = v => v.toLocaleString('es-CL', { maximumFractionDigits: 2 });
-  const leg = series.filter(s => s.nombre), cols = 2, lr = Math.ceil(leg.length / cols), Ht = T + Hp + 46 + lr * 16;
-  let g = `<svg viewBox="0 0 ${Wd} ${Ht}" width="100%" style="max-width:${Wd}px;background:#fff" font-family="Arial" font-size="11">`;
-  g += `<text x="${Wd / 2}" y="18" text-anchor="middle" font-weight="bold" font-size="13" fill="#1F3864">${titulo}</text>`;
-  ys.forEach(v => { g += `<line x1="${L}" y1="${Y(v)}" x2="${Wd - Rm}" y2="${Y(v)}" stroke="#e3e3e3"/><text x="${L - 5}" y="${Y(v) + 4}" text-anchor="end">${fmt(v)}</text>`; });
-  xs.forEach(v => { g += `<line x1="${X(v)}" y1="${T + Hp}" x2="${X(v)}" y2="${T + Hp + 4}" stroke="#000"/><text x="${X(v)}" y="${T + Hp + 16}" text-anchor="middle">${fmt(v)}</text>`; });
-  g += `<rect x="${L}" y="${T}" width="${Wd - L - Rm}" height="${Hp}" fill="none" stroke="#000"/>`;
-  g += `<text x="${(L + Wd - Rm) / 2}" y="${T + Hp + 32}" text-anchor="middle" font-weight="bold">${xl}</text>`;
-  g += `<text transform="translate(14 ${T + Hp / 2}) rotate(-90)" text-anchor="middle" font-weight="bold">${yl}</text>`;
-  series.forEach(s => {
-    const p = s.pts.filter(q => isFinite(q[0]) && isFinite(q[1]));
-    if (s.relleno && p.length > 1) g += `<path d="M${X(p[0][0])},${Y(0)} ${p.map(q => `L${X(q[0])},${Y(q[1])}`).join(' ')} L${X(p[p.length - 1][0])},${Y(0)} Z" fill="${s.color}" fill-opacity=".10" stroke="none"/>`;
-    if (!s.marca && p.length > 1) g += `<polyline points="${p.map(q => X(q[0]) + ',' + Y(q[1])).join(' ')}" fill="none" stroke="${s.color}" stroke-width="${s.ancho || 2}"${s.trazo ? ` stroke-dasharray="${s.trazo}"` : ''}/>`;
-    if (s.marca) p.forEach(q => { g += `<circle cx="${X(q[0])}" cy="${Y(q[1])}" r="4.5" fill="${s.color}" stroke="#fff"/>`; });
-  });
-  leg.forEach((s, i) => {
-    const cx = L + (i % cols) * ((Wd - L) / cols), cy = T + Hp + 48 + Math.floor(i / cols) * 16;
-    g += s.marca ? `<circle cx="${cx + 11}" cy="${cy - 4}" r="4" fill="${s.color}"/>` : `<line x1="${cx}" y1="${cy - 4}" x2="${cx + 22}" y2="${cy - 4}" stroke="${s.color}" stroke-width="2.5"${s.trazo ? ` stroke-dasharray="${s.trazo}"` : ''}/>`;
-    g += `<text x="${cx + 28}" y="${cy}">${s.nombre}</text>`;
-  });
-  return `<div id="${id}" style="width:100%;max-width:${Wd}px;margin:0 auto">${g}</svg></div>`;
+/* Forma de la sección según la plantilla .leo (Prop sectionShape) */
+function imrLeoForma(leo, vars) {
+  const cuerpo = (String(leo).match(/Prop\s+sectionShape\(\)([\s\S]*?)End\s*Prop/i) || [])[1];
+  if (!cuerpo) return null;
+  const ev = expr => {
+    const e = String(expr).replace(/\[[a-z]+\]/gi, '').replace(/[A-Za-z_]\w*/g, v => (v in vars) ? `(${vars[v]})` : (v.toLowerCase() in vars ? `(${vars[v.toLowerCase()]})` : 'NaN'));
+    if (!/^[\d\s.eE+\-*/()NaN]*$/.test(e)) return NaN;
+    try { return Function('"use strict";return (' + e + ')')(); } catch (_) { return NaN; }
+  };
+  const nodos = {}, lineas = [], solidos = [];
+  let act = null;
+  for (const l of cuerpo.split(/\r?\n/)) {
+    const s = l.replace(/\/\/.*$/, '').trim(); let m;
+    if (!s) continue;
+    if ((m = s.match(/^Node\(\s*(\d+)\s*,(.+),(.+)\)$/i))) nodos[m[1]] = [ev(m[2]), ev(m[3])];
+    else if ((m = s.match(/^SetLine\(([^,]+),?(.*)\)$/i))) { act = { t: ev(m[1]), r: m[2] ? ev(m[2]) : 0, cerrada: false, segs: [] }; lineas.push(act); }
+    else if (/^SetSolid/i.test(s)) { act = { solido: true, segs: [] }; solidos.push(act); }
+    else if (/^Closed\(/i.test(s) && act) act.cerrada = true;
+    else if (/^End(Line|Solid)/i.test(s)) act = null;
+    else if ((m = s.match(/^Segment\(\s*(\d+)\s*,\s*(\d+)\s*\)/i)) && act) act.segs.push([m[1], m[2]]);
+  }
+  return { nodos, lineas, solidos };
 }
 
-function svgImpacto(s, r) {
-  const n = (v, d) => isFinite(v) ? v.toLocaleString('es-CL', { maximumFractionDigits: d }) : '—';
-  return `<svg id="im_esq" viewBox="0 0 520 300" width="100%" style="max-width:520px;background:#fff" font-family="Arial" font-size="12">
-    <defs><marker id="imA" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#000"/></marker>
-    <marker id="imB" markerWidth="10" markerHeight="8" refX="1" refY="4" orient="auto"><path d="M10,0 L0,4 L10,8 z" fill="#000"/></marker>
-    <marker id="imR" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#c00000"/></marker></defs>
-    <rect x="232" y="22" width="56" height="44" fill="#bfbfbf" stroke="#000"/><text x="260" y="49" text-anchor="middle" font-weight="bold">m</text>
-    <text x="300" y="40">m = ${n(s.m, 1)} kg</text><text x="300" y="56">W = ${n(r.W / IM_GN, 3)} tf</text>
-    <line x1="260" y1="72" x2="260" y2="176" stroke="#0060c1" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#imR)"/>
-    <text x="268" y="128" fill="#0060c1">v = ${n(r.v, 2)} m/s</text>
-    <line x1="200" y1="66" x2="200" y2="180" stroke="#000" marker-start="url(#imB)" marker-end="url(#imA)"/><text x="194" y="126" text-anchor="end">h = ${n(s.h, 2)} m</text>
-    <line x1="60" y1="180" x2="460" y2="180" stroke="#000" stroke-width="5"/>
-    <path d="M60,180 Q260,${180 + 2 * 36} 460,180" fill="none" stroke="#c00000" stroke-width="2" stroke-dasharray="6 4"/>
-    <polygon points="60,184 48,206 72,206" fill="#fff" stroke="#000"/><polygon points="460,184 448,206 472,206" fill="#fff" stroke="#000"/>
-    <circle cx="452" cy="210" r="4" fill="#fff" stroke="#000"/><circle cx="468" cy="210" r="4" fill="#fff" stroke="#000"/>
-    <line x1="300" y1="180" x2="300" y2="216" stroke="#000" marker-start="url(#imB)" marker-end="url(#imA)"/><text x="306" y="206">δadm = ${n(r.dadm, 1)} mm</text>
-    <line x1="60" y1="238" x2="460" y2="238" stroke="#000" marker-start="url(#imB)" marker-end="url(#imA)"/><text x="260" y="252" text-anchor="middle">L = ${n(s.L, 0)} mm (referencial)</text>
-    <text x="260" y="280" text-anchor="middle" fill="#c00000" font-weight="bold">Fmax = ${n(r.F1 / IM_GN, 2)} tf · Fp = ${n(r.F2 / IM_GN, 2)} tf · Fy,req = ${n(r.F3 / IM_GN, 2)} tf</text>
-  </svg>`;
+/* Propiedades de un modelo de línea media (segmentos rectangulares delgados) */
+function imrPropLinea(segs, cerrada) {
+  let A = 0, Sx = 0, Sy = 0;
+  for (const [x1, y1, x2, y2, t] of segs) { const L = Math.hypot(x2 - x1, y2 - y1); A += L * t; Sx += L * t * (x1 + x2) / 2; Sy += L * t * (y1 + y2) / 2; }
+  const xc = Sx / A, yc = Sy / A;
+  let Ixx = 0, Iyy = 0, Ixy = 0, J = 0, sLt = 0;
+  for (const [x1, y1, x2, y2, t] of segs) {
+    const L = Math.hypot(x2 - x1, y2 - y1); if (!(L > 0)) continue;
+    const c = (x2 - x1) / L, s = (y2 - y1) / L, Ia = t * L ** 3 / 12, Ib = L * t ** 3 / 12;
+    const xm = (x1 + x2) / 2 - xc, ym = (y1 + y2) / 2 - yc;
+    Ixx += Ia * s * s + Ib * c * c + L * t * ym * ym;
+    Iyy += Ia * c * c + Ib * s * s + L * t * xm * xm;
+    Ixy += (Ia - Ib) * c * s + L * t * xm * ym;
+    J += L * t ** 3 / 3; sLt += L / t;
+  }
+  if (cerrada) {   // celda única, Bredt: J = 4·Am²/∮ds/t
+    let Am = 0; for (const [x1, y1, x2, y2] of segs) Am += x1 * y2 - x2 * y1;
+    Am = Math.abs(Am) / 2; J = 4 * Am * Am / sLt;
+  }
+  return { A, Ixx, Iyy, Ixy, J };
 }
+/* Esquinas redondeadas de una línea cerrada: radio de la línea media */
+function imrRadioEsquina(r, t) { return r + t / 2; }   // r interior del .sec → radio de la línea media (verificado contra RAM: 0,1–0,5 %)
+function imrRedondear(pts, rc) {
+  const out = [], n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const p0 = pts[(i - 1 + n) % n], p = pts[i], p1 = pts[(i + 1) % n];
+    const a = [p0[0] - p[0], p0[1] - p[1]], b = [p1[0] - p[0], p1[1] - p[1]];
+    const la = Math.hypot(...a), lb = Math.hypot(...b); a[0] /= la; a[1] /= la; b[0] /= lb; b[1] /= lb;
+    const th = Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1])));
+    const d = rc / Math.tan(th / 2);
+    if (!(d > 0) || d > Math.min(la, lb) / 2 + 1e-12) { out.push(p); continue; }
+    const s1 = [p[0] + a[0] * d, p[1] + a[1] * d], s2 = [p[0] + b[0] * d, p[1] + b[1] * d];
+    const bis = [a[0] + b[0], a[1] + b[1]], lbis = Math.hypot(...bis);
+    const c = [p[0] + bis[0] / lbis * rc / Math.sin(th / 2), p[1] + bis[1] / lbis * rc / Math.sin(th / 2)];
+    let t1 = Math.atan2(s1[1] - c[1], s1[0] - c[0]), t2 = Math.atan2(s2[1] - c[1], s2[0] - c[0]);
+    let dt = t2 - t1; while (dt > Math.PI) dt -= 2 * Math.PI; while (dt < -Math.PI) dt += 2 * Math.PI;
+    const N = 12; for (let k = 0; k <= N; k++) { const t = t1 + dt * k / N; out.push([c[0] + rc * Math.cos(t), c[1] + rc * Math.sin(t)]); }
+  }
+  return out;
+}
+/* Polígono sólido (fórmulas de Green) */
+function imrPropPoligono(pts) {
+  let A = 0, Sx = 0, Sy = 0, Ixx = 0, Iyy = 0, Ixy = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % pts.length], c = x1 * y2 - x2 * y1;
+    A += c / 2; Sx += (x1 + x2) * c / 6; Sy += (y1 + y2) * c / 6;
+    Ixx += (y1 * y1 + y1 * y2 + y2 * y2) * c / 12; Iyy += (x1 * x1 + x1 * x2 + x2 * x2) * c / 12; Ixy += (x1 * y2 + 2 * x1 * y1 + 2 * x2 * y2 + x2 * y1) * c / 24;
+  }
+  const sg = A < 0 ? -1 : 1; A *= sg; Sx *= sg; Sy *= sg; Ixx *= sg; Iyy *= sg; Ixy *= sg;
+  const xc = Sx / A, yc = Sy / A;
+  Ixx -= A * yc * yc; Iyy -= A * xc * xc; Ixy -= A * xc * yc;
+  // torsión: rectángulo (Roark, tabla 10.1 caso 4) o aproximación de Saint-Venant J ≈ A⁴/(40·Ip)
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const bx = Math.max(...xs) - Math.min(...xs), by = Math.max(...ys) - Math.min(...ys);
+  let J, Jfuente;
+  if (pts.length === 4 && Math.abs(bx * by - A) < 1e-9 * A) {
+    const a = Math.max(bx, by) / 2, b = Math.min(bx, by) / 2;
+    J = a * b ** 3 * (16 / 3 - 3.36 * b / a * (1 - b ** 4 / (12 * a ** 4))); Jfuente = 'rectángulo';
+  } else { J = A ** 4 / (40 * (Ixx + Iyy)); Jfuente = 'aprox. Saint-Venant'; }
+  return { A, Ixx, Iyy, Ixy, J, Jfuente };
+}
+
+function imrSecciones(archivos) {
+  const leos = {}, out = {};
+  for (const [nom, d] of Object.entries(archivos || {})) if (/\.leo$/i.test(nom)) leos[nom.split('/').pop().toLowerCase()] = new TextDecoder('latin1').decode(d);
+  for (const [nom, d] of Object.entries(archivos || {})) {
+    if (!/\.sec$/i.test(nom)) continue;
+    for (const f of imrTabla(new TextDecoder('latin1').decode(d))) {
+      const nombre = String(f.Name).toUpperCase();
+      const u = IMR_UL[String(f.Unit || f.unit || 'mm').toLowerCase()] || 1e-3, u2 = u * u, u4 = u2 * u2;
+      const Atab = imrNum(f, 'area') * u2;
+      let p = null, fuente = '';
+      try {
+        if (imrNum(f, 'I33p') > 0 && imrNum(f, 'I22p') > 0 && Atab > 0) {
+          p = { A: Atab, I33: imrNum(f, 'I33p') * u4, I22: imrNum(f, 'I22p') * u4, J: imrNum(f, 'J') * u4, ang: imrNum(f, 'angPrincRad') || 0 };
+          fuente = 'propiedades del .sec';
+        } else {
+          const leo = leos[String(f._lib).toLowerCase()];
+          if (!leo) throw new Error(`falta la plantilla ${f._lib} en el .zip`);
+          const vars = {}; for (const [k, v] of Object.entries(f)) { const x = parseFloat(String(v).replace(',', '.')); if (isFinite(x) && k !== 'Name') { vars[k] = x; vars[k.toLowerCase()] = x; } }
+          const fo = imrLeoForma(leo, vars);
+          if (!fo) throw new Error(`la plantilla ${f._lib} no define la forma`);
+          const P = id => { const q = fo.nodos[id]; if (!q || !q.every(isFinite)) throw new Error(`nudo ${id} de ${f._lib} sin valor`); return q; };
+          let q;
+          if (fo.lineas.length && fo.lineas.some(l => l.segs.length)) {
+            const segs = []; let cerr = false;
+            for (const l of fo.lineas) {
+              if (!(l.t > 0)) throw new Error(`espesor no válido en ${f._lib}`); cerr = cerr || l.cerrada;
+              let pts = l.segs.map(([a]) => P(a));
+              const rc = (l.r > 0 && l.cerrada && l.segs.length >= 3) ? imrRadioEsquina(l.r, l.t) : 0;
+              if (rc > 0) pts = imrRedondear(pts, rc);
+              if (rc > 0 || l.cerrada) { for (let i = 0; i < pts.length; i++) { const p1 = pts[i], p2 = pts[(i + 1) % pts.length]; segs.push([p1[0], p1[1], p2[0], p2[1], l.t]); } }
+              else for (const [a, b] of l.segs) { const p1 = P(a), p2 = P(b); segs.push([p1[0], p1[1], p2[0], p2[1], l.t]); }
+            }
+            q = imrPropLinea(segs, cerr && fo.lineas.length === 1); fuente = `línea media de ${f._lib}`;
+          } else if (fo.solidos.length) {
+            const sg = fo.solidos[0].segs, pts = sg.map(s => P(s[0]));
+            q = imrPropPoligono(pts); fuente = `sólido de ${f._lib} (J ${q.Jfuente})`;
+          } else throw new Error(`${f._lib} sin forma reconocible`);
+          const c = (q.Ixx + q.Iyy) / 2, r = Math.hypot((q.Ixx - q.Iyy) / 2, q.Ixy);
+          let ang = 0, I33 = q.Ixx, I22 = q.Iyy;
+          if (Math.abs(q.Ixy) > 1e-6 * (q.Ixx + q.Iyy)) { ang = 0.5 * Math.atan2(-2 * q.Ixy, q.Ixx - q.Iyy); I33 = c + r; I22 = c - r; }
+          p = { A: Atab > 0 ? Atab : q.A * u2, I33: I33 * u4, I22: I22 * u4, J: q.J * u4, ang };
+        }
+        const f2 = imrNum(f, 'Fac2'), f3 = imrNum(f, 'Fac3');
+        p.As2 = p.A / (f2 > 0 ? f2 : 1.2); p.As3 = p.A / (f3 > 0 ? f3 : 1.2);
+        if (!(p.A > 0 && p.I33 > 0 && p.I22 > 0 && p.J > 0)) throw new Error('propiedades no válidas');
+        p.fuente = fuente; p.lib = f._lib;
+        out[nombre] = p;
+      } catch (e) { out[nombre] = { error: e.message || String(e), lib: f._lib }; }
+    }
+  }
+  return out;
+}
+
+/* Ejes locales de RAM: 1 de N1 a N2; barra no vertical: 2 = proyección de +Y;
+   barra vertical: 3 = +Z global. Luego rotación β en torno al eje 1. */
+function imrEjes(p1, p2, rotDeg) {
+  let e1 = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+  const L = Math.hypot(...e1); e1 = e1.map(v => v / L);
+  const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const nz = a => { const n = Math.hypot(...a); return a.map(v => v / n); };
+  let e2;
+  if (Math.abs(Math.abs(e1[1]) - 1) < 1e-6) e2 = nz(cr([0, 0, 1], e1));
+  else e2 = nz([-e1[1] * e1[0], 1 - e1[1] * e1[1], -e1[1] * e1[2]]);
+  const e3 = cr(e1, e2), t = rotDeg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+  const e2r = [0, 1, 2].map(i => c * e2[i] + s * e3[i]);
+  return { L, R: [e1, e2r, cr(e1, e2r)] };
+}
+
+function imrKlocal(E, G, s, L) {
+  const k = Array.from({ length: 12 }, () => new Float64Array(12));
+  const ea = E * s.A / L; k[0][0] = k[6][6] = ea; k[0][6] = k[6][0] = -ea;
+  const gj = G * s.J / L; k[3][3] = k[9][9] = gj; k[3][9] = k[9][3] = -gj;
+  const blk = (I, As, iv, it, sg) => {
+    const ph = (As > 0 && isFinite(As)) ? 12 * E * I / (G * As * L * L) : 0;
+    const c = E * I / (L ** 3 * (1 + ph)), a = 12 * c, b = 6 * L * c * sg, d4 = (4 + ph) * L * L * c, d2 = (2 - ph) * L * L * c;
+    const id = [iv, it, iv + 6, it + 6], m = [[a, b, -a, b], [b, d4, -b, d2], [-a, -b, a, -b], [b, d2, -b, d4]];
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) k[id[i]][id[j]] += m[i][j];
+  };
+  blk(s.I33, s.As2, 1, 5, 1);
+  blk(s.I22, s.As3, 2, 4, -1);
+  return k;
+}
+/* k global de un elemento con excentricidades rígidas oi, oj (u_extremo = u_nudo + θ × o) */
+function imrKglobal(kl, R, oi, oj) {
+  const T = Array.from({ length: 12 }, () => new Float64Array(12));
+  for (let b = 0; b < 4; b++) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) T[3 * b + i][3 * b + j] = R[i][j];
+  const H = Array.from({ length: 12 }, (_, i) => { const r = new Float64Array(12); r[i] = 1; return r; });
+  [[0, oi], [6, oj]].forEach(([b, o]) => {
+    if (!o) return; const [ox, oy, oz] = o;
+    const S = [[0, oz, -oy], [-oz, 0, ox], [oy, -ox, 0]];
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) H[b + i][b + 3 + j] = S[i][j];
+  });
+  const mul = (A, B) => A.map(r => { const o = new Float64Array(12); for (let k = 0; k < 12; k++) { const v = r[k]; if (v) for (let j = 0; j < 12; j++) o[j] += v * B[k][j]; } return o; });
+  const tr = A => Array.from({ length: 12 }, (_, j) => Float64Array.from(A, r => r[j]));
+  const TH = mul(T, H);
+  return { kg: mul(tr(TH), mul(kl, TH)), TH };
+}
+
+/* Lee el modelo completo desde los archivos del .zip */
+function imrModelo(archivos, nombreEtz) {
+  const kEtz = Object.keys(archivos).find(n => /\.etz$/i.test(n));
+  if (!kEtz) throw new Error('El .zip no contiene un archivo .etz.');
+  const m = fmpEtzLeer(archivos[kEtz], true), c = m.campos;
+  const fL = { m: 1, cm: 0.01, mm: 0.001, ft: 0.3048, in: 0.0254 }[(m.unidades.split('-')[1] || 'm').toLowerCase()];
+  const fF = { ton: 1, t: 1, kg: 1e-3, kip: 0.45359237, kn: 0.1019716, n: 1.019716e-4, lb: 4.5359237e-4 }[(m.unidades.split('-')[0] || 'ton').toLowerCase()];
+  const nB = m.barras.length;
+  const arr = k => { const a = c['ModelData1/Members/' + k + '/Values'] || []; return Array.from({ length: nB }, (_, i) => +a[i] || 0); };
+  const rot = arr('VigasRotacion'), c1 = arr('VigasCacho1y'), c2 = arr('VigasCacho2y'), ids = arr('VigasID');
+  m.barras.forEach((b, i) => { b.rot = rot[i]; b.o1 = c1[i] * fL; b.o2 = c2[i] * fL; b.id = ids[i] || i + 1; b.k = i; });
+  m.fL = fL; m.fF = fF; m.archivo = nombreEtz || kEtz;
+  m.secProp = imrSecciones(archivos);
+  m.matProp = imrMateriales(archivos);
+  // campos que el cálculo no considera (liberaciones, resortes, etc.) → aviso
+  m.avisos = [];
+  for (const [k, v] of Object.entries(c)) {
+    if (!/^ModelData1\//.test(k) || !Array.isArray(v)) continue;
+    if (/Libera|Release|Artic|Resorte|Spring|Hinge|Rotul|Elastic/i.test(k) && v.some(x => x && x !== 0 && x !== '')) m.avisos.push(k.replace(/^ModelData1\//, '').replace(/\/Values$/, ''));
+  }
+  const rs = Object.keys(c).filter(k => /^ModelData1\/Nodes\/NudosRestric[1-6]\/Values$/.test(k));
+  m.nudos.forEach(n => { n.restr = n.restr.map(r => +r === 1 ? 1 : (+r ? 2 : 0)); });   // 2 = valor no binario (resorte): aviso
+  if (m.nudos.some(n => n.restr.includes(2))) m.avisos.push('restricciones de nudo no binarias (posibles resortes)');
+  if (c['ModelProperties1/DisableShearDeformations']) m.sinCorte = true;
+  return m;
+}
+
+/* Arma la malla de elementos (nudos intermedios, cruces, excentricidades) */
+function imrMalla(m, extra) {
+  const P = m.nudos.map(n => [n.x, n.y, n.z]);
+  const restr = m.nudos.map(n => n.restr.slice());
+  const errores = [];
+  let els = [], rig = [];
+  const v = (a, b) => [b[0] - a[0], b[1] - a[1], b[2] - a[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const buscar = p => { for (let q = 0; q < P.length; q++) if (dist(P[q], p) < IMR_TOL) return q; return -1; };
+  for (const b of m.barras) {
+    const i = b.n1 - 1, j = b.n2 - 1;
+    if (!(i >= 0 && j >= 0 && i < P.length && j < P.length)) { errores.push(`barra ${b.id}: nudos inexistentes`); continue; }
+    const s = m.secProp[String(b.secc).toUpperCase()], mt = m.matProp[String(b.mat).toUpperCase()];
+    if (!s || s.error) { errores.push(`barra ${b.id} (${b.secc}): ${s ? s.error : 'sección no encontrada en los .sec del .zip'}`); continue; }
+    if (!mt || mt.error) { errores.push(`barra ${b.id} (${b.mat}): ${mt ? mt.error : 'material no encontrado en los .mat del .zip'}`); continue; }
+    const e = { i, j, oi: b.o1 ? [0, b.o1, 0] : null, oj: b.o2 ? [0, b.o2, 0] : null, b };
+    // extremo excéntrico que cae sobre otro nudo: se une a ese nudo con un enlace rígido
+    for (const [end, o] of [['i', e.oi], ['j', e.oj]]) if (o) {
+      const p = P[e[end]].map((x, t) => x + o[t]), q = buscar(p);
+      if (q >= 0 && q !== e[end]) rig.push([e[end], q]);
+    }
+    els.push(e);
+  }
+  const ext = e => { const A = P[e.i].map((x, t) => x + (e.oi ? e.oi[t] : 0)), B = P[e.j].map((x, t) => x + (e.oj ? e.oj[t] : 0)); return [A, B]; };
+  const partir = (e, q) => [{ i: e.i, j: q, oi: e.oi, oj: null, b: e.b }, { i: q, j: e.j, oi: null, oj: e.oj, b: e.b }];
+  // punto de impacto sobre una barra (id de barra + distancia desde N1)
+  let nImp = -1;
+  if (extra && extra.barra != null) {
+    const ix = els.findIndex(e => e.b.id === extra.barra);
+    if (ix < 0) throw new Error(`No existe la barra ${extra.barra} en el modelo.`);
+    const e = els[ix], [A, B] = ext(e), L = dist(A, B), x = extra.dist;
+    if (!(x > IMR_TOL && x < L - IMR_TOL)) throw new Error(`La distancia debe estar entre 0 y ${L.toFixed(3)} m (largo de la barra ${extra.barra}). Para un extremo, elija el nudo.`);
+    const p = A.map((a, t) => a + (B[t] - a) * x / L), q0 = buscar(p);
+    if (q0 >= 0) nImp = q0; else { nImp = P.length; P.push(p); restr.push([0, 0, 0, 0, 0, 0]); }
+  }
+  // nudos intermedios sobre barras
+  let cambio = true;
+  while (cambio) {
+    cambio = false;
+    for (let x = 0; x < els.length; x++) {
+      const e = els[x], [A, B] = ext(e), L = dist(A, B), u = v(A, B).map(t => t / L);
+      let best = null;
+      for (let q = 0; q < P.length; q++) {
+        if (q === e.i || q === e.j) continue;
+        const w = v(A, P[q]), t = dot(w, u);
+        if (t <= IMR_TOL || t >= L - IMR_TOL) continue;
+        if (Math.hypot(w[0] - u[0] * t, w[1] - u[1] * t, w[2] - u[2] * t) < IMR_TOL && (!best || t < best[0])) best = [t, q];
+      }
+      if (best) { els.splice(x, 1, ...partir(e, best[1])); cambio = true; break; }
+    }
+  }
+  // cruces entre barras
+  cambio = true;
+  while (cambio) {
+    cambio = false;
+    fuera: for (let a = 0; a < els.length; a++) for (let b = a + 1; b < els.length; b++) {
+      const ea = els[a], eb = els[b];
+      if (new Set([ea.i, ea.j, eb.i, eb.j]).size < 4) continue;
+      const [A1, A2] = ext(ea), [B1, B2] = ext(eb), d1 = v(A1, A2), d2 = v(B1, B2), r = v(B1, A1);
+      const aa = dot(d1, d1), ee = dot(d2, d2), f = dot(d2, r), cc = dot(d1, r), bb = dot(d1, d2), den = aa * ee - bb * bb;
+      if (den < 1e-12 * aa * ee) continue;
+      const s = (bb * f - cc * ee) / den, t = (aa * f - bb * cc) / den, La = Math.sqrt(aa), Lb = Math.sqrt(ee);
+      if (!(s > IMR_TOL / La && s < 1 - IMR_TOL / La && t > IMR_TOL / Lb && t < 1 - IMR_TOL / Lb)) continue;
+      const pa = A1.map((x, k) => x + s * d1[k]), pb = B1.map((x, k) => x + t * d2[k]);
+      if (dist(pa, pb) > IMR_TOL) continue;
+      const q = P.length; P.push(pa.map((x, k) => (x + pb[k]) / 2)); restr.push([0, 0, 0, 0, 0, 0]);
+      els = els.filter((_, k) => k !== a && k !== b).concat(partir(ea, q), partir(eb, q));
+      cambio = true; break fuera;
+    }
+  }
+  return { P, restr, els, rig, errores, nImp };
+}
+
+/* Banda: ordenamiento Cuthill-McKee inverso por nudo y Cholesky en banda */
+function imrResolver(m, malla, cargas) {
+  const { P, restr, els, rig } = malla, nN = P.length;
+  const ady = Array.from({ length: nN }, () => new Set());
+  const pares = els.map(e => [e.i, e.j]).concat(rig);
+  for (const [a, b] of pares) { ady[a].add(b); ady[b].add(a); }
+  // RCM
+  const orden = [], visto = new Uint8Array(nN);
+  const grado = i => ady[i].size;
+  while (orden.length < nN) {
+    let s = -1; for (let i = 0; i < nN; i++) if (!visto[i] && (s < 0 || grado(i) < grado(s))) s = i;
+    const cola = [s]; visto[s] = 1;
+    while (cola.length) { const x = cola.shift(); orden.push(x); [...ady[x]].filter(y => !visto[y]).sort((p, q) => grado(p) - grado(q)).forEach(y => { visto[y] = 1; cola.push(y); }); }
+  }
+  orden.reverse();
+  const pos = new Int32Array(nN); orden.forEach((n, k) => { pos[n] = k; });
+  // matrices de elemento
+  const elk = [];
+  let kmax = 0;
+  for (const e of els) {
+    const mt = m.matProp[String(e.b.mat).toUpperCase()], s0 = m.secProp[String(e.b.secc).toUpperCase()];
+    const s = Object.assign({}, s0); if (mt.ftor !== 1) s.J *= mt.ftor;
+    if (m.sinCorte) { s.As2 = Infinity; s.As3 = Infinity; }
+    const A = P[e.i].map((x, t) => x + (e.oi ? e.oi[t] : 0)), B = P[e.j].map((x, t) => x + (e.oj ? e.oj[t] : 0));
+    const { L, R } = imrEjes(A, B, (e.b.rot || 0) - s.ang * 180 / Math.PI);
+    const G = mt.E / (2 * (1 + mt.nu));
+    const kl = imrKlocal(mt.E, G, s, L), { kg, TH } = imrKglobal(kl, R, e.oi, e.oj);
+    elk.push({ a: e.i, b: e.j, kg, kl, TH, e });
+    for (let d = 0; d < 12; d++) kmax = Math.max(kmax, kg[d][d]);
+  }
+  for (const [a, b] of rig) {
+    if (a === b) continue;
+    const { L, R } = imrEjes(P[a], P[b], 0), Er = kmax * 1e4 * L ** 3;
+    const kl = imrKlocal(Er, Er, { A: 1, I33: 1, I22: 1, J: 1, As2: Infinity, As3: Infinity }, L);
+    elk.push({ a, b, kg: imrKglobal(kl, R, null, null).kg, rigido: true });
+  }
+  // GDL
+  const diag = new Float64Array(6 * nN);
+  for (const q of elk) for (let d = 0; d < 6; d++) { diag[6 * q.a + d] += q.kg[d][d]; diag[6 * q.b + d] += q.kg[6 + d][6 + d]; }
+  const eq = new Int32Array(6 * nN).fill(-1); let neq = 0;
+  for (const n of orden) for (let d = 0; d < 6; d++) if (!restr[n][d] && diag[6 * n + d] > 0) eq[6 * n + d] = neq++;
+  let bw = 0;
+  for (const q of elk) { const g = [...Array(6).keys()].map(d => eq[6 * q.a + d]).concat([...Array(6).keys()].map(d => eq[6 * q.b + d])).filter(x => x >= 0); if (g.length) bw = Math.max(bw, Math.max(...g) - Math.min(...g)); }
+  const W = bw + 1, K = new Float64Array(neq * W);   // K[i*W + (j-i)], j ≥ i
+  for (const q of elk) {
+    const g = [...Array(6).keys()].map(d => eq[6 * q.a + d]).concat([...Array(6).keys()].map(d => eq[6 * q.b + d]));
+    for (let r = 0; r < 12; r++) { const i = g[r]; if (i < 0) continue; for (let s = 0; s < 12; s++) { const j = g[s]; if (j < i) continue; K[i * W + j - i] += q.kg[r][s]; } }
+  }
+  // Cholesky en banda (L·Lᵀ, se guarda Lᵀ en la misma banda)
+  for (let i = 0; i < neq; i++) {
+    let s = K[i * W];
+    for (let k = Math.max(0, i - bw); k < i; k++) { const v = K[k * W + i - k]; s -= v * v; }
+    if (!(s > 1e-12 * Math.max(1, Math.abs(K[i * W])))) {
+      let nodo = -1, gdl = -1; for (let x = 0; x < 6 * nN; x++) if (eq[x] === i) { nodo = Math.floor(x / 6); gdl = x % 6; }
+      const err = new Error(`La matriz de rigidez no es definida positiva: el modelo es inestable en el nudo ${nodo < m.nudos.length ? m.nudos[nodo].id : '(interno)'}, ${['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'][gdl]}.`);
+      err.inestable = true; throw err;
+    }
+    const d = Math.sqrt(s); K[i * W] = d;
+    for (let j = i + 1; j <= Math.min(neq - 1, i + bw); j++) {
+      let t = K[i * W + j - i];
+      for (let k = Math.max(0, j - bw); k < i; k++) t -= K[k * W + i - k] * K[k * W + j - k];
+      K[i * W + j - i] = t / d;
+    }
+  }
+  const resolver = F => {   // F: Float64Array(6·nN) → u(6·nN)
+    const y = new Float64Array(neq);
+    for (let x = 0; x < 6 * nN; x++) if (eq[x] >= 0) y[eq[x]] += F[x];
+    for (let i = 0; i < neq; i++) { let s = y[i]; for (let k = Math.max(0, i - bw); k < i; k++) s -= K[k * W + i - k] * y[k]; y[i] = s / K[i * W]; }
+    for (let i = neq - 1; i >= 0; i--) { let s = y[i]; for (let j = i + 1; j <= Math.min(neq - 1, i + bw); j++) s -= K[i * W + j - i] * y[j]; y[i] = s / K[i * W]; }
+    const u = new Float64Array(6 * nN); for (let x = 0; x < 6 * nN; x++) if (eq[x] >= 0) u[x] = y[eq[x]];
+    return u;
+  };
+  return { resolver, neq, bw, elk };
+}
+
+/* Validación: fuerzas de extremo de cada barra con los desplazamientos que
+   RAM guardó en el .etz, comparadas con las fuerzas de extremo de RAM, en las
+   barras sin carga en el estado (extremos en equilibrio) y no subdivididas. */
+function imrValidar(m, malla, sol) {
+  const c = m.campos, est = m.estados || [];
+  const nN = m.nudos.length, res = [];
+  for (let ce = 0; ce < est.length; ce++) {
+    const D = [1, 2, 3, 4, 5, 6].map(k => c[`ModelResults1/Nodes/NudosDisp${k}/${ce}`]);
+    const A = Array.from({ length: 12 }, (_, k) => c[`ModelResults1/Members/VigasA${k + 1}/${ce}`]);
+    if (D.some(x => !Array.isArray(x)) || A.some(x => !Array.isArray(x))) continue;
+    const cnt = {}; malla.els.forEach(e => { cnt[e.b.k] = (cnt[e.b.k] || 0) + 1; });
+    const filas = [];
+    for (const q of sol.elk) {
+      if (q.rigido || cnt[q.e.b.k] !== 1) continue;
+      const k = q.e.b.k, sp = m.secProp[String(q.e.b.secc).toUpperCase()];
+      if (Math.max(sp.I33, sp.I22) > 10) continue;   // barras «rígidas» (I > 10 m⁴): k·u amplifica el redondeo de RAM
+      if (q.a >= nN || q.b >= nN) continue;
+      const fr = A.map(a => (+a[k] || 0) * m.fF);
+      const mF = Math.max(...fr.slice(0, 3).concat(fr.slice(6, 9)).map(Math.abs));
+      const mx = Math.max(...fr.map(Math.abs));
+      if (!(mx > 1e-6)) continue;
+      // barra sin carga: fuerzas de extremo en equilibrio
+      if ([0, 1, 2].some(t => Math.abs(fr[t] + fr[t + 6]) > 1e-4 * Math.max(mF, 1e-3))) continue;
+      const ug = new Float64Array(12);
+      for (let t = 0; t < 6; t++) { const f = t < 3 ? m.fL : 1; ug[t] = (+D[t][q.a] || 0) * f; ug[6 + t] = (+D[t][q.b] || 0) * f; }
+      const ul = q.TH.map(r => r.reduce((s, v, j) => s + v * ug[j], 0));
+      const fl = q.kl.map(r => r.reduce((s, v, j) => s + v * ul[j], 0));
+      // escala: fuerzas en tf y momentos en tf·m con la longitud del elemento
+      const err = Math.max(...fl.map((v, t) => Math.abs(v - fr[t]))) / mx;
+      filas.push({ barra: q.e.b.id, secc: q.e.b.secc, err, N: fr[0], M: Math.max(Math.abs(fr[4]), Math.abs(fr[5]), Math.abs(fr[10]), Math.abs(fr[11])) });
+    }
+    res.push({ estado: est[ce], filas });
+  }
+  return res;
+}
+
+/* Rigidez del punto y fuerza de impacto */
+function imrPreparar(m, extra) {   // malla y matriz factorizada (se guardan en m._cache por punto de impacto)
+  const clave = extra ? `b${extra.barra}@${extra.dist}` : 'n';
+  m._cache = m._cache || {};
+  if (m._cache[clave]) return m._cache[clave];
+  const malla = imrMalla(m, extra);
+  if (malla.errores.length) { const e = new Error('No se pudo armar el modelo: ' + malla.errores.slice(0, 6).join('; ') + (malla.errores.length > 6 ? ` (y ${malla.errores.length - 6} más)` : '')); e.lista = malla.errores; throw e; }
+  const sol = imrResolver(m, malla);
+  const keys = Object.keys(m._cache); if (keys.length > 6) delete m._cache[keys.find(k => k !== 'n')];
+  return (m._cache[clave] = { malla, sol });
+}
+function imrCalcular(m, o) {
+  // o: { modo, nudo (id) | barra (id) + dist, dir: '-Y'..., M kg, H m, Me kg }
+  const { malla, sol } = imrPreparar(m, o.modo === 'barra' ? { barra: o.barra, dist: o.dist } : null);
+  let n = malla.nImp;
+  if (o.modo !== 'barra') { n = m.nudos.findIndex(x => String(x.id) === String(o.nudo)); if (n < 0) throw new Error(`No existe el nudo ${o.nudo} en el modelo.`); }
+  const dir = { X: 0, Y: 1, Z: 2 }[o.dir.slice(-1)], sg = o.dir[0] === '-' ? -1 : 1;
+  if (malla.restr[n][dir]) throw new Error('El punto elegido está restringido en la dirección del impacto (apoyo).');
+  const F = new Float64Array(6 * malla.P.length); F[6 * n + dir] = sg * 1;   // 1 tf
+  const u = sol.resolver(F);
+  const d1 = sg * u[6 * n + dir];   // m por tf, en la dirección del impacto
+  if (!(d1 > 0)) throw new Error('El punto no tiene rigidez definida en esa dirección.');
+  const k = 1 / d1;   // tf/m
+  const W = o.M / 1000;   // tf (masa en kg × g = kgf)
+  const alfa = o.Me > 0 ? o.M / (o.M + o.Me) : 1;
+  const dst = W / k;
+  const Fmax = W + Math.sqrt(W * W + 2 * k * W * o.H * alfa);
+  const dmax = Fmax / k;
+  // desplazamientos de todos los nudos bajo Fmax (para el esquema y el mayor desplazamiento del modelo)
+  let umax = 0, nmax = n;
+  for (let i = 0; i < malla.P.length; i++) { const v = Math.hypot(u[6 * i], u[6 * i + 1], u[6 * i + 2]) * Fmax; if (v > umax) { umax = v; nmax = i; } }
+  const otros = [0, 1, 2].map(t => u[6 * n + t] * Fmax);
+  return { malla, sol, n, k, W, alfa, dst, Fmax, dmax, FA: Fmax / W, v: Math.sqrt(2 * 9.80665 * o.H), u, umax, nmax, otros };
+}
+
+const IMR_REF = [
+  'Gere, J. M. y Goodno, B. J. Mecánica de Materiales, 7ª ed., Cengage, sección 2.8 «Carga de impacto»: δmax = δst + √(δst² + 2·h·δst), con δst = W/k (cuerpo que cae sobre una estructura elástica lineal sin masa, sin rebote).',
+  'Przemieniecki, J. S. Theory of Matrix Structural Analysis, McGraw-Hill, 1968, cap. 5: matriz de rigidez de viga 3D con deformación por corte (Φ = 12·E·I/(G·As·L²)).',
+  'Young, W. C. y Budynas, R. G. Roark’s Formulas for Stress and Strain, 7ª ed., tabla 10.1: rigidez torsional de sección rectangular maciza y de sección cerrada de pared delgada (Bredt).',
+  'Modelo, secciones (.sec y plantillas .leo), materiales (.mat), excentricidades rígidas y desplazamientos: los del .zip de RAM Elements entregado.'
+];
+const IMR_LIM = [
+  'Respuesta elástica lineal de la estructura; el cuerpo no rebota y queda en contacto (choque plástico). Fuerza estática equivalente máxima del sistema de 1 grado de libertad con la rigidez del punto.',
+  'Masa de la estructura despreciada (Me = 0) salvo que se ingrese Me: con Me > 0 la energía transferida se reduce por α = M/(M + Me) (conservación de la cantidad de movimiento). Me = 0 da la mayor fuerza (lado seguro).',
+  'La rigidez del punto es la del modelo RAM completo (todas las barras y apoyos), en la dirección del impacto; no incluye la flexibilidad local del contacto ni la del cuerpo que cae.',
+  'No se consideran liberaciones de extremo, resortes ni elementos de área; si el modelo los tiene, la planilla lo avisa.',
+  'Verifique la resistencia de los elementos con Fmax en RAM (carga puntual en el mismo punto y dirección), con las combinaciones que correspondan.'
+];
 
 function renderImpactoCaida(container) {
   const N = (v, d) => (typeof v === 'number' && isFinite(v)) ? v.toLocaleString('es-CL', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—';
   const fld = (id, lab, val, extra) => `<div class="field"><label>${lab}</label><input type="text" inputmode="decimal" id="${id}" value="${val}"${extra || ''}></div>`;
   container.innerHTML = `
-    <style>[id^="im_"] table.results th{white-space:nowrap;text-transform:none}</style>
+    <style>[id^="imr_"] table.results th{white-space:nowrap;text-transform:none} #imr_esq svg{width:100%;height:auto;max-height:420px}</style>
     <div class="calc-head">
-      <h1>Impacto de Cuerpo en Caída Libre — Método Energético</h1>
-      <div class="sub">Fuerza equivalente de impacto de un cuerpo que cae libremente sobre una estructura, partiendo de una deformación máxima admisible en el punto de impacto (la rigidez es resultado). Modelos elástico lineal, rígido perfectamente plástico y elastoplástico perfecto; verificación con la rigidez real del modelo (RAM Elements u otro).</div>
+      <h1>Impacto de Cuerpo en Caída Libre sobre el Modelo RAM</h1>
+      <div class="sub">Fuerza de impacto de un cuerpo de masa M que cae desde una altura H sobre un punto de la estructura. La rigidez del punto se calcula con el modelo RAM Elements completo (.zip), con un análisis matricial 3D que reproduce el de RAM y se valida contra los resultados guardados en el mismo archivo.</div>
     </div>
     <div class="panel">
-      <h3>1 · Datos de entrada</h3>
+      <h3>1 · Modelo RAM Elements</h3>
       <div class="field-grid">
-        ${fld('im_m', 'm — masa del cuerpo que impacta [kg]', '100')}
-        ${fld('im_h', 'h — altura de caída libre hasta el contacto [m]', '2')}
-        ${fld('im_g', 'g — aceleración de gravedad [m/s²]', '9.81')}
-        <div class="field"><label>Forma de fijar la deformación admisible</label><select id="im_modo"><option value="dir">Directa [mm]</option><option value="Ln">Relación L/n</option></select></div>
-        ${fld('im_ddir', 'δdir — deformación admisible directa [mm]', '50')}
-        ${fld('im_L', 'L — luz característica de la estructura [mm]', '6000')}
-        ${fld('im_n', 'n — denominador de la relación L/n [–]', '120')}
-        ${fld('im_R', 'Rmax — resistencia de diseño disponible en el punto de impacto [tf]', '10')}
-        ${fld('im_Fy', 'Fy — fuerza de fluencia en el punto de impacto [tf]', '6')}
-        ${fld('im_dy', 'δy — deformación de fluencia en el punto de impacto [mm]', '15')}
-        ${fld('im_mu', 'μdisp — ductilidad disponible δu/δy [–] (opcional)', '')}
+        <div class="field" style="grid-column:1/-1"><label>Archivo .zip del modelo RAM Elements (debe incluir el .etz y sus .sec, .leo y .mat)</label><input type="file" id="imr_file" accept=".zip" style="width:100%;max-width:none;min-width:0;font-size:.85rem;box-sizing:border-box"></div>
       </div>
-      <div id="im_dadm" class="note"></div>
-      <details style="margin-top:.4rem"><summary>Masa del elemento (opcional) y alternativas de β</summary>
-        <div class="field-grid">
-          ${fld('im_beta', 'β — coeficiente de masa equivalente [–]', '0')}
-          ${fld('im_Ms', 'Ms — masa total del elemento [kg]', '0')}
-        </div>
-        <p class="note"><b>β = 0</b>: sin reducción, lado seguro. <b>β = 17/35 = 0,486</b>: viga simplemente apoyada con impacto al centro. <b>β = 33/140 = 0,236</b>: voladizo con impacto en el extremo. Ambos valores salen del método de Rayleigh con la deformada estática (Craig y Kurdila, 2006). Con β·Ms > 0 la energía cinética transferida se reduce por α = m/(m + Me) (choque plástico, conservación de la cantidad de movimiento).</p>
-      </details>
-      <details style="margin-top:.4rem"><summary>¿Cómo elegir δadm y qué modelo usar?</summary>
-        <p class="note"><b>δadm</b> es un criterio del proyectista (holguras, funcionamiento, daño aceptable); la planilla no impone un límite normativo. <b>Modelo 1 (elástico)</b>: la estructura recupera su forma; da la mayor fuerza. <b>Modelo 2 (rígido-plástico)</b>: toda δadm es deformación permanente; da la menor fuerza (la mitad del elástico). <b>Modelo 3 (elastoplástico)</b>: tramo elástico hasta δy y luego fluencia; es el más realista si el elemento tiene ductilidad y conexiones capaces.</p>
-      </details>
+      <div id="imr_msg" class="note"></div>
+      <div id="imr_modelo"></div>
     </div>
-    <div class="panel"><h3>Esquema</h3><div id="im_esqBox"></div></div>
-    <div class="panel" data-resumen="force"><h3>2 · Cálculos preliminares</h3><div id="im_pre"></div></div>
-    <div class="panel" data-resumen="force"><h3>3 · Fuerza de impacto según modelo de comportamiento</h3><div id="im_mod"></div></div>
     <div class="panel">
-      <h3>4 · Verificación con rigidez real (resultados del modelo estructural)</h3>
+      <h3>2 · Punto de impacto y cuerpo que cae</h3>
       <div class="field-grid">
-        ${fld('im_Pref', 'Pref — carga estática de referencia en el punto de impacto [tf]', '')}
-        ${fld('im_dref', 'δref — desplazamiento del punto de impacto bajo Pref [mm]', '')}
-        ${fld('im_tol', 'Tolerancia de coherencia Fy/δy vs k real [%] (criterio del proyectista)', '10')}
+        <div class="field"><label>¿Dónde se aplica el impacto?</label><select id="imr_modo"><option value="nudo">En un nudo del modelo</option><option value="barra">En un punto de una barra</option></select></div>
+        <div class="field imr-nudo"><label>Nudo de impacto (N° de nudo en RAM)</label><input type="text" inputmode="numeric" id="imr_nudo" value="" list="imr_nudos"><datalist id="imr_nudos"></datalist></div>
+        <div class="field imr-barra" hidden><label>Barra de impacto (N° de barra en RAM)</label><input type="text" inputmode="numeric" id="imr_barra" value=""></div>
+        ${fld('imr_dist', 'Distancia desde el nudo inicial de la barra [m]', '', ' class="imr-barra-in"')}
+        <div class="field"><label>Dirección del impacto</label><select id="imr_dir"><option value="-Y">Vertical hacia abajo (−Y)</option><option value="+Y">Vertical hacia arriba (+Y)</option><option value="+X">Horizontal +X</option><option value="-X">Horizontal −X</option><option value="+Z">Horizontal +Z</option><option value="-Z">Horizontal −Z</option></select></div>
+        ${fld('imr_M', 'M — masa del cuerpo que cae [kg]', '')}
+        ${fld('imr_H', 'H — altura de caída hasta el contacto [m]', '')}
+        ${fld('imr_Me', 'Me — masa de la estructura que participa en el choque [kg] (0 = lado seguro)', '0')}
       </div>
-      <p class="note">Aplique Pref en el modelo (RAM Elements u otro) en el punto y dirección del impacto y lea δref. Sin estos datos el resultado queda PENDIENTE: el cumplimiento no se declara solo con la fuerza calculada para δadm.</p>
-      <div id="im_ver"></div>
     </div>
-    <div class="panel" data-resumen="force"><h3>5 · Cálculo inverso</h3><div id="im_inv"></div></div>
-    <div class="panel" data-resumen="skip">
-      <h3>6 · Análisis paramétrico y gráficos</h3>
-      <div class="field-grid">
-        <div class="field"><label>Modelo para la matriz y los gráficos 2 y 3</label><select id="im_sel"><option value="el">Elástico</option><option value="pl">Rígido-plástico</option><option value="ep">Elastoplástico</option></select></div>
-        ${fld('im_hmin', 'Altura mínima de la matriz [m]', '0.5')}
-        ${fld('im_hmax', 'Altura máxima de la matriz y del gráfico 2 [m]', '10')}
-        ${fld('im_dl', 'Deformaciones de la matriz [mm] (separadas por ;)', '5; 10; 20; 30; 50; 75; 100; 150; 200', ' style="min-width:17rem"')}
-        ${fld('im_dg', 'Deformaciones de los gráficos 2 y 3 [mm]', '5; 10; 20; 50; 100; 200', ' style="min-width:17rem"')}
-        ${fld('im_mmin', 'Masa mínima del gráfico 3 [kg]', '10')}
-        ${fld('im_mmax', 'Masa máxima del gráfico 3 [kg]', '1000')}
-        ${fld('im_g1a', 'Gráfico 1: δ mínima [mm]', '5')}
-        ${fld('im_g1b', 'Gráfico 1: δ máxima [mm]', '200')}
-      </div>
-      <div id="im_mat"></div>
-      <div id="im_graf"></div>
-    </div>
-    <div class="panel" data-resumen="skip"><h3>7 · Ejemplo de validación y autochequeos</h3><div id="im_val"></div></div>
-    <div class="panel" data-resumen="skip"><h3>8 · Hipótesis, limitaciones y referencias</h3>
-      <ul class="note">${IM_LIM.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
-      <ul class="note">${IM_REF.map(t => `<li>${esc(t)}</li>`).join('')}<li>Las ecuaciones de los modelos 1–3 son aplicación directa de la conservación de la energía; no se atribuyen a ninguna norma.</li></ul>
-      <p class="note">Planilla Excel equivalente (una hoja, fórmulas visibles, gráficos dinámicos): <a href="planillas/Impacto_Caida_Libre.xlsx" download>Impacto_Caida_Libre.xlsx</a></p></div>
-    <div id="printSheetCompleto"></div><div id="printSheetResumen"></div>`;
+    <div class="panel"><h3>Esquema</h3><div id="imr_esq"><p class="note">Cargue el modelo para ver el esquema.</p></div></div>
+    <div class="panel" data-resumen="force"><h3>3 · Resultados</h3><div id="imr_res"><p class="note">Cargue el modelo e indique el punto de impacto, M y H.</p></div></div>
+    <div class="panel" data-resumen="force"><h3>4 · Validación del cálculo contra RAM</h3><div id="imr_val"><p class="note">Se completa al cargar el modelo.</p></div></div>
+    <div class="panel" data-resumen="skip"><h3>5 · Hipótesis, limitaciones y referencias</h3>
+      <ul class="note">${IMR_LIM.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
+      <ul class="note">${IMR_REF.map(t => `<li>${esc(t)}</li>`).join('')}</ul>
+    </div>`;
+  const $ = id => document.getElementById(id);
+  const num = id => { const v = parseFloat(String($(id).value).replace(',', '.')); return isFinite(v) ? v : NaN; };
+  let modelo = window.IMR_MODELO || null, valid = null;
+  window.IMR_LAST = null;
 
-  const num = id => { const t = String(document.getElementById(id).value || '').trim().replace(',', '.'); return t === '' ? NaN : parseFloat(t); };
-  const lista = id => String(document.getElementById(id).value || '').split(/[;\s]+/).map(x => parseFloat(x.replace(',', '.'))).filter(x => isFinite(x) && x > 0);
-  const val = id => document.getElementById(id).value;
-  const tf = kN => N(kN / IM_GN, 3), chip = t => {
-    const c = /^CUMPLE/.test(t) ? 'ok' : /NO CUMPLE/.test(t) ? 'bad' : /NO APLICA/.test(t) ? '' : 'warn';
-    return `<span class="chip ${c}">${esc(t === 'PENDIENTE' ? 'PENDIENTE DE VERIFICACIÓN' : t)}</span>`;
-  };
+  async function cargar(file) {
+    $('imr_msg').textContent = 'Leyendo ' + file.name + '…';
+    try {
+      const buf = await file.arrayBuffer();
+      const archivos = await fmpUnzip(buf);
+      modelo = imrModelo(archivos, file.name);
+      modelo.zip = file.name;
+      window.IMR_MODELO = modelo; valid = null;
+      mostrarModelo();
+      recalc();
+    } catch (e) { modelo = null; window.IMR_MODELO = null; $('imr_msg').innerHTML = `<span class="chip bad">ERROR</span> ${esc((e && e.message) || String(e))}`; $('imr_modelo').innerHTML = ''; recalc(); }
+  }
+
+  function mostrarModelo() {
+    if (!modelo) return;
+    const m = modelo;
+    $('imr_msg').innerHTML = `<b>${esc(m.zip)}</b> · ${esc(m.archivo)} · unidades ${esc(m.unidades)} · ${m.nudos.length} nudos · ${m.barras.length} barras · estados: ${esc((m.estados || []).join(', '))}`;
+    $('imr_nudos').innerHTML = m.nudos.filter(n => !n.restr.some(Boolean)).map(n => `<option value="${n.id}">`).join('');
+    const usadas = new Set(m.barras.map(b => String(b.secc).toUpperCase()));
+    const filas = Object.entries(m.secProp).filter(([k]) => usadas.has(k)).map(([k, s]) => s.error
+      ? `<tr><td>${esc(k)}</td><td colspan="6"><span class="chip bad">ERROR</span> ${esc(s.error)}</td></tr>`
+      : `<tr><td>${esc(k)}</td><td>${esc(s.fuente)}</td><td class="num">${N(s.A * 1e4, 2)}</td><td class="num">${N(s.I33 * 1e8, 1)}</td><td class="num">${N(s.I22 * 1e8, 1)}</td><td class="num">${N(s.J * 1e8, 2)}</td><td class="num">${N(s.ang * 180 / Math.PI, 1)}</td></tr>`);
+    const faltan = [...usadas].filter(k => !m.secProp[k]);
+    const mats = [...new Set(m.barras.map(b => String(b.mat).toUpperCase()))].map(k => { const t = m.matProp[k]; return t ? (t.error ? `${esc(k)}: ${esc(t.error)}` : `${esc(k)}: E = ${N(t.E / 10, 0)} kgf/cm², ν = ${N(t.nu, 2)}${t.ftor !== 1 ? `, torsión × ${N(t.ftor, 2)} (factorTor del .mat)` : ''}`) : `${esc(k)}: no está en los .mat del .zip`; });
+    $('imr_modelo').innerHTML = `<div style="overflow-x:auto"><table class="results" style="margin-top:.5rem"><tr><th>Sección</th><th>Propiedades desde</th><th>A [cm²]</th><th>I33 [cm⁴]</th><th>I22 [cm⁴]</th><th>J [cm⁴]</th><th>θp [°]</th></tr>${filas.join('')}
+      ${faltan.map(k => `<tr><td>${esc(k)}</td><td colspan="6"><span class="chip bad">FALTA</span> no está en los .sec del .zip</td></tr>`).join('')}</table></div>
+      <p class="note">Materiales: ${mats.join(' · ')}.${m.sinCorte ? ' El modelo tiene desactivada la deformación por corte; el cálculo también.' : ''}</p>
+      ${m.avisos.length ? `<p class="note"><span class="chip warn">AVISO</span> El modelo tiene datos que este cálculo no considera: ${esc(m.avisos.join(', '))}. Revise la validación (panel 4).</p>` : ''}`;
+  }
 
   function recalc() {
-    const s = { m: num('im_m'), h: num('im_h'), g: num('im_g'), modo: val('im_modo'), ddir: num('im_ddir'), L: num('im_L'), n: num('im_n'),
-      R: num('im_R'), Fy: num('im_Fy'), dy: num('im_dy'), mudisp: num('im_mu'), beta: num('im_beta'), Ms: num('im_Ms'),
-      Pref: num('im_Pref'), dref: num('im_dref'), tol: num('im_tol') / 100 };
-    const r = calcImpacto(s);
-    window.IM_LAST = { s, r };
-    document.getElementById('im_ddir').closest('.field').style.opacity = s.modo === 'Ln' ? .45 : 1;
-    document.getElementById('im_n').closest('.field').style.opacity = s.modo === 'Ln' ? 1 : .45;
-    if (r.falta.length) {
-      ['im_pre', 'im_mod', 'im_ver', 'im_inv', 'im_mat', 'im_graf', 'im_val'].forEach(id => { document.getElementById(id).innerHTML = `<span class="chip warn">FALTA ${esc(r.falta.join(', '))}</span>`; });
-      document.getElementById('im_dadm').innerHTML = ''; document.getElementById('im_esqBox').innerHTML = '';
-      return;
+    const modo = $('imr_modo').value;
+    container.querySelectorAll('.imr-nudo').forEach(e => { e.hidden = modo !== 'nudo'; });
+    container.querySelectorAll('.imr-barra').forEach(e => { e.hidden = modo !== 'barra'; });
+    const di = $('imr_dist'); if (di) di.closest('.field').hidden = modo !== 'barra';
+    const o = { modo, nudo: $('imr_nudo').value.trim(), barra: parseInt($('imr_barra').value, 10), dist: num('imr_dist'), dir: $('imr_dir').value, M: num('imr_M'), H: num('imr_H'), Me: num('imr_Me') || 0 };
+    const falta = [];
+    if (!modelo) falta.push('modelo RAM (.zip)');
+    if (modo === 'nudo' && !o.nudo) falta.push('nudo de impacto');
+    if (modo === 'barra' && !(o.barra > 0)) falta.push('barra de impacto');
+    if (modo === 'barra' && !(o.dist > 0)) falta.push('distancia en la barra');
+    if (!(o.M > 0)) falta.push('masa M');
+    if (!(o.H >= 0)) falta.push('altura H');
+    if (o.Me < 0) falta.push('Me ≥ 0');
+    let r = null, err = null;
+    if (modelo) {
+      try {
+        if (!falta.length) r = imrCalcular(modelo, o);
+        else r = Object.assign({ soloModelo: true }, imrPreparar(modelo, null));
+        if (!valid) { const b = imrPreparar(modelo, null); valid = imrValidar(modelo, b.malla, b.sol); }
+      } catch (e) { err = (e && e.message) || String(e); r = null; }
     }
-    document.getElementById('im_dadm').innerHTML = `<b>δadm adoptada = ${N(r.dadm, 2)} mm</b>${s.modo === 'Ln' ? ` (L/n = ${N(s.L, 0)}/${N(s.n, 0)})` : ''}. Criterio del proyectista, sin límite normativo impuesto.`;
-    document.getElementById('im_esqBox').innerHTML = svgImpacto(s, r);
-    const row = (l, sym, v, u, f) => `<tr><td>${l}</td><td style="text-align:center"><i>${sym}</i></td><td class="num">${v}</td><td style="text-align:center">${u}</td><td class="note" style="margin:0">${f || ''}</td></tr>`;
-    const th = '<tr><th>Parámetro</th><th>Símb.</th><th>Valor</th><th>Unidad</th><th>Fórmula</th></tr>';
-    document.getElementById('im_pre').innerHTML = `<table class="results">${th}
-      ${row('Peso del cuerpo', 'W', N(r.W / IM_GN, 4) + ' tf = ' + N(r.W, 4), 'tf · kN', 'W = m·g')}
-      ${row('Velocidad antes del impacto', 'v', N(r.v, 3), 'm/s', 'v = √(2·g·h)')}
-      ${row('Energía cinética al contacto', 'Ec', N(r.Ec, 4), 'kJ', 'Ec = m·g·h')}
-      ${row('Energía gravitacional durante la deformación', 'ΔEp', N(r.dEp, 5), 'kJ', 'ΔEp = m·g·δadm')}
-      ${row('Energía total a absorber', 'Et', N(r.Et, 5), 'kJ', 'Et = m·g·(h + δadm)')}
-      ${r.Me > 0 ? row('Masa equivalente del elemento', 'Me', N(r.Me, 1), 'kg', 'Me = β·Ms') + row('Factor de transferencia', 'α', N(r.alfa, 4), '–', 'α = m/(m + Me)') : ''}
-      ${row('<b>Energía de diseño a absorber</b>', 'Ed', '<b>' + N(r.Ed, 5) + '</b>', 'kJ', 'Ed = α·m·g·h + m·g·δadm')}
-      ${row('Altura equivalente', 'he', N(r.he, 4), 'm', 'he = α·h (α = 1 sin masa del elemento)')}</table>
-      <p class="note">1 kJ = 1 kN·m = ${N(1 / IM_GN, 4)} tf·m.</p>`;
-    const M = (t, F) => `<td class="num"><b>${tf(F)}</b></td><td class="num">${N(F, 3)}</td>`;
-    document.getElementById('im_mod').innerHTML = `<table class="results">
-      <tr><th>Modelo</th><th>Fórmula</th><th>F [tf]</th><th>F [kN]</th><th>F/W [–]</th><th>E abs. [kJ]</th></tr>
-      <tr><td><b>1 · Elástico lineal</b></td><td>Fmax = 2·m·g·(1 + he/δadm)</td>${M('', r.F1)}<td class="num">${N(r.FA1, 2)}</td><td class="num">${N(r.E1, 5)}</td></tr>
-      <tr><td><b>2 · Rígido perfectamente plástico</b></td><td>Fp = m·g·(1 + he/δadm)</td>${M('', r.F2)}<td class="num">${N(r.F2 / r.W, 2)}</td><td class="num">${N(r.E2, 5)}</td></tr>
-      <tr><td><b>3 · Elastoplástico perfecto</b> (${r.ep ? 'δadm > δy' : 'δadm ≤ δy: elástico'})</td><td>${r.ep ? 'Fy,req = m·g·(he + δadm)/(δadm − δy/2)' : 'Fy,req = Fmax (modelo 1)'}</td>${M('', r.F3)}<td class="num">${N(r.F3 / r.W, 2)}</td><td class="num">${N(r.Ee + r.Ep, 5)}</td></tr></table>
-      <table class="results" style="margin-top:.5rem">${th}
-      ${row('Factor de amplificación dinámica', 'FA', N(r.FA1, 2), '–', 'FA = Fmax/W (h = 0 ⇒ FA = 2)')}
-      ${row('Rigidez compatible con δadm', 'k', N(r.k1, 2) + ' kN/m = ' + N(r.k1 / IM_GN, 2), 'tf/m', 'k = Fmax/δadm')}
-      ${row('Flexibilidad compatible', 'f', N(r.f1, 5), 'mm/kN', 'f = 1/k')}
-      ${row('Deformación permanente (modelo 2)', 'δres', N(r.dadm, 2), 'mm', 'toda δadm es permanente')}
-      ${row('Deformación elástica / plástica (modelo 3)', 'δe / δp', N(r.de * 1000, 2) + ' / ' + N(r.dp * 1000, 2), 'mm', 'δe = mín(δy, δadm); δp = δadm − δy')}
-      ${row('Deformación residual estimada (modelo 3)', 'δres', N(r.dp * 1000, 2), 'mm', 'descarga con la rigidez inicial')}
-      ${row('Ductilidad requerida (modelo 3)', 'μreq', N(r.mu, 2), '–', 'μ = δadm/δy')}
-      ${row('Energía elástica / plástica (modelo 3)', 'Ee / Ep', N(r.Ee, 4) + ' / ' + N(r.Ep, 4), 'kJ', 'Ee = ½·Fy,req·δe; Ep = Fy,req·δp')}
-      ${row('Energía disipada plásticamente', '%Ep', N(r.pEp * 100, 1), '%', 'Ep/(Ee + Ep)')}
-      ${row('Rigidez implícita en Fy y δy ingresados', 'ky', N(r.ky, 2), 'kN/m', 'ky = Fy/δy')}
-      ${row('<b>Deformación máxima con Fy y δy ingresados</b>', 'δmax', isFinite(r.dmax) ? '<b>' + N(r.dmax * 1000, 2) + '</b>' : esc(r.dmaxTxt), 'mm', r.dmaxEl ? 'elástica: δ = W/ky + √((W/ky)² + 2·W·he/ky)' : 'plástica: δ = (W·he + ½·Fy·δy)/(Fy − W)')}
-      ${row('Ductilidad demandada / deformación residual', 'μdem / δres', N(r.mudem, 2) + ' / ' + N(r.dres * 1000, 2), '– / mm', 'μdem = δmax/δy')}</table>
-      <p class="note">Fmax es la fuerza dinámica equivalente (carga estática con la misma deformación máxima); Fp y Fy,req son fuerzas resistentes requeridas para absorber la energía dentro de δadm. Ninguna es la fuerza máxima real de contacto.</p>`;
-    const vr = (c, est, dc, com) => `<tr><td>${c}</td><td>${chip(est === 'NO CUMPLE' && r.plasticoOk && /V1|V3/.test(c) ? 'EXCEDE RANGO ELÁSTICO' : est)}</td><td class="num">${dc}</td><td class="note" style="margin:0">${com}</td></tr>`;
-    const R = r.Rk;
-    document.getElementById('im_ver').innerHTML = (r.okReal ? `<table class="results">${th}
-      ${row('Rigidez real', 'kreal', N(r.kreal, 2) + ' kN/m = ' + N(r.kreal / IM_GN, 2), 'tf/m', 'kreal = Pref/δref')}
-      ${row('Flexibilidad real', 'freal', N(r.freal, 5), 'mm/kN', 'freal = 1/kreal')}
-      ${row('<b>Fuerza de impacto con rigidez real</b>', 'Freal', '<b>' + tf(r.Freal) + '</b> tf = ' + N(r.Freal, 3), 'tf · kN', 'Freal = W + √(W² + 2·kreal·W·he)')}
-      ${row('<b>Deformación máxima real estimada</b>', 'δreal', '<b>' + N(r.dreal * 1000, 2) + '</b>', 'mm', 'δreal = Freal/kreal')}
-      ${row('Capacidad elástica / energía demandada', 'Ecap / Edem', N(r.Ecap, 4) + ' / ' + N(r.Edem, 4), 'kJ', 'δlim = mín(Rmax/kreal, δadm)')}
-      ${row('Razón de rigideces', 'ky/kreal', N(r.rk, 3), '–', '≈ 1 si Fy y δy provienen del mismo modelo')}</table>` : '') + `
-      <table class="results" style="margin-top:.5rem"><tr><th>Verificación</th><th>Estado</th><th>D/C</th><th>Comentario</th></tr>
-      ${vr('V1 · Resistencia: Freal ≤ Rmax', r.V1, r.okReal ? N(r.Freal / R, 3) : '–', 'Fuerza dinámica equivalente vs resistencia disponible')}
-      ${vr('V2 · Deformación: δreal ≤ δadm', r.V2, r.okReal ? N(r.dreal * 1000 / r.dadm, 3) : '–', 'Deformación máxima elástica vs admisible')}
-      ${vr('V3 · Energía: Ecap ≥ Edem (rango elástico)', r.V3, r.okReal ? N(r.Edem / r.Ecap, 3) : '–', 'Capacidad elástica limitada por Rmax y δadm')}
-      ${vr('V4 · Ductilidad (si hay incursión plástica)', r.V4, isFinite(s.mudisp) && isFinite(r.mudem) ? N(r.mudem / s.mudisp, 3) : '–', 'μdem ≤ μdisp y δmax ≤ δadm con Fy y δy ingresados')}
-      ${vr('V5 · Fy ingresada ≥ Fy,req (modelo 3)', r.V5, N(r.F3 / r.Fyk, 3), 'Dimensionamiento por energía para δadm; no basta por sí sola')}
-      ${vr('V6 · Coherencia Fy/δy con kreal', r.V6, r.okReal ? N(Math.abs(1 - r.rk) * 100, 1) + ' %' : '–', 'Diferencia entre ky y kreal')}</table>
-      <div class="global-verdict ${/^CUMPLE/.test(r.glob) ? 'ok' : r.glob === 'NO CUMPLE' ? 'bad' : 'warn'}"><span class="label">RESULTADO GLOBAL</span><span class="label">${esc(r.glob === 'PENDIENTE' ? 'PENDIENTE DE VERIFICACIÓN' : r.glob)}</span></div>`;
-    const inf = v => v === Infinity ? 'sin límite (h = 0)' : N(v, 2);
-    document.getElementById('im_inv').innerHTML = `<table class="results"><tr><th>Magnitud</th><th>Elástico</th><th>Rígido-plástico</th><th>Fórmula (elástico | plástico)</th></tr>
-      <tr><td>Altura máxima de caída para Rmax y δadm [m]</td><td class="num">${N(r.hmaxE, 3)}</td><td class="num">${N(r.hmaxP, 3)}</td><td>h = δ·(R/2W − 1)/α | h = δ·(R/W − 1)/α</td></tr>
-      <tr><td>Masa máxima para Rmax, h y δadm [kg]</td><td class="num">${N(r.mmaxE, 1)}</td><td class="num">${N(r.mmaxP, 1)}</td><td>m = R·δ/(2g(he + δ)) | m = R·δ/(g(he + δ))</td></tr>
-      <tr><td>Deformación necesaria con Rmax [mm]</td><td class="num">${isFinite(r.dnecE) ? N(r.dnecE * 1000, 2) : 'R ≤ 2W'}</td><td class="num">${isFinite(r.dnecP) ? N(r.dnecP * 1000, 2) : 'R ≤ W'}</td><td>δ = 2W·he/(R − 2W) | δ = W·he/(R − W)</td></tr>
-      <tr><td>Resistencia necesaria para δadm [tf]</td><td class="num">${tf(r.F1)}</td><td class="num">${tf(r.F2)}</td><td>Fmax | Fp (elastoplástico: Fy,req = ${tf(r.F3)} tf)</td></tr>
-      <tr><td>Rigidez mínima compatible con δadm [kN/m]</td><td class="num" colspan="2">${N(r.kmin, 2)}</td><td>kmin = 2W(he + δadm)/δadm²</td></tr>
-      <tr><td>Rigidez máxima compatible con Rmax [kN/m]</td><td class="num" colspan="2">${inf(r.kmax)}</td><td>kmax = R(R − 2W)/(2W·he)</td></tr>
-      <tr><td><b>Intervalo de rigidez que cumple resistencia y deformación</b></td><td colspan="3">${r.intervalo ? `<span class="chip ok">EXISTE</span> ${N(r.kmin, 0)} ≤ k ≤ ${inf(r.kmax)} kN/m` : '<span class="chip bad">NO EXISTE</span> aumentar δadm o Rmax'}</td></tr>
-      ${r.okReal ? `<tr><td>¿kreal = ${N(r.kreal, 0)} kN/m dentro del intervalo?</td><td colspan="3">${r.kIn ? '<span class="chip ok">SÍ</span>' : '<span class="chip warn">NO</span>'}</td></tr>
-      <tr><td>Altura máxima con kreal [m]: por Rmax | por δadm</td><td class="num">${N(r.hkR, 3)}</td><td class="num">${N(r.hkD, 3)}</td><td>h = R(R − 2W)/(2k·W)/α | h = (k·δ²/2 − W·δ)/(W·α)</td></tr>` : ''}</table>`;
-    // matriz paramétrica
-    const sel = val('im_sel'), dl = lista('im_dl').slice(0, 12), hmin = num('im_hmin'), hmax = num('im_hmax'), NH = 12;
-    const dyM = s.dy / 1000, Fm = (hh, dd) => imF(sel, r.W, r.alfa * hh, dd / 1000, dyM);
-    if (dl.length && isFinite(hmin) && isFinite(hmax) && hmax > hmin) {
-      const hs = Array.from({ length: NH }, (_, i) => hmin + (hmax - hmin) * i / (NH - 1));
-      const all = hs.flatMap(hh => dl.map(dd => Fm(hh, dd))), mx = Math.max(...all), mn = Math.min(...all);
-      const col = v => { const t = (v - mn) / ((mx - mn) || 1), a = [226, 239, 218], b = [255, 242, 204], c = [248, 203, 173];
-        const [p, q, u] = t < .5 ? [a, b, t * 2] : [b, c, (t - .5) * 2]; return `rgb(${p.map((x, i) => Math.round(x + (q[i] - x) * u)).join(',')})`; };
-      document.getElementById('im_mat').innerHTML = `<p class="note" style="margin-top:.6rem"><b>Matriz de fuerza [tf]</b>, modelo ${esc(document.getElementById('im_sel').selectedOptions[0].text.toLowerCase())}. Subrayado: mayor y menor demanda; letra roja: supera Rmax.</p>
-        <div style="overflow-x:auto"><table class="results" style="font-size:.78rem"><tr><th>h [m] \\ δ [mm]</th>${dl.map(dd => `<th>${N(dd, 0)}</th>`).join('')}</tr>
-        ${hs.map(hh => `<tr><th>${N(hh, 2)}</th>${dl.map(dd => { const v = Fm(hh, dd); return `<td class="num" style="background:${col(v)};${v > R ? 'color:#c00000;font-weight:700;' : ''}${v === mx || v === mn ? 'text-decoration:underline;font-weight:700;' : ''}">${N(v / IM_GN, 2)}</td>`; }).join('')}</tr>`).join('')}</table></div>`;
-    } else document.getElementById('im_mat').innerHTML = '<span class="chip warn">Revise el rango de alturas y las deformaciones de la matriz</span>';
-    // gráficos
-    const C = ['#0060c1', '#c00000', '#00803c', '#ed7d31', '#7030a0', '#595959'], dg = lista('im_dg').slice(0, 6);
-    const g1a = num('im_g1a'), g1b = num('im_g1b'), NP = 60, rng = (a, b, n) => Array.from({ length: n }, (_, i) => a + (b - a) * i / (n - 1));
-    const tfp = (x, F) => [x, F / IM_GN];
-    let gh = '';
-    if (isFinite(g1a) && isFinite(g1b) && g1b > g1a && g1a > 0) {
-      const ds = rng(g1a, g1b, NP);
-      gh += imPlot('im_g1', 'Gráfico 1 · Fuerza vs deformación admisible', 'Deformación admisible δadm [mm]', 'Fuerza [tf]', [
-        { nombre: 'Elástico', color: C[0], pts: ds.map(x => tfp(x, imF('el', r.W, r.he, x / 1000))) },
-        { nombre: 'Rígido-plástico', color: C[1], pts: ds.map(x => tfp(x, imF('pl', r.W, r.he, x / 1000))) },
-        { nombre: 'Elastoplástico', color: C[2], pts: ds.map(x => tfp(x, imF('ep', r.W, r.he, x / 1000, dyM))) },
-        { nombre: `Rmax = ${N(s.R, 2)} tf`, color: '#000', trazo: '6 4', ancho: 1.5, pts: [[g1a, s.R], [g1b, s.R]] },
-        { nombre: `δadm = ${N(r.dadm, 1)} mm`, color: '#000', marca: true, pts: [tfp(r.dadm, r.F1), tfp(r.dadm, r.F2), tfp(r.dadm, r.F3)] }], { xmin: 0 });
+    window.IMR_LAST = { o, r, falta, err, valid, modelo };
+    $('imr_esq').innerHTML = modelo ? imrSvg(modelo, r, o) : '<p class="note">Cargue el modelo para ver el esquema.</p>';
+    // resultados
+    let html;
+    if (err) html = `<div class="global-verdict bad"><span class="label">NO SE PUEDE CALCULAR</span></div><p class="note">${esc(err)}</p>`;
+    else if (falta.length || !r || r.soloModelo) html = `<div class="global-verdict warn"><span class="label">FALTAN DATOS</span><span class="label">${esc(falta.join(', '))}</span></div>`;
+    else {
+      const ptxt = o.modo === 'barra' ? `barra ${o.barra}, a ${N(o.dist, 3)} m del nudo inicial` : `nudo ${esc(o.nudo)}`;
+      const ox = ['X', 'Y', 'Z'];
+      html = `<p class="note">Impacto en ${ptxt}, dirección ${esc(o.dir)}. Análisis: ${r.malla.els.length} elementos, ${r.malla.P.length} nudos, ${r.sol.neq} grados de libertad.</p>
+      <table class="results"><tr><th>Magnitud</th><th>Expresión</th><th>Valor</th></tr>
+        <tr><td>W — peso del cuerpo</td><td>W = M·g</td><td class="num">${N(r.W, 4)} tf</td></tr>
+        <tr><td>v — velocidad al contacto</td><td>v = √(2·g·H)</td><td class="num">${N(r.v, 3)} m/s</td></tr>
+        <tr><td><b>k — rigidez del punto</b></td><td>k = P/δ con P = 1 tf en el modelo</td><td class="num"><b>${N(r.k, 2)} tf/m</b> (${N(r.k / 100, 4)} tf/cm)</td></tr>
+        <tr><td>δst — desplazamiento estático bajo W</td><td>δst = W/k</td><td class="num">${N(r.dst * 1000, 3)} mm</td></tr>
+        ${o.Me > 0 ? `<tr><td>α — fracción de energía transferida</td><td>α = M/(M + Me)</td><td class="num">${N(r.alfa, 4)} (–)</td></tr>` : ''}
+        <tr><td><b>Fmax — fuerza de impacto</b></td><td>Fmax = W + √(W² + 2·k·W·H${o.Me > 0 ? '·α' : ''})</td><td class="num"><b>${N(r.Fmax, 3)} tf</b> (${N(r.Fmax * 9.80665, 2)} kN)</td></tr>
+        <tr><td><b>δmax — desplazamiento máximo del punto</b></td><td>δmax = Fmax/k</td><td class="num"><b>${N(r.dmax * 1000, 2)} mm</b></td></tr>
+        <tr><td>FA — factor de impacto</td><td>FA = Fmax/W</td><td class="num">${N(r.FA, 2)} (–)</td></tr>
+      </table>
+      <table class="results" style="margin-top:.5rem"><tr><th>Desplazamientos del punto bajo Fmax</th><th>ΔX [mm]</th><th>ΔY [mm]</th><th>ΔZ [mm]</th></tr>
+        <tr><td>Componentes (ejes RAM)</td>${r.otros.map(v => `<td class="num">${N(v * 1000, 2)}</td>`).join('')}</tr>
+        <tr><td>Mayor desplazamiento del modelo: ${r.nmax < modelo.nudos.length ? 'nudo ' + esc(String(modelo.nudos[r.nmax].id)) : 'punto de impacto'}</td><td class="num" colspan="3">${N(r.umax * 1000, 2)} mm</td></tr></table>
+      <div class="global-verdict ok" style="margin-top:.6rem"><span class="label">Fmax = ${N(r.Fmax, 3)} tf · k = ${N(r.k, 1)} tf/m · δmax = ${N(r.dmax * 1000, 1)} mm</span></div>
+      <p class="note">Para verificar los elementos, aplique en RAM una carga puntual de ${N(r.Fmax, 3)} tf en el mismo punto y dirección, en un estado de carga de impacto, y combínela según corresponda.</p>`;
     }
-    if (dg.length && isFinite(hmax) && hmax > 0) {
-      const hs = rng(0, hmax, 41), ms = rng(num('im_mmin'), num('im_mmax'), 41);
-      gh += imPlot('im_g2', 'Gráfico 2 · Fuerza vs altura de caída', 'Altura de caída h [m]', 'Fuerza [tf]',
-        dg.map((dd, j) => ({ nombre: `δ = ${N(dd, 0)} mm`, color: C[j], pts: hs.map(hh => tfp(hh, Fm(hh, dd))) })), { xmin: 0 });
-      if (ms.every(isFinite) && ms[40] > ms[0]) gh += imPlot('im_g3', 'Gráfico 3 · Fuerza vs masa del cuerpo (h constante)', 'Masa m [kg]', 'Fuerza [tf]',
-        dg.map((dd, j) => ({ nombre: `δ = ${N(dd, 0)} mm`, color: C[j], pts: ms.map(mm => { const Wm = mm * s.g / 1000, he = mm / (mm + r.Me) * s.h; return tfp(mm, imF(sel, Wm, he, dd / 1000, dyM)); }) })), { xmin: 0 });
-    }
-    const da = r.dadm, de = Math.min(s.dy, da), Ftop = Math.max(r.F1, r.F2, r.F3, R) * 1.1;
-    gh += imPlot('im_g4', 'Gráfico 4 · Curvas fuerza–deformación (área = energía absorbida)', 'Deformación δ [mm]', 'Fuerza [tf]', [
-      { nombre: `Elástico · E = ${N(r.E1, 3)} kJ`, color: C[0], relleno: true, pts: [[0, 0], tfp(da, r.F1)] },
-      { nombre: `Rígido-plástico · E = ${N(r.E2, 3)} kJ`, color: C[1], relleno: true, pts: [[0, 0], [0, r.F2 / IM_GN], tfp(da, r.F2)] },
-      { nombre: `Elastoplástico · E = ${N(r.Ee + r.Ep, 3)} kJ`, color: C[2], relleno: true, pts: [[0, 0], tfp(de, r.F3), tfp(da, r.F3)] },
-      { nombre: `δadm = ${N(da, 1)} mm`, color: '#000', trazo: '5 4', ancho: 1.2, pts: [[da, 0], tfp(da, Ftop)] },
-      { nombre: `Rmax = ${N(s.R, 2)} tf`, color: '#7f7f7f', trazo: '2 3', ancho: 1.2, pts: [[0, s.R], [da, s.R]] },
-      ...(r.ep ? [{ nombre: `Fluencia (δy = ${N(s.dy, 1)} mm; Fy,req = ${tf(r.F3)} tf)`, color: '#000', marca: true, pts: [tfp(s.dy, r.F3)] }] : [])], { xmin: 0 });
-    document.getElementById('im_graf').innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:.8rem;margin-top:.6rem">${gh}</div>
-      <p class="note">En el gráfico 4 las tres áreas son iguales a Ed: el mismo impacto se absorbe con más fuerza y menos deformación permanente (elástico) o con menos fuerza y más deformación permanente (plástico).</p>`;
-    // validación
-    document.getElementById('im_val').innerHTML = `<table class="results"><tr><th>Ejemplo del enunciado (100 kg; 2 m; 9,81 m/s²; 50 mm)</th><th>Esperado</th><th>Calculado</th><th>Estado</th></tr>
-      ${r.val.map(x => `<tr><td>${x[0]}</td><td class="num">${N(x[1], 5)}</td><td class="num">${N(x[2], 5)}</td><td>${x[3] ? '<span class="chip ok">OK</span>' : '<span class="chip bad">DIFERENCIA</span>'}</td></tr>`).join('')}</table>
-      <table class="results" style="margin-top:.5rem"><tr><th>Autochequeo con los datos actuales</th><th>Referencia</th><th>Calculado</th><th>Estado</th></tr>
-      ${r.chk.map(x => `<tr><td>${x[0]}</td><td class="num">${N(x[1], 5)}</td><td class="num">${N(x[2], 5)}</td><td>${x[3] ? '<span class="chip ok">OK</span>' : '<span class="chip bad">ERROR</span>'}</td></tr>`).join('')}</table>`;
-    imPrint(s, r, N, tf, gh);
+    $('imr_res').innerHTML = html;
+    $('imr_val').innerHTML = imrValHtml(valid, N);
+    imrPrint(o, r, falta, err, valid, N);
   }
 
-  function imPrint(s, r, N, tf, gh) {
+  function imrPrint(o, r, falta, err, valid, N) {
     const dr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-input" colspan="3">${v}</td></tr>`;
-    const datos = `<div class="xlsx-title-bar">DATOS — IMPACTO DE CUERPO EN CAÍDA LIBRE</div><table class="xlsx-table"><tbody>
-      ${dr('m — masa del cuerpo [kg]', N(s.m, 1))}${dr('h — altura de caída [m]', N(s.h, 3))}${dr('g — gravedad [m/s²]', N(s.g, 2))}
-      ${dr('δadm — deformación admisible [mm]', N(r.dadm, 2) + (s.modo === 'Ln' ? ` (L/${N(s.n, 0)}, L = ${N(s.L, 0)} mm)` : ''))}
-      ${dr('Rmax — resistencia disponible [tf]', N(s.R, 3))}${dr('Fy — fuerza de fluencia [tf]', N(s.Fy, 3))}${dr('δy — deformación de fluencia [mm]', N(s.dy, 2))}
-      ${isFinite(s.mudisp) ? dr('μdisp — ductilidad disponible [–]', N(s.mudisp, 2)) : ''}${r.Me > 0 ? dr('β · Ms — masa equivalente del elemento [kg]', N(r.Me, 1)) : ''}
-      ${r.okReal ? dr('Pref [tf] / δref [mm] (modelo estructural)', N(s.Pref, 3) + ' / ' + N(s.dref, 3)) : ''}</tbody></table>`;
+    const m = modelo;
+    const datos = `<div class="xlsx-title-bar">DATOS — IMPACTO DE CUERPO EN CAÍDA LIBRE SOBRE EL MODELO RAM</div><table class="xlsx-table"><tbody>
+      ${dr('Modelo RAM Elements', m ? esc(m.zip + ' (' + m.nudos.length + ' nudos, ' + m.barras.length + ' barras)') : '—')}
+      ${dr('Punto de impacto', o.modo === 'barra' ? `barra ${esc(String(o.barra))}, a ${N(o.dist, 3)} m del nudo inicial` : `nudo ${esc(o.nudo || '—')}`)}
+      ${dr('Dirección del impacto', esc(o.dir))}${dr('M — masa del cuerpo [kg]', N(o.M, 1))}${dr('H — altura de caída [m]', N(o.H, 3))}
+      ${o.Me > 0 ? dr('Me — masa de la estructura en el choque [kg]', N(o.Me, 1)) : ''}</tbody></table>`;
     const tr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-num" colspan="3">${v}</td></tr>`;
-    const est = t => /^CUMPLE/.test(t) ? `<span class="xlsx-ok">${esc(t)}</span>` : /NO CUMPLE/.test(t) ? `<span class="xlsx-bad">${esc(t)}</span>` : esc(t === 'PENDIENTE' ? 'PENDIENTE DE VERIFICACIÓN' : t);
-    const res = `<div class="xlsx-section">Cálculos preliminares</div><table class="xlsx-table"><tbody>
-      ${tr('W = m·g', tf(r.W) + ' tf')}${tr('v = √(2·g·h)', N(r.v, 3) + ' m/s')}${tr('Ed = α·m·g·h + m·g·δadm', N(r.Ed, 4) + ' kJ' + (r.Me > 0 ? ` (α = ${N(r.alfa, 4)})` : ''))}</tbody></table>
-      <div class="xlsx-section">Fuerza de impacto</div><table class="xlsx-table"><tbody>
-      ${tr('<b>Modelo 1 · Elástico: Fmax = 2·m·g·(1 + he/δadm)</b>', `<b>${tf(r.F1)} tf</b> = ${N(r.F1, 3)} kN; FA = ${N(r.FA1, 2)}; k = ${N(r.k1, 1)} kN/m`)}
-      ${tr('<b>Modelo 2 · Rígido-plástico: Fp = m·g·(1 + he/δadm)</b>', `<b>${tf(r.F2)} tf</b> = ${N(r.F2, 3)} kN; δres = ${N(r.dadm, 1)} mm`)}
-      ${tr('<b>Modelo 3 · Elastoplástico: Fy,req</b>', `<b>${tf(r.F3)} tf</b> = ${N(r.F3, 3)} kN; μreq = ${N(r.mu, 2)}; Ep/E = ${N(r.pEp * 100, 1)} %`)}
-      ${tr('δmax con Fy y δy ingresados', isFinite(r.dmax) ? `${N(r.dmax * 1000, 2)} mm; μdem = ${N(r.mudem, 2)}` : esc(r.dmaxTxt))}</tbody></table>
-      <div class="xlsx-section">Verificación con rigidez real</div><table class="xlsx-table"><tbody>
-      ${r.okReal ? tr('kreal = Pref/δref', N(r.kreal, 1) + ' kN/m') + tr('Freal = W + √(W² + 2·kreal·W·he)', `<b>${tf(r.Freal)} tf</b>`) + tr('δreal = Freal/kreal', N(r.dreal * 1000, 2) + ' mm') : ''}
-      ${tr('V1 · Freal ≤ Rmax', est(r.V1))}${tr('V2 · δreal ≤ δadm', est(r.V2))}${tr('V3 · Ecap ≥ Edem', est(r.V3))}${tr('V4 · Ductilidad', est(r.V4))}${tr('V5 · Fy ≥ Fy,req', est(r.V5))}${tr('V6 · Coherencia Fy/δy–kreal', est(r.V6))}
-      <tr class="xlsx-estado xlsx-estado-global"><td>RESULTADO GLOBAL</td><td colspan="3">${est(r.glob)}</td></tr></tbody></table>
-      <div class="xlsx-section">Cálculo inverso (elástico)</div><table class="xlsx-table"><tbody>
-      ${tr('Altura máxima para Rmax y δadm', N(r.hmaxE, 3) + ' m')}${tr('Masa máxima para Rmax, h y δadm', N(r.mmaxE, 1) + ' kg')}
-      ${tr('Intervalo de rigidez', r.intervalo ? `${N(r.kmin, 0)} ≤ k ≤ ${r.kmax === Infinity ? '∞' : N(r.kmax, 0)} kN/m` : 'No existe: aumentar δadm o Rmax')}</tbody></table>`;
-    const lim = `<div class="xlsx-section">Hipótesis y referencias</div><table class="xlsx-table"><tbody>${IM_LIM.slice(0, 2).concat(IM_REF).map(t => `<tr><td colspan="4">${esc(t)}</td></tr>`).join('')}</tbody></table>`;
-    xlsxSetPrintSheets(datos, res + `<div class="xlsx-section">Gráficos</div>${gh}` + lim, res);
+    let res = '';
+    if (r && !r.soloModelo && !err) res = `<div class="xlsx-section">Resultados</div><table class="xlsx-table"><tbody>
+      ${tr('W = M·g', N(r.W, 4) + ' tf')}${tr('v = √(2·g·H)', N(r.v, 3) + ' m/s')}
+      ${tr('<b>k — rigidez del punto (P = 1 tf en el modelo)</b>', `<b>${N(r.k, 2)} tf/m</b>`)}${tr('δst = W/k', N(r.dst * 1000, 3) + ' mm')}
+      ${o.Me > 0 ? tr('α = M/(M + Me)', N(r.alfa, 4)) : ''}
+      ${tr('<b>Fmax = W + √(W² + 2·k·W·H' + (o.Me > 0 ? '·α' : '') + ')</b>', `<b>${N(r.Fmax, 3)} tf</b> (${N(r.Fmax * 9.80665, 2)} kN)`)}
+      ${tr('<b>δmax = Fmax/k</b>', `<b>${N(r.dmax * 1000, 2)} mm</b>`)}${tr('FA = Fmax/W', N(r.FA, 2))}</tbody></table>`;
+    else res = `<div class="xlsx-section">Resultados</div><table class="xlsx-table"><tbody>${tr('Estado', esc(err || ('Faltan datos: ' + falta.join(', '))))}</tbody></table>`;
+    const vs = imrValResumen(valid);
+    const val = `<div class="xlsx-section">Validación contra RAM</div><table class="xlsx-table"><tbody>${vs.map(x => tr(esc(x[0]), esc(x[1]))).join('') || tr('—', 'sin resultados de RAM en el archivo')}</tbody></table>`;
+    const esq = $('imr_esq') ? `<div class="xlsx-section">Esquema</div>${$('imr_esq').innerHTML}` : '';
+    const lim = `<div class="xlsx-section">Hipótesis y referencias</div><table class="xlsx-table"><tbody>${IMR_LIM.concat(IMR_REF).map(t => `<tr><td colspan="4">${esc(t)}</td></tr>`).join('')}</tbody></table>`;
+    xlsxSetPrintSheets(datos, res + val + esq + lim, res + val);
   }
 
-  container.querySelectorAll('input,select').forEach(el => { el.addEventListener('input', recalc); el.addEventListener('change', recalc); });
+  $('imr_file').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; if (f) cargar(f); });
+  container.querySelectorAll('input:not([type=file]),select').forEach(el => { el.addEventListener('input', recalc); el.addEventListener('change', recalc); });
+  if (modelo) mostrarModelo();
   recalc();
 }
 
-/* Rediseño: diagnóstico propio con la corrección mínima (cálculo inverso) */
+function imrValResumen(valid) {
+  if (!valid) return [];
+  const out = [];
+  for (const v of valid) {
+    if (!v.filas.length) continue;
+    const e = v.filas.map(f => f.err).sort((a, b) => a - b), p = q => e[Math.min(e.length - 1, Math.floor(q * (e.length - 1)))];
+    out.push([`Estado ${v.estado}: ${e.length} barras comparadas`, `mediana ${(p(0.5) * 100).toFixed(2)} %, percentil 95 ${(p(0.95) * 100).toFixed(2)} %, máximo ${(e[e.length - 1] * 100).toFixed(2)} %`]);
+  }
+  return out;
+}
+function imrValEstado(valid) {
+  if (!valid) return null;
+  const todas = valid.flatMap(v => v.filas.map(f => f.err)).sort((a, b) => a - b);
+  if (!todas.length) return { n: 0 };
+  return { n: todas.length, med: todas[Math.floor((todas.length - 1) / 2)], p95: todas[Math.floor(0.95 * (todas.length - 1))] };
+}
+function imrValHtml(valid, N) {
+  if (!valid) return '<p class="note">Se completa al cargar el modelo.</p>';
+  const st = imrValEstado(valid);
+  if (!st.n) return '<div class="global-verdict warn"><span class="label">SIN VALIDACIÓN</span><span class="label">El .etz no trae resultados de RAM comparables</span></div><p class="note">Analice el modelo en RAM Elements, guárdelo y vuelva a generar el .zip para que la planilla compare su cálculo con el de RAM.</p>';
+  const ok = st.med <= 0.01 && st.p95 <= 0.05;
+  const peores = valid.flatMap(v => v.filas.map(f => Object.assign({ estado: v.estado }, f))).sort((a, b) => b.err - a.err).slice(0, 5);
+  return `<div class="global-verdict ${ok ? 'ok' : 'warn'}"><span class="label">${ok ? 'EL CÁLCULO REPRODUCE A RAM' : 'REVISAR: DIFERENCIAS CON RAM'}</span><span class="label">mediana ${N(st.med * 100, 2)} % · percentil 95 ${N(st.p95 * 100, 2)} %</span></div>
+    <p class="note">Con los desplazamientos que RAM guardó en el .etz se calculan las fuerzas de extremo de cada barra (k·u) y se comparan con las fuerzas de extremo de RAM. Se usan las barras sin carga en cada estado (extremos en equilibrio) y no subdivididas; la diferencia es la mayor entre las 12 componentes, dividida por la mayor de ellas. Criterio de la planilla: mediana ≤ 1 % y percentil 95 ≤ 5 %.</p>
+    <table class="results"><tr><th>Estado</th><th>Barras comparadas</th><th>Resumen</th></tr>${valid.filter(v => v.filas.length).map(v => { const s = imrValResumen([v])[0]; return `<tr><td>${esc(String(v.estado))}</td><td class="num">${v.filas.length}</td><td>${esc(s[1])}</td></tr>`; }).join('')}</table>
+    <table class="results" style="margin-top:.4rem"><tr><th>Mayores diferencias</th><th>Estado</th><th>Sección</th><th>Diferencia</th></tr>${peores.map(f => `<tr><td>Barra ${esc(String(f.barra))}</td><td>${esc(String(f.estado))}</td><td>${esc(f.secc)}</td><td class="num">${N(f.err * 100, 2)} %</td></tr>`).join('')}</table>`;
+}
+
+/* Esquema isométrico del modelo con el punto de impacto y la deformada */
+function imrSvg(m, r, o) {
+  const P = r ? r.malla.P : m.nudos.map(n => [n.x, n.y, n.z]);
+  const c30 = Math.cos(Math.PI / 6), s30 = 0.5;
+  const pr = p => [(p[0] - p[2]) * c30, -p[1] + (p[0] + p[2]) * s30];
+  const pts = P.map(pr);
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const span = Math.max(x1 - x0, y1 - y0, 1e-6), W = 640, Hh = Math.max(260, Math.min(520, W * (y1 - y0 + span * 0.25) / (x1 - x0 + span * 0.25)));
+  const sc = Math.min((W - 60) / (x1 - x0 || 1), (Hh - 60) / (y1 - y0 || 1));
+  const T = p => [30 + (p[0] - x0) * sc, 30 + (p[1] - y0) * sc];
+  const els = r ? r.malla.els.map(e => [e.i, e.j]) : m.barras.map(b => [b.n1 - 1, b.n2 - 1]);
+  let s = `<svg viewBox="0 0 ${W} ${Hh.toFixed(0)}" xmlns="http://www.w3.org/2000/svg" font-family="Arial" font-size="11">`;
+  s += els.map(([i, j]) => { const a = T(pts[i]), b = T(pts[j]); return `<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="#555" stroke-width="1.2"/>`; }).join('');
+  // deformada amplificada
+  let amp = 0;
+  if (r && r.u && r.umax > 0) {
+    amp = 0.08 * span / r.umax;   // desplazamiento mayor = 8 % del tamaño del dibujo
+    const D = P.map((p, i) => pr([p[0] + r.u[6 * i] * r.Fmax * amp, p[1] + r.u[6 * i + 1] * r.Fmax * amp, p[2] + r.u[6 * i + 2] * r.Fmax * amp]));
+    s += els.map(([i, j]) => { const a = T(D[i]), b = T(D[j]); return `<line x1="${a[0].toFixed(1)}" y1="${a[1].toFixed(1)}" x2="${b[0].toFixed(1)}" y2="${b[1].toFixed(1)}" stroke="#0060c1" stroke-width="1" stroke-dasharray="4 3"/>`; }).join('');
+  }
+  // apoyos
+  m.nudos.forEach((n, i) => { if (n.restr.some(Boolean)) { const a = T(pts[i]); s += `<path d="M${a[0]} ${a[1]} l-6 9 h12 z" fill="none" stroke="#000" stroke-width="1"/>`; } });
+  // punto de impacto
+  if (r && r.n >= 0 && !r.soloModelo) {
+    const a = T(pts[r.n]), d = { X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1] }[o.dir.slice(-1)].map(v => v * (o.dir[0] === '-' ? -1 : 1));
+    const q = pr([P[r.n][0] - d[0] * span * 0.12, P[r.n][1] - d[1] * span * 0.12, P[r.n][2] - d[2] * span * 0.12]), b = T(q);
+    s += `<defs><marker id="imrFl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#c00"/></marker></defs>`;
+    s += `<line x1="${b[0].toFixed(1)}" y1="${b[1].toFixed(1)}" x2="${a[0].toFixed(1)}" y2="${a[1].toFixed(1)}" stroke="#c00" stroke-width="2.2" marker-end="url(#imrFl)"/>`;
+    s += `<circle cx="${a[0].toFixed(1)}" cy="${a[1].toFixed(1)}" r="4" fill="#c00"/>`;
+    s += `<text x="${(b[0] + 6).toFixed(1)}" y="${(b[1] - 4).toFixed(1)}" fill="#c00" font-weight="bold">M = ${o.M} kg, H = ${o.H} m → Fmax = ${r.Fmax.toFixed(2)} tf</text>`;
+  }
+  // ejes
+  const o0 = [W - 70, Hh - 20], ax = (v, t) => { const p = pr(v); return `<line x1="${o0[0]}" y1="${o0[1]}" x2="${(o0[0] + p[0] * 22).toFixed(1)}" y2="${(o0[1] + p[1] * 22).toFixed(1)}" stroke="#000"/><text x="${(o0[0] + p[0] * 28).toFixed(1)}" y="${(o0[1] + p[1] * 28 + 4).toFixed(1)}">${t}</text>`; };
+  s += ax([1, 0, 0], 'X') + ax([0, 1, 0], 'Y') + ax([0, 0, 1], 'Z');
+  if (amp) s += `<text x="8" y="${Hh - 8}" fill="#0060c1">Deformada bajo Fmax (línea segmentada), amplificada × ${Math.round(amp)}</text>`;
+  return s + '</svg>';
+}
+
+/* Rediseño: diagnóstico propio */
 (function () {
-  const t = v => isFinite(v) ? (v / IM_GN).toLocaleString('es-CL', { maximumFractionDigits: 2 }) : '—';
-  const n = (v, d) => isFinite(v) ? v.toLocaleString('es-CL', { maximumFractionDigits: d }) : '—';
   window.REDISENO_DIAG = window.REDISENO_DIAG || {};
   window.REDISENO_DIAG['impacto-caida'] = function () {
-    const L = window.IM_LAST; if (!L) return [];
-    const { s, r } = L, out = [];
-    if (r.falta.length) return [{ el: 'Datos', falla: 'Faltan datos: ' + r.falta.join(', ') + '.', falta: 'Complete el panel 1.' }];
-    if (!r.okReal) out.push({ el: 'Rigidez real', falla: 'Sin Pref y δref del modelo: el resultado queda PENDIENTE.', falta: `Ingrese Pref y δref. Para cumplir con δadm = ${n(r.dadm, 1)} mm y Rmax = ${n(s.R, 2)} tf el elemento debe tener ${r.intervalo ? `${n(r.kmin, 0)} ≤ k ≤ ${r.kmax === Infinity ? '∞' : n(r.kmax, 0)} kN/m` : 'una rigidez que no existe con estos datos (aumente δadm o Rmax)'}.` });
-    if (r.V1 === 'NO CUMPLE' && !r.plasticoOk) out.push({ el: 'V1 Resistencia', falla: `Freal = ${t(r.Freal)} tf > Rmax = ${n(s.R, 2)} tf.`, falta: `Rmax ≥ ${t(r.Freal)} tf, o rigidez k ≤ ${r.kmax === Infinity ? '∞' : n(r.kmax, 0)} kN/m (elemento más flexible), o h ≤ ${n(r.hkR, 2)} m, o aceptar incursión plástica ingresando μdisp (V4).` });
-    if (r.V2 === 'NO CUMPLE') out.push({ el: 'V2 Deformación', falla: `δreal = ${n(r.dreal * 1000, 1)} mm > δadm = ${n(r.dadm, 1)} mm.`, falta: `Rigidez k ≥ ${n(r.kmin, 0)} kN/m, o h ≤ ${n(r.hkD, 2)} m, o aumentar δadm si el uso lo permite.` });
-    if (r.V4 === 'NO CUMPLE') out.push({ el: 'V4 Ductilidad', falla: `μdem = ${n(r.mudem, 2)} con μdisp = ${n(s.mudisp, 2)}; δmax = ${n(r.dmax * 1000, 1)} mm.`, falta: `Aumentar Fy por sobre ${t(r.F3)} tf (Fy,req para δadm) o justificar mayor ductilidad.` });
-    if (r.V4 === 'PENDIENTE' && r.okReal) out.push({ el: 'V4 Ductilidad', falla: 'La respuesta excede el rango elástico y no hay μdisp.', falta: 'Ingrese μdisp justificado o rediseñe para respuesta elástica (V1).' });
-    if (r.V5 === 'NO CUMPLE') out.push({ el: 'V5 Fy', falla: `Fy = ${n(s.Fy, 2)} tf < Fy,req = ${t(r.F3)} tf.`, falta: `Elemento con Fy ≥ ${t(r.F3)} tf, o aumentar δadm (más deformación plástica).` });
-    if (r.V6 === 'REVISAR DATOS') out.push({ el: 'V6 Coherencia', falla: `ky = Fy/δy = ${n(r.ky, 0)} kN/m difiere ${n(Math.abs(1 - r.rk) * 100, 0)} % de kreal = ${n(r.kreal, 0)} kN/m.`, falta: `Tome Fy y δy del mismo modelo: con kreal, δy = Fy/kreal = ${n(r.Fyk / r.kreal * 1000, 1)} mm.` });
+    const L = window.IMR_LAST; if (!L) return [];
+    if (L.err) return [{ el: 'Modelo', falla: L.err, falta: 'Revise que el .zip traiga el .etz con sus .sec, .leo y .mat, y que el punto elegido exista y no sea un apoyo.' }];
+    if (L.falta.length) return [{ el: 'Datos', falla: 'Faltan datos: ' + L.falta.join(', ') + '.', falta: 'Complete los paneles 1 y 2.' }];
+    const st = imrValEstado(L.valid), out = [];
+    if (st && st.n && !(st.med <= 0.01 && st.p95 <= 0.05)) out.push({ el: 'Validación', falla: `El cálculo difiere de RAM: mediana ${(st.med * 100).toFixed(2)} %, percentil 95 ${(st.p95 * 100).toFixed(2)} %.`, falta: 'Revise los avisos del panel 1 (liberaciones, resortes, secciones) antes de usar la rigidez.' });
     return out;
   };
 })();
