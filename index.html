@@ -66369,6 +66369,7 @@ function renderImpactoCaida(container) {
         ${fld('imr_M', 'M — masa del cuerpo que cae [kg]', '')}
         ${fld('imr_H', 'H — altura de caída hasta el contacto [m]', '')}
         ${fld('imr_Me', 'Me — masa de la estructura que participa en el choque [kg] (0 = lado seguro)', '0')}
+        ${fld('imr_dadm', 'δadm — desplazamiento admisible del punto [mm] (criterio del proyectista; vacío = sin verificar)', '')}
       </div>
     </div>
     <div class="panel"><h3>Esquema</h3><div id="imr_esq"><p class="note">Cargue el modelo para ver el esquema.</p></div></div>
@@ -66418,7 +66419,7 @@ function renderImpactoCaida(container) {
     container.querySelectorAll('.imr-nudo').forEach(e => { e.hidden = modo !== 'nudo'; });
     container.querySelectorAll('.imr-barra').forEach(e => { e.hidden = modo !== 'barra'; });
     const di = $('imr_dist'); if (di) di.closest('.field').hidden = modo !== 'barra';
-    const o = { modo, nudo: $('imr_nudo').value.trim(), barra: parseInt($('imr_barra').value, 10), dist: num('imr_dist'), dir: $('imr_dir').value, M: num('imr_M'), H: num('imr_H'), Me: num('imr_Me') || 0 };
+    const o = { modo, nudo: $('imr_nudo').value.trim(), barra: parseInt($('imr_barra').value, 10), dist: num('imr_dist'), dir: $('imr_dir').value, M: num('imr_M'), H: num('imr_H'), Me: num('imr_Me') || 0, dadm: num('imr_dadm') };
     const falta = [];
     if (!modelo) falta.push('modelo RAM (.zip)');
     if (modo === 'nudo' && !o.nudo) falta.push('nudo de impacto');
@@ -66435,11 +66436,21 @@ function renderImpactoCaida(container) {
         if (!valid) { const b = imrPreparar(modelo, null); valid = imrValidar(modelo, b.malla, b.sol); }
       } catch (e) { err = (e && e.message) || String(e); r = null; }
     }
-    window.IMR_LAST = { o, r, falta, err, valid, modelo };
+    let ver = null;   // verificación de desplazamiento (solo si se ingresó δadm)
+    if (r && !r.soloModelo && o.dadm > 0) {
+      const da = o.dadm / 1000, a = r.alfa, W = r.W, k = r.k;
+      ver = { ok: r.dmax <= da, da,
+        Hmax: Math.max(0, ((k * da - W) ** 2 - W * W) / (2 * k * W * a)),
+        Mmax: 1000 * k * da * da / (2 * (da + o.H * a)),
+        kmin: 2 * W * (da + o.H * a) / (da * da) };
+      if (k * da <= W) ver.Hmax = 0;
+    }
+    r && (r.ver = ver);
+    window.IMR_LAST = { o, r, falta, err, valid, modelo, ver };
     $('imr_esq').innerHTML = modelo ? imrSvg(modelo, r, o) : '<p class="note">Cargue el modelo para ver el esquema.</p>';
     // resultados
     let html;
-    if (err) html = `<div class="global-verdict bad"><span class="label">NO SE PUEDE CALCULAR</span></div><p class="note">${esc(err)}</p>`;
+    if (err) html = `<div class="global-verdict warn"><span class="label">REVISAR LOS DATOS</span></div><p class="note">${esc(err)}</p>`;
     else if (falta.length || !r || r.soloModelo) html = `<div class="global-verdict warn"><span class="label">FALTAN DATOS</span><span class="label">${esc(falta.join(', '))}</span></div>`;
     else {
       const ptxt = o.modo === 'barra' ? `barra ${o.barra}, a ${N(o.dist, 3)} m del nudo inicial` : `nudo ${esc(o.nudo)}`;
@@ -66458,7 +66469,7 @@ function renderImpactoCaida(container) {
       <table class="results" style="margin-top:.5rem"><tr><th>Desplazamientos del punto bajo Fmax</th><th>ΔX [mm]</th><th>ΔY [mm]</th><th>ΔZ [mm]</th></tr>
         <tr><td>Componentes (ejes RAM)</td>${r.otros.map(v => `<td class="num">${N(v * 1000, 2)}</td>`).join('')}</tr>
         <tr><td>Mayor desplazamiento del modelo: ${r.nmax < modelo.nudos.length ? 'nudo ' + esc(String(modelo.nudos[r.nmax].id)) : 'punto de impacto'}</td><td class="num" colspan="3">${N(r.umax * 1000, 2)} mm</td></tr></table>
-      <div class="global-verdict ok" style="margin-top:.6rem"><span class="label">Fmax = ${N(r.Fmax, 3)} tf · k = ${N(r.k, 1)} tf/m · δmax = ${N(r.dmax * 1000, 1)} mm</span></div>
+      <div class="global-verdict ${r.ver ? (r.ver.ok ? 'ok' : 'bad') : 'ok'}" style="margin-top:.6rem"><span class="label">Fmax = ${N(r.Fmax, 3)} tf · k = ${N(r.k, 1)} tf/m · δmax = ${N(r.dmax * 1000, 1)} mm</span>${r.ver ? `<span class="label">${r.ver.ok ? 'CUMPLE' : 'NO CUMPLE'}: δmax ${r.ver.ok ? '≤' : '>'} δadm = ${N(o.dadm, 1)} mm</span>` : ''}</div>
       <p class="note">Para verificar los elementos, aplique en RAM una carga puntual de ${N(r.Fmax, 3)} tf en el mismo punto y dirección, en un estado de carga de impacto, y combínela según corresponda.</p>`;
     }
     $('imr_res').innerHTML = html;
@@ -66473,7 +66484,7 @@ function renderImpactoCaida(container) {
       ${dr('Modelo RAM Elements', m ? esc(m.zip + ' (' + m.nudos.length + ' nudos, ' + m.barras.length + ' barras)') : '—')}
       ${dr('Punto de impacto', o.modo === 'barra' ? `barra ${esc(String(o.barra))}, a ${N(o.dist, 3)} m del nudo inicial` : `nudo ${esc(o.nudo || '—')}`)}
       ${dr('Dirección del impacto', esc(o.dir))}${dr('M — masa del cuerpo [kg]', N(o.M, 1))}${dr('H — altura de caída [m]', N(o.H, 3))}
-      ${o.Me > 0 ? dr('Me — masa de la estructura en el choque [kg]', N(o.Me, 1)) : ''}</tbody></table>`;
+      ${o.Me > 0 ? dr('Me — masa de la estructura en el choque [kg]', N(o.Me, 1)) : ''}${o.dadm > 0 ? dr('δadm — desplazamiento admisible [mm]', N(o.dadm, 1)) : ''}</tbody></table>`;
     const tr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-num" colspan="3">${v}</td></tr>`;
     let res = '';
     if (r && !r.soloModelo && !err) res = `<div class="xlsx-section">Resultados</div><table class="xlsx-table"><tbody>
@@ -66481,7 +66492,8 @@ function renderImpactoCaida(container) {
       ${tr('<b>k — rigidez del punto (P = 1 tf en el modelo)</b>', `<b>${N(r.k, 2)} tf/m</b>`)}${tr('δst = W/k', N(r.dst * 1000, 3) + ' mm')}
       ${o.Me > 0 ? tr('α = M/(M + Me)', N(r.alfa, 4)) : ''}
       ${tr('<b>Fmax = W + √(W² + 2·k·W·H' + (o.Me > 0 ? '·α' : '') + ')</b>', `<b>${N(r.Fmax, 3)} tf</b> (${N(r.Fmax * 9.80665, 2)} kN)`)}
-      ${tr('<b>δmax = Fmax/k</b>', `<b>${N(r.dmax * 1000, 2)} mm</b>`)}${tr('FA = Fmax/W', N(r.FA, 2))}</tbody></table>`;
+      ${tr('<b>δmax = Fmax/k</b>', `<b>${N(r.dmax * 1000, 2)} mm</b>`)}${tr('FA = Fmax/W', N(r.FA, 2))}
+      ${r.ver ? tr('Verificación δmax ≤ δadm = ' + N(o.dadm, 1) + ' mm', r.ver.ok ? '<span class="xlsx-ok">CUMPLE</span>' : '<span class="xlsx-bad">NO CUMPLE</span>') : ''}</tbody></table>`;
     else res = `<div class="xlsx-section">Resultados</div><table class="xlsx-table"><tbody>${tr('Estado', esc(err || ('Faltan datos: ' + falta.join(', '))))}</tbody></table>`;
     const vs = imrValResumen(valid);
     const val = `<div class="xlsx-section">Validación contra RAM</div><table class="xlsx-table"><tbody>${vs.map(x => tr(esc(x[0]), esc(x[1]))).join('') || tr('—', 'sin resultados de RAM en el archivo')}</tbody></table>`;
@@ -66563,18 +66575,15 @@ function imrSvg(m, r, o) {
   return s + '</svg>';
 }
 
-/* Rediseño: diagnóstico propio */
-(function () {
-  window.REDISENO_DIAG = window.REDISENO_DIAG || {};
-  window.REDISENO_DIAG['impacto-caida'] = function () {
-    const L = window.IMR_LAST; if (!L) return [];
-    if (L.err) return [{ el: 'Modelo', falla: L.err, falta: 'Revise que el .zip traiga el .etz con sus .sec, .leo y .mat, y que el punto elegido exista y no sea un apoyo.' }];
-    if (L.falta.length) return [{ el: 'Datos', falla: 'Faltan datos: ' + L.falta.join(', ') + '.', falta: 'Complete los paneles 1 y 2.' }];
-    const st = imrValEstado(L.valid), out = [];
-    if (st && st.n && !(st.med <= 0.01 && st.p95 <= 0.05)) out.push({ el: 'Validación', falla: `El cálculo difiere de RAM: mediana ${(st.med * 100).toFixed(2)} %, percentil 95 ${(st.p95 * 100).toFixed(2)} %.`, falta: 'Revise los avisos del panel 1 (liberaciones, resortes, secciones) antes de usar la rigidez.' });
-    return out;
-  };
-})();
+/* Rediseño: verde salvo δmax > δadm */
+window.REDISENO_DIAG = window.REDISENO_DIAG || {};
+window.REDISENO_DIAG['impacto-caida'] = function () {   // rojo solo si δmax > δadm (ING, 2026-12-04)
+  const L = window.IMR_LAST, v = L && L.ver;
+  if (!v || v.ok) return [];
+  const n = (x, d) => isFinite(x) ? x.toLocaleString('es-CL', { maximumFractionDigits: d }) : '—';
+  return [{ el: 'Desplazamiento del punto', falla: `δmax = ${n(L.r.dmax * 1000, 1)} mm > δadm = ${n(L.o.dadm, 1)} mm.`,
+    falta: `Cualquiera de estas (por separado): altura de caída H ≤ ${n(v.Hmax, 3)} m; masa M ≤ ${n(v.Mmax, 1)} kg; o rigidez del punto k ≥ ${n(v.kmin, 1)} tf/m (actual ${n(L.r.k, 1)} tf/m), rigidizando la estructura en RAM y volviendo a cargar el .zip.` }];
+};
 
 const CALC_RENDERERS = { impactoCaida: renderImpactoCaida, empujeVentilador: renderEmpujeVentilador, soCalzado: renderSoCalzado, arriostramientos: renderArriostramientos, informes: renderInformes, murosTrafo: renderMurosTrafo, memorias: renderMemorias, eett: renderEETT, vigaFundTorsion: renderVigaFundTorsion, costaneras: renderCostaneras, perfilesH: renderPerfilesH, flexionAtiesadores: renderFlexionAtiesadores,
   estanqueAcero: renderEstanqueAcero, fundacionEquipoDinamico: renderFundacionEquipoDinamico,
