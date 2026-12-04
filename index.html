@@ -52977,14 +52977,14 @@ async function mvsCapturar() {
   fsToast('Resultado de «' + cap.nombre + '» enviado al Constructor de Memorias.');
   location.hash = 'memorias';
 }
-async function mvsCapturaObj() {
+async function mvsCapturaObj(sil) {   // sil: sin avisos (memoria consolidada, que revisa el bloqueo antes)
   const main = document.getElementById('mainView'), id = (location.hash || '').replace('#', '');
   const tool = (typeof TOOLS !== 'undefined' ? TOOLS : []).find(t => t.id === id);
-  if (!tool || id === 'memorias') { fsToast('Abre primero la planilla de cálculo.'); return null; }
-  if (calcAvisoBloqueo()) return null;
+  if (!tool || id === 'memorias') { if (!sil) fsToast('Abre primero la planilla de cálculo.'); return null; }
+  if (!sil && calcAvisoBloqueo()) return null;
   const sheet = document.getElementById('printSheetCompleto');
   const secs = sheet && sheet.innerHTML.trim() ? mvsLeerHoja(sheet) : mvsLeerPaneles(main);
-  if (!secs.length) { fsToast('Esta planilla no tiene resultados para la memoria.'); return null; }
+  if (!secs.length) { if (!sil) fsToast('Esta planilla no tiene resultados para la memoria.'); return null; }
   const figs = [];
   try {
     const html = typeof printEsquemasHtml === 'function' ? printEsquemasHtml() : '';
@@ -53199,7 +53199,7 @@ function mvsAnexoHtml(C) {
 /* ---------- interfaz ---------- */
 function mvsBarraTipo(container, tipo) {
   const bar = document.createElement('div'); bar.className = 'mvs-tipo';
-  const T = [['general', 'Memoria general (estructura completa)'], ['ram', 'Memoria con archivo RAM'], ['express', 'Memoria express (2–3 hojas)'], ['simple', 'Verificación individual (desde una planilla)']];
+  const T = [['general', 'Memoria general (estructura completa)'], ['ram', 'Memoria con archivo RAM'], ['express', 'Memoria express (2–3 hojas)'], ['simple', 'Verificación individual (desde una planilla)'], ['consolidada', 'Memoria consolidada (todas las planillas del proyecto)']];
   bar.innerHTML = '<span>Tipo de memoria:</span>' + T.map(([k, t]) => `<button type="button" class="mcm-tog${tipo === k ? ' on' : ''}" data-tipo="${k}">${t}</button>`).join('');
   bar.addEventListener('click', e => { const b = e.target.closest('[data-tipo]'); if (!b || b.dataset.tipo === tipo) return; try { localStorage.setItem(MVS_TIPO, b.dataset.tipo); } catch (er) {} renderMemorias(container); });
   return bar;
@@ -53266,6 +53266,425 @@ function renderMemoriaSimple(container) {
     finally { b.disabled = false; b.textContent = t0; }
   });
 }
+/* =========================================================================
+   MEMORIA CONSOLIDADA (tipo del Constructor, ING 04-12-2026)
+   Reúne en una sola memoria todas las planillas de la Mesa usadas en un mismo proyecto de POWER.
+   1) Planillas: «Buscar planillas del proyecto» recorre la carpeta base (o la carpeta que se elija) y toma
+      cada cálculo guardado (.json de «Guardar cálculo») cuyo proyecto de POWER tiene el código fijado;
+      también se arrastran .json o se envían desde la planilla abierta («🖨 Imprimir ▾ → 📚 Agregar a la
+      memoria consolidada»).
+   2) «Armar memoria»: abre cada planilla con sus datos guardados, la deja recalcular y captura sus
+      resultados igual que «Enviar al Constructor de Memorias» (mvsCapturaObj). Las capturas se guardan
+      en IndexedDB (mesaMemConsol/caps); la lista y los textos en localStorage (mesaMemConsol.v1).
+   3) Memoria: capítulos por disciplina (cargas → acero → madera → hormigón → conexiones → fundaciones →
+      hidráulica → fuego), un subcapítulo por planilla, normativa y materiales unificados, resumen de
+      cumplimiento, conclusiones, alcances y, si ING lo pide, anexos con la hoja completa de cada planilla.
+   Control de coherencia (solo pantalla): mismo parámetro con valores distintos entre planillas.
+   Todo se transcribe de las planillas: nada se supone.
+   ========================================================================= */
+const MCO_LS = 'mesaMemConsol.v1';
+const MCO_ORDEN = ['Cargas', 'Acero', 'Madera', 'Hormigón armado', 'Conexiones', 'Geotecnia y fundaciones', 'Hidráulica y pavimentación', 'Estudios contra el fuego', 'Protección contra caídas'];
+const MCO_CAPS = {'Cargas':'CARGAS Y SOLICITACIONES', 'Acero':'ELEMENTOS DE ACERO', 'Madera':'ELEMENTOS DE MADERA', 'Hormigón armado':'ELEMENTOS DE HORMIGÓN ARMADO', 'Conexiones':'CONEXIONES',
+  'Geotecnia y fundaciones':'GEOTECNIA Y FUNDACIONES', 'Hidráulica y pavimentación':'HIDRÁULICA Y PAVIMENTACIÓN', 'Estudios contra el fuego':'ESTUDIOS CONTRA EL FUEGO', 'Protección contra caídas':'PROTECCIÓN CONTRA CAÍDAS'};
+function mcoDef() { return {v:1, sub1:'', sub2:'', intro:null, desc:'', concl:null, alc:null, normExtra:'', anexos:null, items:[], img:null}; }
+function mcoLoad() { const s = mcmLsLeer(MCO_LS), o = Object.assign(mcoDef(), s && typeof s === 'object' ? s : {}); if (!Array.isArray(o.items)) o.items = []; return o; }
+const mcoGuardar = K => mcmLsGuardar(MCO_LS, K, 'La memoria consolidada es grande para el autoguardado (imagen de portada): quítela o use una más liviana.');
+// capturas (pueden pesar varios MB por las figuras y la hoja completa): IndexedDB
+const mcoDB = (() => { let p = null; return () => p || (p = new Promise((res, rej) => { const r = indexedDB.open('mesaMemConsol', 1); r.onupgradeneeded = () => r.result.createObjectStore('caps'); r.onsuccess = () => res(r.result); r.onerror = () => { p = null; rej(r.error); }; })); })();
+async function mcoCapGet(id) { try { const db = await mcoDB(); return await new Promise(res => { const q = db.transaction('caps').objectStore('caps').get(id); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch (e) { return null; } }
+async function mcoCapPut(id, cap) { try { const db = await mcoDB(); await new Promise(res => { const t = db.transaction('caps', 'readwrite'); t.objectStore('caps').put(cap, id); t.oncomplete = t.onerror = t.onabort = () => res(); }); } catch (e) {} }
+async function mcoCapDel(id) { try { const db = await mcoDB(); await new Promise(res => { const t = db.transaction('caps', 'readwrite'); t.objectStore('caps').delete(id); t.oncomplete = t.onerror = t.onabort = () => res(); }); } catch (e) {} }
+const mcoTool = id => (typeof TOOLS !== 'undefined' ? TOOLS : []).find(t => t.id === id);
+const mcoEsRec = r => !!(r && r.toolId && r.fields && (() => { const t = mcoTool(r.toolId); return t && t.cat !== 'Documentos' && t.calc && CALC_RENDERERS[t.calc]; })());
+const mcoNorm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toUpperCase();
+const mcoRecCod = r => (r.power && r.power.codigo) || String(r.proyecto || '').split(/\s+—\s+/)[0] || '';
+const mcoCodigo = P => (typeof PROYECTO_POWER !== 'undefined' && PROYECTO_POWER && PROYECTO_POWER.codigo) || P.codigo || '';
+const mcoCorto = n => String(n || '').replace(/\s*[(—].*$/, '').trim() || String(n || '');
+const mcoFecha = iso => { const d = new Date(iso); return isNaN(d) ? '' : `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`; };
+// agrega un cálculo a la lista; el mismo archivo (nombre + carpeta) se reemplaza en vez de duplicarse
+function mcoAgregar(K, rec, archivo, ruta) {
+  const r = (ruta || []).join('/'), i = K.items.findIndex(x => x.archivo === archivo && (x.ruta || []).join('/') === r && archivo && !/^\(/.test(archivo));
+  const tool = mcoTool(rec.toolId);
+  const it = {id:'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), toolId:rec.toolId, nombre:(tool && tool.name) || rec.toolName || rec.toolId, calculo:rec.calculo || '',
+    archivo:archivo || '(sin guardar)', ruta:ruta || null, savedAt:rec.savedAt || '', record:rec, anexo:true, est:null, err:''};
+  if (i >= 0) { mcoCapDel(K.items[i].id); it.anexo = K.items[i].anexo; K.items[i] = it; return it; }
+  if (K.items.some(x => x.toolId === it.toolId && x.savedAt && x.savedAt === it.savedAt && JSON.stringify(x.record.fields) === JSON.stringify(rec.fields))) return null;
+  K.items.push(it); return it;
+}
+// recorre una carpeta (y sus subcarpetas) buscando cálculos guardados del proyecto
+async function mcoBuscar(dirH, codigo, prog) {
+  const out = [], SKIP = /^(\.|node_modules$|\$recycle|system volume|archivo ing$)/i, cod = mcoNorm(codigo); let n = 0;
+  async function rec(d, ruta, prof) {
+    if (prof > 8 || n > 40000) return;
+    for await (const [nom, h] of d.entries()) {
+      if (++n % 150 === 0 && prog) prog(n, out.length);
+      if (h.kind === 'directory') { if (!SKIP.test(nom)) { try { await rec(h, ruta.concat(nom), prof + 1); } catch (e) {} } continue; }
+      if (!/\.json$/i.test(nom)) continue;
+      try { const f = await h.getFile(); if (f.size > 4e6) continue; const r = JSON.parse(await f.text()); if (mcoEsRec(r) && mcoNorm(mcoRecCod(r)) === cod) out.push({rec:r, archivo:nom, ruta}); } catch (e) {}
+    }
+  }
+  await rec(dirH, [], 0);
+  return out;
+}
+// espera a que la planilla recién abierta termine de calcular (la hoja de impresión deja de cambiar)
+async function mcoEsperar() {
+  const z = ms => new Promise(r => setTimeout(r, ms));
+  await z(450);
+  let ant = -1, igual = 0;
+  for (let k = 0; k < 24 && igual < 2; k++) {
+    const s = document.getElementById('printSheetCompleto'), main = document.getElementById('mainView');
+    const L = (s ? s.innerHTML.length : 0) + (main ? main.querySelectorAll('.panel').length : 0);
+    igual = L === ant ? igual + 1 : 0; ant = L; await z(250);
+  }
+}
+let MCO_ARMANDO = false;
+function mcoProg(txt) {
+  let el = document.getElementById('mcoProg');
+  if (!txt) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('div'); el.id = 'mcoProg'; el.style.cssText = 'position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;background:rgba(15,30,50,.45)'; document.body.appendChild(el); }
+  el.innerHTML = `<div style="background:#fff;color:#14233a;border-radius:10px;padding:1rem 1.4rem;box-shadow:0 10px 30px rgba(0,0,0,.3);font:600 .95rem/1.4 Arial;max-width:520px">📚 Armando la memoria consolidada<br><small style="font-weight:400;color:#4a5a70">${txt}</small></div>`;
+}
+// abre cada planilla con sus datos guardados, la recalcula y captura sus resultados
+async function mcoArmar(K, ids) {
+  if (MCO_ARMANDO) return; MCO_ARMANDO = true;
+  const items = K.items.filter(it => !ids || ids.includes(it.id));
+  const cache = {}, pw = typeof PROYECTO_POWER !== 'undefined' ? PROYECTO_POWER : null, calc0 = PROYECTO_META.calculo, toast0 = window.fsToast;
+  items.forEach(it => { if (!(it.toolId in cache)) cache[it.toolId] = TOOL_STATE_CACHE[it.toolId]; });
+  window.fsToast = () => {};          // sin avisos de «Cálculo abierto» por cada planilla
+  try {
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      mcoProg(`Planilla ${i + 1} de ${items.length}: ${esc(mcoCorto(it.nombre))}${it.archivo ? ' — ' + esc(it.archivo) : ''}`);
+      try {
+        await fsAbrirConAviso(it.record, it.archivo);
+        mcoProg(`Planilla ${i + 1} de ${items.length}: ${esc(mcoCorto(it.nombre))} — calculando…`);
+        await mcoEsperar();
+        const bloq = typeof calcBloqueoExport === 'function' ? calcBloqueoExport() : '';
+        const cap = bloq ? null : await mvsCapturaObj(true);
+        if (cap) { await mcoCapPut(it.id, cap); it.est = 'ok'; it.err = ''; it.capAt = new Date().toISOString(); }
+        else { it.est = 'error'; it.err = bloq ? 'La planilla no permite exportar: ' + bloq : 'La planilla no entregó resultados (revise sus datos).'; await mcoCapDel(it.id); }
+      } catch (e) { it.est = 'error'; it.err = 'No se pudo abrir o calcular: ' + ((e && e.message) || e); }
+      mcoGuardar(K);
+    }
+  } finally {
+    window.fsToast = toast0;
+    mcoProg('Volviendo al Constructor de Memorias…');
+    try { localStorage.setItem(MVS_TIPO, 'consolidada'); } catch (e) {}
+    if (location.hash.replace('#', '') !== 'memorias') await new Promise(res => { window.addEventListener('hashchange', function h() { window.removeEventListener('hashchange', h); setTimeout(res, 0); }); location.hash = 'memorias'; });
+    // se devuelve cada planilla al estado en que el usuario la tenía en esta sesión y el proyecto fijado
+    Object.keys(cache).forEach(k => { if (cache[k] === undefined) delete TOOL_STATE_CACHE[k]; else TOOL_STATE_CACHE[k] = cache[k]; });
+    PROYECTO_META.calculo = calc0;
+    const pw1 = typeof PROYECTO_POWER !== 'undefined' ? PROYECTO_POWER : null;
+    if (JSON.stringify(pw1) !== JSON.stringify(pw) && typeof powerFijar === 'function') powerFijar(pw);
+    mcoProg(null); MCO_ARMANDO = false;
+    const main = document.getElementById('mainView'); if (main && location.hash.replace('#', '') === 'memorias') renderMemorias(main);
+    const malos = items.filter(it => it.est !== 'ok').length;
+    fsToast(malos ? `Memoria armada: ${items.length - malos} de ${items.length} planillas capturadas; revise las marcadas con ✗.` : `Memoria armada con ${items.length} planilla${items.length === 1 ? '' : 's'}.`);
+  }
+}
+// 🖨 Imprimir ▾ → 📚 Agregar a la memoria consolidada (desde la planilla abierta)
+async function mcoDesdePlanilla() {
+  const tool = fsCurrentTool();
+  if (!tool || tool.cat === 'Documentos') { fsToast('Abre primero una planilla de cálculo.'); return; }
+  const cap = await mvsCapturaObj(); if (!cap) return;
+  const K = mcoLoad(), v = FS_ARCHIVO[tool.id];
+  const it = mcoAgregar(K, fsBuildRecord(tool), v ? v.nombre : '(sin guardar)', v ? v.ruta : null);
+  if (!it) { fsToast('Esa planilla ya está en la memoria consolidada.'); return; }
+  await mcoCapPut(it.id, cap); it.est = 'ok'; it.capAt = new Date().toISOString(); mcoGuardar(K);
+  try { localStorage.setItem(MVS_TIPO, 'consolidada'); } catch (e) {}
+  fsToast('«' + mcoCorto(tool.name) + '» agregada a la memoria consolidada' + (v ? '' : ' (guarde el cálculo para poder volver a armarla después)') + '.');
+  location.hash = 'memorias';
+}
+/* ---------- lectura de las capturas ---------- */
+function mcoEstado(C) {
+  const E = mvsEstados(C).map(e => Object.assign({}, e, {lab:String(e.lab).replace(/[\s:]+$/, '')})), ok = E.filter(e => e.est === 'CUMPLE').length, no = E.filter(e => e.est === 'NO CUMPLE').length, nv = E.filter(e => e.est === 'NO VERIFICADO').length;
+  return {E, ok, no, nv, est: no ? 'NO CUMPLE' : (nv ? 'NO VERIFICADO' : (ok ? 'CUMPLE' : 'SIN ESTADO'))};
+}
+// razón D/C máxima: celdas marcadas como D/C en la hoja de cálculo de la planilla
+function mcoDcMax(C) {
+  let m = null;
+  C.secs.filter(s => s.grupo === 'calculo').forEach(s => s.filas.forEach(f => {
+    const lab = f[0] ? f[0].t : '';
+    f.forEach((c, i) => { if (c.k !== 'd' && !(i > 0 && /\bD\s*\/\s*C\b|raz[oó]n de (utilizaci|dise[nñ]o|demanda)|utilizaci[oó]n/i.test(lab))) return;
+      const x = String(c.t).match(/-?\d+(?:[.,]\d+)?/); if (!x) return; const v = parseFloat(x[0].replace(',', '.')); if (isFinite(v) && v >= 0 && v < 20) m = m == null ? v : Math.max(m, v); });
+  }));
+  return m;
+}
+// identificación del cálculo (campo «Cálculo / elemento» de la planilla); el primer campo es el proyecto y no identifica
+const mcoIdent = C => C._ident != null ? C._ident : ((C.meta || []).length > 1 ? C.meta[1] : '');
+// propiedades de material: f'c, fy, fu, E, calidad, grado o clase (no factores φ, áreas ni espesores)
+const MCO_MAT = /^\s*(f'?c|f´c|fy[a-z]?|fu[a-z]?|fck|fyk|E)\b|\b(calidad|grado del acero|grado estructural|clase estructural|tipo de acero|especie)\b|m[oó]dulo de elasticidad/i;
+const MCO_COH = /zona s[ií]smica|tipo de suelo|categor[ií]a|importancia|\bf'?c\b|f´c|\bfy\b|\bfu\b|calidad|grado|velocidad.*viento|viento.*velocidad|exposici[oó]n|\bAo\b|aceleraci[oó]n efectiva|factor de modificaci[oó]n|\bR\b|nieve|altitud/i;
+const mcoLab = s => String(s || '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/[:·]+$/, '').replace(/\s+/g, ' ').trim();
+function mcoFilasDatos(C) {
+  const out = [];
+  C.secs.filter(s => s.grupo === 'datos' && !mvsIdent(s)).forEach(s => s.filas.forEach(f => {
+    if (f.length < 2 || !f[0].t || mvsVacio(f[1].t)) return;
+    out.push({lab:f[0].t, val:f.slice(1).map(c => c.t).filter(Boolean).join(' · ')});
+  }));
+  return out;
+}
+function mcoMateriales(caps) {
+  const M = new Map();
+  caps.forEach(({C}) => mcoFilasDatos(C).filter(r => MCO_MAT.test(r.lab) && r.val.length < 90).forEach(r => {
+    const k = mcoNorm(mcoLab(r.lab)) + '|' + mcoNorm(r.val);
+    if (!M.has(k)) M.set(k, {lab:r.lab, val:r.val, pl:[]});
+    const p = mcoCorto(C.nombre); if (!M.get(k).pl.includes(p)) M.get(k).pl.push(p);
+  }));
+  return [...M.values()].slice(0, 45);
+}
+function mcoCoherencia(caps) {
+  const M = new Map();
+  caps.forEach(({C}) => mcoFilasDatos(C).forEach(r => {
+    const l = mcoLab(r.lab); if (!MCO_COH.test(l) || l.length > 70) return;
+    const k = mcoNorm(l); if (!M.has(k)) M.set(k, {lab:l, vals:new Map()});
+    const vs = M.get(k).vals, v = r.val.trim(); if (!vs.has(v)) vs.set(v, []);
+    const p = mcoCorto(C.nombre); if (!vs.get(v).includes(p)) vs.get(v).push(p);
+  }));
+  return [...M.values()].filter(x => x.vals.size > 1 && new Set([...x.vals.values()].flat()).size > 1)
+    .map(x => ({lab:x.lab, vals:[...x.vals.entries()].map(([v, pl]) => ({v, pl}))}));
+}
+function mcoNormas(caps, K) {
+  const N = [], vis = new Set();
+  const add = n => { const k = mcoNorm(n).replace(/[\s.]+/g, ''); if (n && !vis.has(k)) { vis.add(k); N.push(n); } };
+  caps.forEach(({C}) => mvsNormas(C).forEach(add));
+  String(K.normExtra || '').split('\n').map(x => x.trim()).filter(Boolean).forEach(add);
+  return N;
+}
+// capítulos: planillas agrupadas por disciplina, en el orden de la lista dentro de cada una
+function mcoGrupos(caps) {
+  const G = MCO_ORDEN.map(c => ({cat:c, L:[]})), otros = {cat:'Otros', L:[]};
+  caps.forEach(x => { const t = mcoTool(x.it.toolId), g = G.find(g => t && g.cat === t.cat) || otros; g.L.push(x); });
+  return G.concat([otros]).filter(g => g.L.length);
+}
+const mcoIntroDef = (K, P, caps) => `La presente memoria de cálculo consolida las verificaciones realizadas para el proyecto «${mcmV(P.proyecto)}»${P.mandante ? ', de ' + P.mandante : ''}${P.ubicacion ? ', ubicado en ' + P.ubicacion : ''}. Reúne en un solo documento ${caps.length === 1 ? 'la planilla de cálculo utilizada' : 'las ' + caps.length + ' planillas de cálculo utilizadas'} en la Mesa de Cálculo de ING Estructural, con sus datos de entrada, materiales, cargas, verificaciones y resultados, ordenados por disciplina.`;
+function mcoConclDef(caps) {
+  if (!caps.length) return '[completar]';
+  const R = caps.map(x => ({n:mcoCorto(x.C.nombre) + (mcoIdent(x.C) ? ' (' + mcoIdent(x.C) + ')' : ''), s:mcoEstado(x.C)}));
+  const no = R.filter(r => r.s.est === 'NO CUMPLE'), nv = R.filter(r => r.s.est === 'NO VERIFICADO'), ok = R.filter(r => r.s.est === 'CUMPLE'), se = R.filter(r => r.s.est === 'SIN ESTADO');
+  const t = [];
+  if (!no.length && !nv.length && ok.length) t.push(`De acuerdo con los cálculos realizados, ${ok.length === R.length ? 'todas las planillas consolidadas cumplen' : ok.length + ' de las ' + R.length + ' planillas consolidadas cumplen'} con las verificaciones exigidas por la normativa indicada.`);
+  else if (ok.length) t.push(`De acuerdo con los cálculos realizados, cumplen con las verificaciones exigidas: ${ok.map(r => r.n).join('; ')}.`);
+  if (no.length) t.push(`No cumplen y deben modificarse antes de su construcción: ${no.map(r => r.n + ' — ' + r.s.E.filter(e => e.est === 'NO CUMPLE').map(e => e.lab).join(', ')).join('; ')}.`);
+  if (nv.length) t.push(`Quedan verificaciones pendientes por falta de antecedentes en: ${nv.map(r => r.n).join('; ')}. No se puede declarar el cumplimiento de esos elementos hasta completarlas.`);
+  if (se.length) t.push(`Las siguientes planillas entregan valores de diseño sin verificación de cumplimiento: ${se.map(r => r.n).join('; ')}.`);
+  return t.join('\n\n');
+}
+const mcoAlcDef = () => 'La presente memoria se limita a las verificaciones realizadas con las planillas indicadas en la tabla de planillas consolidadas. Los resultados dependen de los datos de entrada de cada planilla, que se transcriben en esta memoria. Cualquier cambio de geometría, materiales, cargas o condiciones de apoyo obliga a actualizar la planilla correspondiente y a emitir una nueva revisión de esta memoria.';
+const mcoT = (K, k, def) => K[k] != null ? K[k] : def;
+function mcoBuild(K, P, caps, o = {}) {
+  const B = []; let nT = 0, nF = 0;
+  const tab = (cap, head, rows, widths, align) => B.push({t:'table', cap:`Tabla ${++nT}: ${cap}`, head, rows, widths, align});
+  const par = t => String(t || '').split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).forEach(x => B.push({t:'p', text:x}));
+  B.push({t:'h1', text:'INTRODUCCIÓN Y OBJETIVO'}); par(mcoT(K, 'intro', mcoIntroDef(K, P, caps)));
+  B.push({t:'h1', text:'DESCRIPCIÓN DEL PROYECTO'}); par(K.desc || '[completar: descripción de la estructura, su ubicación, uso y sistema estructural]');
+  if (K.img && K.img.src) B.push({t:'fig', src:K.img.src, w:K.img.w, h:K.img.h, ancho:85, maxH:420, cap:`Figura ${++nF}: ${K.img.cap || 'Estructura del proyecto'}`});
+  B.push({t:'h1', text:'NORMATIVA'}); B.push({t:'p', text:'El cálculo se desarrolla según las siguientes normas y referencias, que corresponden a las indicadas en cada planilla consolidada:'});
+  const N = mcoNormas(caps, K); B.push({t:'ul', items:N.length ? N : ['[completar]']});
+  B.push({t:'h1', text:'PLANILLAS CONSOLIDADAS'});
+  B.push({t:'p', text:'La memoria consolida los siguientes cálculos, guardados en la Mesa de Cálculo de ING Estructural para este proyecto:'});
+  const G = mcoGrupos(caps); let k = 0;
+  tab('Planillas consolidadas', ['N°', 'Planilla', 'Elemento / identificación', 'Archivo', 'Estado'],
+    G.flatMap(g => g.L).map(x => [String(++k), mcoCorto(x.C.nombre), mcoIdent(x.C) || '—', x.it.archivo + (x.it.savedAt ? ' (' + mcoFecha(x.it.savedAt) + ')' : ''), mcoEstado(x.C).est]), [600, 3000, 2600, 2500, 1500], ['c', 'l', 'l', 'l', 'c']);
+  const M = mcoMateriales(caps);
+  B.push({t:'h1', text:'MATERIALES'});
+  if (M.length) { B.push({t:'p', text:'Los materiales y calidades considerados en las planillas son los siguientes:'}); tab('Materiales considerados', ['Parámetro', 'Valor', 'Planilla'], M.map(m => [m.lab, m.val, m.pl.join('; ')]), [3300, 3100, 3500], ['l', 'l', 'l']); }
+  else B.push({t:'p', text:'Los materiales se indican en los datos de entrada de cada planilla.'});
+  G.forEach(g => {
+    B.push({t:'h1', text:MCO_CAPS[g.cat] || 'OTRAS VERIFICACIONES'});
+    g.L.forEach(({C, it}) => {
+      const tool = mcoTool(it.toolId) || {}, id = mcoIdent(C), S = mcoEstado(C);
+      B.push({t:'h2', text:mcoCorto(C.nombre) + (id ? ' — ' + id : '')});
+      B.push({t:'p', text:`Cálculo realizado con la planilla «${C.nombre}» de la Mesa de Cálculo de ING Estructural (archivo «${it.archivo}»${it.savedAt ? ', guardado el ' + mcoFecha(it.savedAt) : ''}).${tool.desc ? ' ' + tool.desc : ''}`});
+      const D = mcoFilasDatos(C);
+      if (D.length) tab('Datos de entrada — ' + mcoCorto(C.nombre), ['Parámetro', 'Valor'], D.slice(0, 40).map(r => [r.lab, r.val]), [6000, 3920], ['l', 'l']);
+      if (S.E.length) tab('Verificaciones — ' + mcoCorto(C.nombre), ['Verificación', 'Resultado', 'Estado'], S.E.map(e => [e.lab, e.val || '—', e.est]), [4700, 3620, 1600], ['l', 'c', 'c']);
+      else C.secs.filter(s => s.grupo === 'calculo').slice(0, 4).forEach(s => {
+        const rows = s.filas.filter(f => f.length >= 2 && f[0].t).slice(0, 14).map(f => [f[0].t, f.slice(1).map(c => c.t).filter(Boolean).join(' · ')]);
+        if (rows.length) tab(s.titulo.replace(/^\d+\.\s*/, '') + ' — ' + mcoCorto(C.nombre), ['Concepto', 'Valor'], rows, [5200, 4720], ['l', 'l']);
+      });
+      (C.figs || []).slice(0, 3).forEach(f => B.push({t:'fig', src:f.src, w:f.w, h:f.h, ancho:80, maxH:380, cap:`Figura ${++nF}: ${f.cap} — ${mcoCorto(C.nombre)}`}));
+      const dc = mcoDcMax(C);
+      B.push({t:'p', text: S.est === 'CUMPLE' ? `Resultado: cumple las ${S.ok} verificaciones realizadas${dc != null ? ', con razón demanda/capacidad máxima ' + mcmNum(dc) : ''}.`
+        : S.est === 'NO CUMPLE' ? `Resultado: no cumple ${S.no} de ${S.ok + S.no + S.nv} verificaciones (${S.E.filter(e => e.est === 'NO CUMPLE').map(e => e.lab).join('; ')}).`
+        : S.est === 'NO VERIFICADO' ? `Resultado: ${S.ok} verificaciones cumplen y ${S.nv} quedan sin verificar por falta de antecedentes (${S.E.filter(e => e.est === 'NO VERIFICADO').map(e => e.lab).join('; ')}).`
+        : 'Resultado: la planilla entrega los valores de diseño indicados en las tablas anteriores.'});
+    });
+  });
+  B.push({t:'h1', text:'RESUMEN DE CUMPLIMIENTO'});
+  B.push({t:'p', text:'La siguiente tabla resume el estado de cada planilla consolidada:'});
+  tab('Resumen de cumplimiento', ['Planilla', 'Elemento', 'Verificaciones que cumplen', 'D/C máx. (–)', 'Estado'],
+    G.flatMap(g => g.L).map(({C}) => { const S = mcoEstado(C), dc = mcoDcMax(C); return [mcoCorto(C.nombre), mcoIdent(C) || '—', S.E.length ? `${S.ok} de ${S.ok + S.no + S.nv}` : '—', dc != null ? mcmNum(dc) : '—', S.est]; }), [2900, 2400, 1900, 1200, 1520], ['l', 'l', 'c', 'c', 'c']);
+  B.push({t:'h1', text:'CONCLUSIONES'}); par(mcoT(K, 'concl', mcoConclDef(caps)));
+  B.push({t:'h1', text:'ALCANCES Y LIMITACIONES'}); par(mcoT(K, 'alc', mcoAlcDef()));
+  if (K.anexos === true) {
+    const A = G.flatMap(g => g.L).filter(x => x.it.anexo !== false && x.C.hoja);
+    A.forEach((x, i) => {
+      const L = i < 26 ? String.fromCharCode(65 + i) : 'A' + String.fromCharCode(65 + i - 26);
+      B.push({t:'pb'}); B.push({t:'ha', text:`ANEXO ${L} — ${mcoCorto(x.C.nombre).toUpperCase()}${mcoIdent(x.C) ? ' (' + mcoIdent(x.C) + ')' : ''}`});
+      B.push({t:'p', text:`Impresión completa de la planilla «${x.C.nombre}» (archivo «${x.it.archivo}»), con los datos de entrada, el desarrollo del cálculo y los esquemas.` + (o.word ? ' La impresión se incluye en la versión PDF de esta memoria.' : '')});
+      if (!o.word) B.push({t:'hoja', html:x.C.hoja});
+    });
+  }
+  let n1 = 0, n2 = 0;
+  B.forEach(b => { if (b.t === 'h1') { n1++; n2 = 0; b.num = `${n1}.`; } else if (b.t === 'h2') { n2++; b.num = `${n1}.${n2}`; } });
+  return B;
+}
+/* ---------- interfaz ---------- */
+function renderMemoriaConsolidada(container) {
+  const S0 = mcmLoad(), P = S0.proy; let K = mcoLoad(), CAPS = {};
+  const root = document.createElement('div'); root.className = 'mcm-ui'; container.appendChild(root);
+  const sv = () => mcoGuardar(K);
+  const caps = () => K.items.filter(it => CAPS[it.id]).map(it => { const C = CAPS[it.id]; C._ident = String((it.record && it.record.calculo) || ((C.meta || []).length > 1 ? C.meta[1] : '')).trim(); return {it, C}; });
+  const doc = () => ({proy:Object.assign({}, P, {titulo:'MEMORIA DE CÁLCULO', sub1:K.sub1 || 'Memoria consolidada', sub2:K.sub2}), portada:{img:K.img && K.img.src ? K.img : null, logo:P.logoCli || null}});
+  const IP = (k, lab, ph) => `<div class="field"><label>${lab}</label><input type="text" data-p="${k}" value="${esc(P[k] || '')}" placeholder="${esc(ph || '')}"${k === 'codigo' && PROYECTO_POWER ? ' readonly title="Lo fija el proyecto de POWER"' : ''}></div>`;
+  const IK = (k, lab, ph) => `<div class="field"><label>${lab}</label><input type="text" data-k="${k}" value="${esc(K[k] || '')}" placeholder="${esc(ph || '')}"></div>`;
+  const blk = (k, t, val, rows) => `<div class="mem-blk"><h4>${t} ${K[k] != null ? `<span class="mem-tag">editado</span><button type="button" class="btn-add" data-kreset="${k}" style="margin:0 0 0 auto;padding:.1rem .5rem">↺ sugerido</button>` : '<small>texto sugerido</small>'}</h4><textarea data-k="${k}" rows="${rows}">${esc(val)}</textarea></div>`;
+  const estHtml = it => {
+    if (it.est === 'error') return `<span style="color:#b91c1c" title="${esc(it.err)}">✗ ${esc(it.err)}</span>`;
+    const C = CAPS[it.id]; if (!C) return '<span style="color:#92400e">pendiente de armar</span>';
+    const S = mcoEstado(C), col = S.est === 'CUMPLE' ? '#15803d' : S.est === 'NO CUMPLE' ? '#b91c1c' : S.est === 'NO VERIFICADO' ? '#92400e' : '#475569';
+    return `<b style="color:${col}">${S.est === 'CUMPLE' ? '✓ ' : S.est === 'NO CUMPLE' ? '✗ ' : ''}${S.est}</b>${S.E.length ? ` <small>(${S.ok} de ${S.ok + S.no + S.nv})</small>` : ''}`;
+  };
+  function html() {
+    const cod = mcoCodigo(P), cs = caps(), coh = mcoCoherencia(cs), pend = K.items.filter(it => !CAPS[it.id]).length;
+    const ajeno = it => { const c = mcoRecCod(it.record); return cod && c && mcoNorm(c) !== mcoNorm(cod); };
+    const filas = K.items.map((it, i) => `<tr><td style="text-align:center">${i + 1}</td><td><b>${esc(mcoCorto(it.nombre))}</b>${CAPS[it.id] && mcoIdent(CAPS[it.id]) ? '<br><small>' + esc(mcoIdent(CAPS[it.id])) + '</small>' : ''}</td>
+        <td><small>${esc(it.archivo)}${it.ruta && it.ruta.length ? '<br>' + esc(it.ruta.join(' / ')) : ''}${it.savedAt ? '<br>guardado ' + mcoFecha(it.savedAt) : ''}</small>${ajeno(it) ? `<br><small style="color:#b91c1c">⚠ es del proyecto ${esc(mcoRecCod(it.record))}</small>` : ''}</td>
+        <td>${estHtml(it)}</td><td style="white-space:nowrap"><button type="button" class="btn-add" data-up="${i}" title="Subir" style="margin:0;padding:.1rem .45rem">↑</button><button type="button" class="btn-add" data-dn="${i}" title="Bajar" style="margin:0 0 0 .2rem;padding:.1rem .45rem">↓</button><button type="button" class="btn-add" data-del="${i}" title="Quitar de la memoria" style="margin:0 0 0 .2rem;padding:.1rem .45rem">✕</button></td></tr>`).join('');
+    const anx = K.anexos === true ? `<div class="mem-checks" style="margin-top:.4rem">${K.items.map((it, i) => `<label><input type="checkbox" data-anx="${i}" ${it.anexo !== false ? 'checked' : ''}${CAPS[it.id] && CAPS[it.id].hoja ? '' : ' disabled'}> <span>${esc(mcoCorto(it.nombre))}${CAPS[it.id] && mcoIdent(CAPS[it.id]) ? ' — ' + esc(mcoIdent(CAPS[it.id])) : ''}${CAPS[it.id] && !CAPS[it.id].hoja ? ' <small>(sin hoja de impresión)</small>' : ''}</span></label>`).join('')}</div>` : '';
+    return `<div class="calc-head"><h1>Memoria consolidada</h1><div class="sub">Una sola memoria con todas las planillas de la Mesa usadas en un mismo proyecto: normativa y materiales unificados, un capítulo por disciplina con cada planilla, resumen de cumplimiento, conclusiones y, si se pide, anexos con la hoja completa de cada planilla.</div></div>
+      <div class="panel"><h3>1 · Proyecto y portada</h3><div class="field-grid">${IP('proyecto', 'Proyecto')}${IP('mandante', 'Cliente / mandante')}${IP('codigo', 'Código POWER')}${IP('ubicacion', 'Ubicación')}
+        ${IK('sub1', 'Subtítulo', 'vacío = «Memoria consolidada»')}${IK('sub2', 'Segundo subtítulo', 'vacío = nombre del proyecto')}${IP('fecha', 'Fecha')}${IP('rev', 'Revisión')}${IP('elaboro', 'Elaboró')}${IP('reviso', 'Revisó (opcional)')}</div>
+        <div class="mcm-drop mcm-drop-s" data-drop="img" tabindex="0"><b>📐 Imagen de la estructura (opcional)</b><span>Va en la portada y en la descripción. Arrastra, haz clic o pega con Ctrl+V.</span>${K.img && K.img.src ? `<div class="mcm-thumbs"><div class="mcm-th"><img src="${K.img.src}"><input type="text" data-imgcap value="${esc(K.img.cap || '')}" placeholder="Leyenda"><button type="button" data-imgdel title="Quitar">✕</button></div></div>` : ''}</div></div>
+      <div class="panel"><h3>2 · Planillas del proyecto</h3>
+        <div class="mem-btns"><button type="button" class="mem-btn" data-act="buscar">🔎 Buscar planillas del proyecto</button><button type="button" class="mem-btn" data-act="buscarOtra">📂 Buscar en otra carpeta…</button><button type="button" class="mem-btn" data-act="elegirJson">➕ Agregar archivos .json…</button></div>
+        <div class="note">${cod ? `Busca en la carpeta base y sus subcarpetas los cálculos guardados con «Guardar cálculo» del proyecto <b>${esc(cod)}</b>.` : '<b>Fije primero el proyecto de POWER</b> (barra de arriba) para buscar sus planillas por código.'} También puede arrastrar archivos .json aquí, o desde cualquier planilla usar <b>«🖨 Imprimir ▾ → 📚 Agregar a la memoria consolidada»</b>.</div>
+        <div class="mcm-drop mcm-drop-s" data-drop="json" tabindex="0"><b>⇩ Arrastre aquí cálculos guardados (.json)</b><span>uno o varios a la vez</span></div>
+        ${K.items.length ? `<div style="overflow-x:auto;margin-top:.6rem"><table class="mco-tab"><thead><tr><th>N°</th><th>Planilla</th><th>Archivo</th><th>Estado</th><th></th></tr></thead><tbody>${filas}</tbody></table></div>
+          <div class="mem-btns" style="margin-top:.6rem"><button type="button" class="mem-btn" data-act="armar">⚙ ${pend === K.items.length ? 'Armar memoria' : (pend ? `Armar las ${pend} pendientes` : 'Volver a armar todas')}</button>${pend && pend < K.items.length ? '<button type="button" class="mem-btn" data-act="armarTodo">⟳ Volver a armar todas</button>' : ''}<button type="button" class="mem-btn" data-act="vaciar">🗑 Vaciar lista</button></div>
+          <div class="note">«Armar» abre cada planilla con sus datos guardados, la recalcula con la versión actual de la Mesa y toma sus resultados. Tarda unos segundos por planilla.</div>` : '<div class="note" style="margin-top:.6rem">Aún no hay planillas en la lista.</div>'}
+        ${coh.length ? `<div class="mco-coh"><b>⚠ Datos distintos entre planillas</b> <small>(solo aviso en pantalla; no va en la memoria)</small><ul>${coh.map(c => `<li><b>${esc(c.lab)}</b>: ${c.vals.map(v => `«${esc(v.v)}» en ${esc(v.pl.join(', '))}`).join(' · ')}</li>`).join('')}</ul></div>` : (cs.length > 1 ? '<div class="note" style="color:#15803d">✓ Sin datos discrepantes entre planillas en zona sísmica, suelo, materiales, viento y categoría.</div>' : '')}
+      </div>
+      <div class="panel"><h3>3 · Textos</h3>${blk('intro', 'Introducción y objetivo', mcoT(K, 'intro', mcoIntroDef(K, P, cs)), 3)}
+        <div class="mem-blk"><h4>Descripción del proyecto</h4><textarea data-k="desc" rows="3" placeholder="Estructura, ubicación, uso, sistema estructural">${esc(K.desc)}</textarea></div>
+        <div class="mem-blk"><h4>Normas adicionales <small>(una por línea; se suman a las de las planillas)</small></h4><textarea data-k="normExtra" rows="2">${esc(K.normExtra)}</textarea></div>
+        ${blk('concl', 'Conclusiones', mcoT(K, 'concl', mcoConclDef(cs)), 4)}${blk('alc', 'Alcances y limitaciones', mcoT(K, 'alc', mcoAlcDef()), 3)}</div>
+      <div class="panel"><h3>4 · Anexos</h3>
+        <div class="mem-blk"><h4>¿Incluir anexos con la hoja completa de las planillas?</h4>
+          <div class="mem-btns"><button type="button" class="mcm-tog${K.anexos === true ? ' on' : ''}" data-anexos="si">Sí</button><button type="button" class="mcm-tog${K.anexos === false ? ' on' : ''}" data-anexos="no">No</button></div>
+          <div class="note">${K.anexos === true ? 'Marque las planillas que llevan anexo. Cada anexo es la impresión completa de la planilla (todas las tablas, pasos y esquemas); alarga la memoria.' : K.anexos === false ? 'La memoria lleva solo los capítulos resumidos de cada planilla.' : 'Elija una opción. Mientras no responda, la memoria se arma sin anexos.'}</div>${anx}</div></div>
+      <div class="panel"><h3>5 · Emitir memoria</h3>
+        <div class="mem-btns"><button type="button" class="mem-btn" data-act="word">⬇ Word</button><button type="button" class="mem-btn" data-act="verpdf" title="Ver la memoria en PDF sin descargarla">👁 Ver PDF</button><button type="button" class="mem-btn" data-act="pdf">🖨 Imprimir / Guardar PDF</button></div>
+        <div class="note">PDF: en el cuadro de impresión elija «Guardar como PDF», tamaño Carta y márgenes «Ninguno». El Word y una copia PDF quedan en Archivo ING con el código del proyecto.${K.anexos === true ? ' Los anexos con la hoja completa van solo en el PDF.' : ''}</div>
+        <div class="mem-prev-wrap" id="mcoPrev"></div></div>
+      <input type="file" accept=".json,application/json" multiple id="mcoJsonIn" hidden><input type="file" accept="image/*" id="mcoImgIn" hidden>`;
+  }
+  let tok = 0, tp = null;
+  async function prev() {
+    const t = ++tok, w = root.querySelector('#mcoPrev'); if (!w) return;
+    if (!caps().length) { w.innerHTML = '<div class="note">La vista previa aparece cuando haya planillas armadas.</div>'; return; }
+    try { const R = await mpgPaginar(doc(), mcoBuild(K, P, caps())); if (t === tok) mpgMostrar(root.querySelector('#mcoPrev'), R.html); } catch (e) { console.error(e); }
+  }
+  const prevLuego = () => { clearTimeout(tp); tp = setTimeout(prev, 400); };
+  function draw() { const y = window.scrollY; root.innerHTML = html(); window.scrollTo(0, y); prev(); }
+  async function cargarCaps() { CAPS = {}; for (const it of K.items) { const c = await mcoCapGet(it.id); if (c) CAPS[it.id] = c; } }
+  cargarCaps().then(draw);
+  root.innerHTML = '<div class="note">Cargando la memoria consolidada…</div>';
+  function agregar(L, origen) {
+    let n = 0, ya = 0, aj = 0; const cod = mcoCodigo(P);
+    L.forEach(x => { if (cod && mcoNorm(mcoRecCod(x.rec)) !== mcoNorm(cod)) aj++; mcoAgregar(K, x.rec, x.archivo, x.ruta) ? n++ : ya++; });
+    sv(); draw();
+    fsToast(n ? `${n} planilla${n === 1 ? '' : 's'} agregada${n === 1 ? '' : 's'}${origen ? ' ' + origen : ''}${ya ? ` (${ya} ya estaban)` : ''}${aj ? `; ${aj} de otro proyecto (marcadas con ⚠)` : ''}. Pulse «Armar memoria».` : (ya ? 'Esas planillas ya estaban en la lista.' : 'No se encontraron cálculos guardados de este proyecto.'));
+  }
+  async function leerJson(files) {
+    const L = [], malos = [];
+    for (const f of files) { try { const r = JSON.parse(await f.text()); if (mcoEsRec(r)) L.push({rec:r, archivo:f.name, ruta:null}); else malos.push(f.name); } catch (e) { malos.push(f.name); } }
+    if (malos.length) fsToast('No son cálculos guardados de la Mesa: ' + malos.join(', '));
+    if (L.length) agregar(L, '');
+  }
+  async function buscarEn(dirH, nombre) {
+    const cod = mcoCodigo(P); if (!cod) { fsToast('Fije primero el proyecto de POWER para buscar sus planillas por código.'); return; }
+    mcoProg(`Buscando cálculos del proyecto ${esc(cod)} en «${esc(nombre)}»…`);
+    try { const L = await mcoBuscar(dirH, cod, (n, k) => mcoProg(`Buscando cálculos del proyecto ${esc(cod)} en «${esc(nombre)}»…<br>${n} archivos revisados · ${k} encontrados`)); mcoProg(null); agregar(L, 'desde «' + nombre + '»'); }
+    catch (e) { mcoProg(null); fsToast('No se pudo recorrer la carpeta: ' + ((e && e.message) || e)); }
+  }
+  let dest = 'json';
+  root.addEventListener('input', e => {
+    const t = e.target, d = t.dataset;
+    if (d.p != null) { P[d.p] = t.value; mcmSave(S0); }
+    else if (d.k != null) { K[d.k] = t.value; sv(); }
+    else if (d.imgcap != null && K.img) { K.img.cap = t.value; sv(); }
+    else return;
+    prevLuego();
+  });
+  root.addEventListener('change', e => {
+    const t = e.target, d = t.dataset;
+    if (d.anx != null) { K.items[+d.anx].anexo = t.checked; sv(); prevLuego(); }
+    else if (t.id === 'mcoJsonIn') { leerJson([...t.files]); t.value = ''; }
+    else if (t.id === 'mcoImgIn') { const f = t.files[0]; t.value = ''; if (f) mcmImg(f).then(r => { K.img = {src:r.src, w:r.w, h:r.h, cap:'Estructura del proyecto'}; sv(); draw(); }).catch(() => fsToast('No se pudo leer la imagen.')); }
+  });
+  const archivosDe = e => [...((e.dataTransfer || e.clipboardData || {}).files || [])];
+  root.addEventListener('dragover', e => { const z = e.target.closest('[data-drop]'); if (!z) return; e.preventDefault(); z.classList.add('over'); });
+  root.addEventListener('dragleave', e => { const z = e.target.closest('[data-drop]'); if (z && !z.contains(e.relatedTarget)) z.classList.remove('over'); });
+  root.addEventListener('drop', e => {
+    const z = e.target.closest('[data-drop]'); if (!z) return; e.preventDefault(); z.classList.remove('over');
+    const fs = archivosDe(e);
+    if (z.dataset.drop === 'json') leerJson(fs.filter(f => /\.json$/i.test(f.name) || f.type === 'application/json'));
+    else { const f = fs.find(f => /^image\//.test(f.type)); if (f) mcmImg(f).then(r => { K.img = {src:r.src, w:r.w, h:r.h, cap:'Estructura del proyecto'}; sv(); draw(); }); }
+  });
+  root.addEventListener('paste', e => { const z = e.target.closest('[data-drop="img"]'); if (!z) return; const f = [...(e.clipboardData.items || [])].filter(it => it.kind === 'file').map(it => it.getAsFile()).find(f => f && /^image\//.test(f.type)); if (f) { e.preventDefault(); mcmImg(f).then(r => { K.img = {src:r.src, w:r.w, h:r.h, cap:'Estructura del proyecto'}; sv(); draw(); }); } });
+  let armado = 0;
+  root.addEventListener('click', async e => {
+    const z = e.target.closest('[data-drop]');
+    if (z && !e.target.closest('input,button,.mcm-th')) { root.querySelector(z.dataset.drop === 'json' ? '#mcoJsonIn' : '#mcoImgIn').click(); return; }
+    const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+    if (d.imgdel != null) { K.img = null; sv(); draw(); return; }
+    if (d.kreset) { K[d.kreset] = null; sv(); draw(); return; }
+    if (d.anexos) { K.anexos = d.anexos === 'si'; sv(); draw(); return; }
+    if (d.up != null || d.dn != null) { const i = +(d.up ?? d.dn), j = d.up != null ? i - 1 : i + 1; if (j < 0 || j >= K.items.length) return; [K.items[i], K.items[j]] = [K.items[j], K.items[i]]; sv(); draw(); return; }
+    if (d.del != null) { const it = K.items.splice(+d.del, 1)[0]; if (it) { mcoCapDel(it.id); delete CAPS[it.id]; } sv(); draw(); return; }
+    if (d.act === 'elegirJson') { root.querySelector('#mcoJsonIn').click(); return; }
+    if (d.act === 'buscar') {
+      if (!FS_ROOT) { let ok = await fsTryReconnect(); if (!ok) ok = await fsReconnectWithGesture(); if (ok) { try { fsUpdateRootLabel(); } catch (er) {} } }
+      if (!FS_ROOT) { fsToast('No hay carpeta base elegida: use «📂 Buscar en otra carpeta…» o elija la carpeta base en el panel de carpetas.'); return; }
+      buscarEn(FS_ROOT, FS_ROOT.name || 'carpeta base'); return;
+    }
+    if (d.act === 'buscarOtra') {
+      if (!window.showDirectoryPicker) { fsToast('Este navegador no permite elegir carpetas: arrastre los archivos .json.'); return; }
+      let h; try { h = await window.showDirectoryPicker({mode:'read', id:'mesaConsol'}); } catch (er) { return; }
+      buscarEn(h, h.name); return;
+    }
+    if (d.act === 'vaciar') { if (Date.now() - armado > 4000) { armado = Date.now(); fsToast('Vuelva a pulsar «Vaciar lista» para quitar todas las planillas.'); return; } K.items.forEach(it => mcoCapDel(it.id)); K.items = []; CAPS = {}; sv(); draw(); return; }
+    if (d.act === 'armar' || d.act === 'armarTodo') {
+      const pend = K.items.filter(it => !CAPS[it.id]).map(it => it.id);
+      mcoArmar(K, d.act === 'armar' && pend.length ? pend : null); return;
+    }
+    if (d.act === 'word' || d.act === 'pdf' || d.act === 'verpdf') {
+      const cs = caps(); if (!cs.length) { fsToast('Primero agregue planillas y pulse «Armar memoria».'); return; }
+      if (K.items.some(it => !CAPS[it.id])) fsToast('Atención: hay planillas sin armar; la memoria se emite solo con las armadas.');
+      const t0 = b.textContent; b.disabled = true; b.textContent = '⏳ Generando…';
+      try {
+        const D = doc(), base = mcmNombre(P, 'Memoria_Consolidada');
+        if (d.act === 'word') {
+          const Bw = mcoBuild(K, P, cs, {word:true}), R = await mpgPaginar(D, Bw), blob = await mcmDocx(D, Bw, R);
+          await mcmGuardarArchivo(base + '.docx', blob, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Documento de Word', '.docx');
+          archMemoria([{nombre:base + '.docx', blob}], D.proy, {clase:'consolidada'});
+        } else {
+          const R = await mpgPaginar(D, mcoBuild(K, P, cs));
+          if (d.act === 'verpdf') mcmVerPdf(await mpgAPdf(R.html), base + '.pdf');
+          else {
+            const arch = () => { window.removeEventListener('afterprint', arch); setTimeout(async () => { try { archMemoria([{nombre:base + '.pdf', blob:await mpgAPdf(R.html, true)}], D.proy, {clase:'consolidada'}); } catch (er) {} }, 300); };
+            window.addEventListener('afterprint', arch); mpgImprimir(R.html);
+          }
+        }
+      } catch (er) { fsToast('No se pudo generar: ' + ((er && er.message) || er)); }
+      finally { b.disabled = false; b.textContent = t0; }
+    }
+  });
+}
+
+const MCO_CSS = `.mco-tab{width:100%;border-collapse:collapse;font-size:.85rem}.mco-tab th{background:#1F3864;color:#fff;padding:.3rem .45rem;text-align:left;white-space:nowrap}.mco-tab td{border-bottom:1px solid var(--line,#d5dde8);padding:.3rem .45rem;vertical-align:top}.mco-coh{margin-top:.7rem;border:1px solid #f59e0b;background:#fffbeb;border-radius:8px;padding:.5rem .7rem;font-size:.86rem}.mco-coh ul{margin:.3rem 0 0;padding-left:1.2rem}`;
 /* =========================================================================
    MEMORIA EN HOJAS (formato de la memoria modelo de ING, 16-11-2026)
    Arma la memoria en hojas carta iguales a las del Word (márgenes 2269/1418/902/1418 twips, Arial 12
@@ -54707,6 +55126,13 @@ function renderMemorias(container) {
     const offR = () => { if (location.hash.replace('#', '') !== 'memorias') { document.documentElement.classList.remove('mcm-on'); window.removeEventListener('hashchange', offR); } };
     window.addEventListener('hashchange', offR);
     (mcmTipo === 'ram' ? renderMemoriaRam : renderMemoriaExpress)(container); return;
+  }
+  if (mcmTipo === 'consolidada') {
+    document.documentElement.classList.add('mcm-on');
+    if (!document.getElementById('mcoCss')) { const st = document.createElement('style'); st.id = 'mcoCss'; st.textContent = MCO_CSS; document.head.appendChild(st); }
+    const offR = () => { if (location.hash.replace('#', '') !== 'memorias') { document.documentElement.classList.remove('mcm-on'); window.removeEventListener('hashchange', offR); } };
+    window.addEventListener('hashchange', offR);
+    renderMemoriaConsolidada(container); return;
   }
   if (mcmTipo === 'simple') {
     document.documentElement.classList.add('mcm-on');
@@ -66729,6 +67155,7 @@ function impMenu(btn) {
   items.push({t:'📄 Planilla resumen — PDF', fn:() => movil ? exportarPDF(true) : printResumen()});
   items.push({t:'📝 Memoria en Word (.docx)', fn:b => impWord(b)});
   items.push({t:'📦 Enviar al Constructor de Memorias', fn:() => mvsCapturar()});
+  items.push({t:'📚 Agregar a la memoria consolidada', fn:() => mcoDesdePlanilla()});
   impMenuFlotante(btn, items, 270);
 }
 </script>
