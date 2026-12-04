@@ -59436,6 +59436,10 @@ function renderAguasLluvias(container) {
       <div id="al_disp"></div>
       <div id="al_poz" style="overflow-x:auto"></div>
     </div>
+    <div class="panel">
+      <h3>8 · Cubicación</h3>
+      <div id="al_cub" style="overflow-x:auto"></div>
+    </div>
     </div>
     <div id="al_errores"></div>
     <div class="panel"><h3>Notas</h3><div id="al_not"></div></div>
@@ -59814,6 +59818,75 @@ function renderAguasLluvias(container) {
     sup: ['Escurrimiento superficial a terreno o pavimento propio', 'El agua escurre sobre el terreno o pavimento del predio: no se calculan pozos. Evite descargar sobre la vía pública o predios vecinos y verifique la normativa local, las pendientes y la capacidad de infiltración del terreno.', 'Ej.: zona de jardín de … m², pendiente …'],
     otro: ['Otra disposición', 'Otra disposición: descríbala abajo. No se calculan pozos.', 'Describa el receptor y su justificación']
   };
+  // ---- 8 · cubicación: cantidades netas medidas sobre ejes (canaletas, bajadas, colectores, cubos de drenaje) ----
+  function cubicar(g, R) {
+    const f2 = x => n2(x, 2), f1 = x => n2(x, 1);
+    const nodoH = (k, j) => { const hs = g.runs.filter(r => r.k === k && j >= r.a && j <= r.b).map(r => r.h); return hs.length ? Math.max(...hs) : NaN; };
+    // a) canaletas
+    const can = R.tramos.map(t => {
+      const r = t.r, cp = st.can[r.id] || {}, L = g.Y[r.b] - g.Y[r.a], b = parseFloat(cp.b), h = parseFloat(cp.h);
+      let sec = '—', des = NaN;
+      if (t.forma === 'C') sec = t.cap && t.cap.cat ? `${t.cap.cat[0]} (Marley Alutec)` : 'catálogo sin perfil';
+      else if (t.forma === 'S') { sec = b > 0 ? `semicircular Ø ${String(b).replace('.', ',')} mm` : 'semicircular —'; if (b > 0) des = Math.PI * b / 2; }
+      else if (t.forma === 'L') sec = `libre A ${cp.A || '—'} cm², P ${cp.P || '—'} cm`;
+      else { sec = b > 0 && h > 0 ? `rectangular ${String(b).replace('.', ',')} × ${String(h).replace('.', ',')} mm` : 'rectangular —'; if (b > 0 && h > 0) des = b + 2 * h; }
+      const mat = t.forma === 'C' ? 'Perfil de catálogo' : (AL_NMAT[t.mat] || {}).txt || '—';
+      return { id: r.id, mat, sec, L, des, S: isFinite(des) ? L * des / 1000 : NaN, tapas: 2, sal: t.outs.length };
+    });
+    // b) bajadas: largo = altura de la canaleta (o del colector que llega) sobre el piso
+    const baj = R.bajadas.map((b, i) => {
+      let h = nodoH(b.k, b.j);
+      if (!isFinite(h)) { const zs = R.cols.filter(c => c.pts.length > 1 && c.pts[c.pts.length - 1] === b.key && isFinite(c.zFin)).map(c => c.zFin); if (zs.length) h = Math.max(...zs); }
+      const mat = b.mat === 'FF' ? 'FF' : 'PVC', tubo = alTuboTxt(mat, (st.bajp[b.key] || {}).D);
+      return { id: 'B' + (i + 1), eje: b.nombre + (b.fachada ? ' (fachada)' : ''), tubo: (mat === 'FF' ? 'Fierro fundido / acero ' : '') + tubo, L: h };
+    });
+    // c) colectores: largo en planta y cambios de dirección
+    const col = R.cols.filter(c => c.pts.length > 1).map(c => {
+      const P = c.pts.map(key => { const [k, j] = key.split('|').map(Number); return [g.Y[j], g.X[k]]; }), V = [P[0]];
+      for (let t = 1; t < P.length; t++) { const a = V[V.length - 1], b = P[t]; if (Math.abs(a[0] - b[0]) > 1e-6 && Math.abs(a[1] - b[1]) > 1e-6) V.push([b[0], a[1]]); V.push(b); }
+      let giros = 0, dir = null;
+      for (let t = 1; t < V.length; t++) { const dx = V[t][0] - V[t - 1][0], dy = V[t][1] - V[t - 1][1]; if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) continue; const d = Math.abs(dx) > 1e-6 ? 'x' : 'y'; if (dir && d !== dir) giros++; dir = d; }
+      const mat = c.mat || 'PVC', D = (c.c || {}).D;
+      const tubo = mat === 'PVC' ? alTuboTxt('PVC', D) : `${AL_NMAT[mat].txt} Di ${parseFloat(D) > 0 ? String(D).replace('.', ',') + ' mm' : '—'}`;
+      return { id: 'C' + (c.i + 1), tubo, L: c.L, giros };
+    });
+    // d) pozos de infiltración con cubos de drenaje
+    const poz = (R.poz && R.poz.res || []).filter(o => o.geo).map(o => {
+      const G = o.geo;
+      return { id: 'P' + (o.i + 1), n: G.n, arr: `${G.nx} × ${G.ny} × ${G.niv}`, dim: `${f2(G.Lx)} × ${f2(G.Ly)} × ${n2(G.H, 3)}`, exc: G.Lx * G.Ly * o.fondo, env: 2 * (G.Lx + G.Ly) * G.H + 2 * G.Lx * G.Ly, fondo: o.fondo };
+    });
+    // e) resumen agrupado
+    const res = [], grp = (arr, key, fn) => { const m = new Map(); arr.forEach(x => { const k = key(x); m.set(k, fn(m.get(k), x)); }); return m; };
+    grp(can, x => x.mat + ' · ' + x.sec, (a, x) => ({ L: (a ? a.L : 0) + x.L, S: (a ? a.S : 0) + (isFinite(x.S) ? x.S : 0), sinS: (a && a.sinS) || !isFinite(x.S) })).forEach((v, k) => {
+      res.push(['Canaleta', k, 'm', f2(v.L)]);
+      if (v.S > 0) res.push(['Plancha de canaleta (desarrollo)', k + (v.sinS ? ' (parcial)' : ''), 'm²', f2(v.S)]);
+    });
+    if (can.length) { res.push(['Tapa de extremo de canaleta', 'según sección de cada canaleta', 'un', String(can.reduce((s, x) => s + x.tapas, 0))]); res.push(['Salida de canaleta a bajada o colector', 'según sección de cada canaleta', 'un', String(can.reduce((s, x) => s + x.sal, 0))]); }
+    grp(baj, x => x.tubo, (a, x) => ({ n: (a ? a.n : 0) + 1, L: (a ? a.L : 0) + (isFinite(x.L) ? x.L : 0) })).forEach((v, k) => res.push(['Bajada', `${k} (${v.n} un)`, 'm', f2(v.L)]));
+    grp(col, x => x.tubo, (a, x) => ({ L: (a ? a.L : 0) + x.L, gi: (a ? a.gi : 0) + x.giros })).forEach((v, k) => { res.push(['Colector aéreo', k, 'm', f2(v.L)]); if (v.gi) res.push(['Cambio de dirección en planta del colector', k, 'un', String(v.gi)]); });
+    if (poz.length) {
+      res.push(['Cubo de drenaje BAEX 0,745 × 0,395 × 0,425 m', 'pozos de infiltración', 'un', String(poz.reduce((s, x) => s + x.n, 0))]);
+      res.push(['Excavación de pozos (neta, Lx × Ly × fondo)', 'sin sobreancho ni taludes', 'm³', f2(poz.reduce((s, x) => s + x.exc, 0))]);
+      res.push(['Superficie envolvente del relleno (caras, fondo y tapa)', 'para geotextil, si se especifica', 'm²', f2(poz.reduce((s, x) => s + x.env, 0))]);
+    }
+    const tabla = (cls, head, rows) => rows.length ? `<table class="${cls}"><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table>` : '';
+    const sub = t => `<div class="al-st" style="margin:.7rem 0 .25rem;font-weight:600;font-size:.85rem;color:#0f3d6e">${t}</div>`;
+    const armar = cls => {
+      const tC = tabla(cls, ['Canaleta', 'Material', 'Sección', 'L (m)', 'Desarrollo (mm)', 'Plancha (m²)', 'Tapas (un)', 'Salidas (un)'], can.map(x => [x.id, x.mat, x.sec, f2(x.L), isFinite(x.des) ? n2(x.des, 0) : '—', isFinite(x.S) ? f2(x.S) : '—', x.tapas, x.sal]));
+      const tB = tabla(cls, ['Bajada', 'Eje', 'Tubo', 'Largo (m)'], baj.map(x => [x.id, x.eje, x.tubo, isFinite(x.L) ? f2(x.L) : '—']));
+      const tK = tabla(cls, ['Colector', 'Tubo', 'L (m)', 'Cambios de dirección (un)'], col.map(x => [x.id, x.tubo, f2(x.L), x.giros]));
+      const tP = tabla(cls, ['Pozo', 'Cubos (un)', 'nx × ny × niveles', 'Lx × Ly × H (m)', 'Fondo (m)', 'Excavación (m³)', 'Envolvente (m²)'], poz.map(x => [x.id, x.n, x.arr, x.dim, f2(x.fondo), f2(x.exc), f2(x.env)]));
+      const tR = tabla(cls, ['Ítem', 'Descripción', 'Unidad', 'Cantidad'], res);
+      return { tC, tB, tK, tP, tR };
+    };
+    const W = armar('results');
+    $('al_cub').innerHTML = (can.length || baj.length) ? `<style>#al_cub table.results td{white-space:normal}</style>${sub('a) Resumen de cubicación')}${W.tR}
+      ${sub('b) Canaletas')}${W.tC}${W.tB ? sub('c) Bajadas') + W.tB : ''}${W.tK ? sub('d) Colectores aéreos') + W.tK : ''}${W.tP ? sub('e) Pozos de infiltración') + W.tP : ''}
+      <div class="note al-web">Cantidades netas medidas sobre ejes, para presupuesto: no incluyen traslapos, pestañas, despuntes, uniones, codos ni pérdidas; agregue el porcentaje de su criterio. Canaleta: largo entre ejes extremos; desarrollo geométrico de la sección (rectangular b + 2h; semicircular π·Ø/2), sin pestañas ni rebordes; la forma libre y los perfiles de catálogo se cubican solo por metro. Bajada: altura de la canaleta sobre el piso en ese eje (h de la geometría) o, en fachada, cota final del colector que llega; no incluye el tramo enterrado hasta el pozo o la red. Colector: largo en planta del recorrido por ejes. Pozos: excavación neta Lx × Ly × fondo (recubrimiento + altura de cubos), sin sobreancho ni taludes.</div>`
+      : '<div class="note al-web">Ubique bajadas en la planta para cubicar.</div>';
+    const Pn = armar('xlsx-table xlsx-calc-table');
+    R.cubPrint = Pn.tR ? Pn.tR + Pn.tC + Pn.tB + Pn.tK + Pn.tP + '<p style="font-size:.85em">Cantidades netas medidas sobre ejes; no incluyen traslapos, pestañas, despuntes, uniones, codos ni pérdidas.</p>' : '';
+  }
   function pozos(g, R) {
     const z = st.poz, num = v => parseFloat(String(v == null ? '' : v).replace(',', '.'));
     // disposición final: solo «pozos» despliega el cálculo de infiltración
@@ -60174,7 +60247,8 @@ function renderAguasLluvias(container) {
       tPoz = t1 + t2;
       secs.push(['POZOS DE INFILTRACIÓN — LLUVIA ACUMULADA', ll], ['POZOS DE INFILTRACIÓN — DIMENSIONES Y BALANCE (GUÍA MINVU 1996, §4.2.3)', t1 + t2 + dec]);
     }
-    const calc = `<style>.al-calc th,.al-calc td{text-align:center}</style><div class="xlsx-title-bar">CÁLCULO</div><div class="al-calc">` + secs.map(([t, h], i) => `<div class="xlsx-section">${i + 1}. ${t}</div>${h}`).join('') + `</div>` + `<div class="xlsx-section">${secs.length + 1}. NOTAS</div><div style="font-size:.85em">${notas}</div>`;
+    if (R.cubPrint) secs.push(['CUBICACIÓN', R.cubPrint]);
+    const calc = `<style>.al-calc th,.al-calc td{text-align:center}.al-calc th{white-space:nowrap}</style><div class="xlsx-title-bar">CÁLCULO</div><div class="al-calc">` + secs.map(([t, h], i) => `<div class="xlsx-section">${i + 1}. ${t}</div>${h}`).join('') + `</div>` + `<div class="xlsx-section">${secs.length + 1}. NOTAS</div><div style="font-size:.85em">${notas}</div>`;
     const res = `<div class="xlsx-title-bar">RESUMEN</div>${tCan2}${tBaj}${tCol}${tPoz}`;
     xlsxSetPrintSheets(datos, calc, res);
   }
@@ -60206,7 +60280,7 @@ function renderAguasLluvias(container) {
     st.baj = st.baj.filter(valido); st.proh = st.proh.filter(valido); st.col = st.col.filter(c => (c.pts || []).every(valido));
     $('al_vanosNota').textContent = `${g.nE} ejes de marco · largo total ${n2(g.Y[g.Y.length - 1], 2)} m · ancho total ${n2(g.X[g.X.length - 1], 2)} m`;
     const R = alCalcular(st, g);
-    planta(g, R); corte(g); tablas(g, R); pozos(g, R); try { imprimir(g, R, sv, idf); } catch (e) {}
+    planta(g, R); corte(g); tablas(g, R); pozos(g, R); try { cubicar(g, R); } catch (e) { console.error(e); } try { imprimir(g, R, sv, idf); } catch (e) {}
     const errs = [...g.err, ...R.err];
     alDiagCtx = { R, errs };
     if (!R.hayI) errs.push(gu ? (!st.ciu ? 'Elija la ciudad: los caudales quedan en blanco.' : 'La ciudad elegida no tiene P24 en la Tabla 3.1.2.2: ingréselo con su fuente.') : sv ? 'Falta P10 (mm): los caudales quedan en blanco.' : 'Falta la intensidad de lluvia I (mm/h): los caudales quedan en blanco.');
