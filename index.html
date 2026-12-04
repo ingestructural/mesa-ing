@@ -35080,13 +35080,13 @@ function printEsquemasHtml() {
         let txt = c.outerHTML;
         ids.forEach(n => { const id = n.id; txt = txt.split('id="' + id + '"').join('id="' + id + suf + '"').split('url(#' + id + ')').join('url(#' + id + suf + ')').split('href="#' + id + '"').join('href="#' + id + suf + '"'); });
         const bb = el.getBoundingClientRect();
-        const w = Math.min(650, Math.max(260, bb.width));
+        const w = el.dataset && el.dataset.printAncho ? +el.dataset.printAncho : Math.min(650, Math.max(260, bb.width));
         return `<div style="margin:6px auto;max-width:${w}px">${txt.replace(/max-width:\s*\d+px/, 'max-width:' + w + 'px')}</div>`;
       }
       return `<div style="margin:6px auto;max-width:280px">${c.outerHTML}</div>`;
     }).join('');
     const cab = /^esquema$/i.test(titulo) ? 'ESQUEMA' : (/^esquema/i.test(titulo) ? titulo.toUpperCase() : 'ESQUEMA — ' + titulo.toUpperCase());
-    bloques.push(`<div class="print-esq-bloque" style="break-inside:avoid;page-break-inside:avoid;margin-top:10px"><div class="xlsx-section">${esc(cab)}</div><div style="padding:6px 0;text-align:center">${html}</div></div>`);
+    bloques.push(`<div class="print-esq-bloque" style="break-inside:avoid;page-break-inside:avoid;padding-top:16px"><div class="xlsx-section">${esc(cab)}</div><div style="padding:6px 0;text-align:center">${html}</div></div>`);
   });
   return bloques.join('');
 }
@@ -44106,8 +44106,8 @@ function liAnalisisPlaca(st, r) {
   } else {
     p.k = null;
     // con columna el método de los 9 casos no es aplicable: momentos del MEF (con vano y columna)
-    p.Mdis = {Aneg: Math.max(A.neg1 / 1000, (r.shortIsX ? r.Mva : r.Mvb) ? (r.shortIsX ? r.Mva : r.Mvb) : 0), Apos: A.pos1 / 1000,
-              Bneg: Math.max(B.neg1 / 1000, (r.shortIsX ? r.Mvb : r.Mva) || 0), Bpos: B.pos1 / 1000};
+    p.Mdis = {Aneg: Math.max(A.neg1 / 1000, r.Mva || 0), Apos: A.pos1 / 1000,
+              Bneg: Math.max(B.neg1 / 1000, r.Mvb || 0), Bpos: B.pos1 / 1000};
   }
 
   // ---- refuerzo junto al vano (franjas de ancho bw a cada lado) ----
@@ -44402,144 +44402,205 @@ const LI_EDGE_STYLE = {
 };
 
 function svgLosaIndividual(state, r) {
-  const W = 1000, H = 860;
-  const availW = 340, availH = 340;
+  // Esquema dimensionado para impresión: textos grandes y viewBox ajustado al contenido (sin márgenes vacíos).
+  const FE = 18, FC = 17, FD = 19, FX = 15, FL = 15;      // tamaños de letra: bordes, centro, cotas, vano/columna, leyenda
+  const CW = 0.61;                                       // ancho medio de carácter (IBM Plex Mono) en em
+  const availW = 470, availH = 430;
   const Lx = Math.max(state.Lx, 0.1), Ly = Math.max(state.Ly, 0.1);
   const scale = Math.min(availW / Lx, availH / Ly);
   const rw = Lx * scale, rh = Ly * scale;
-  const cx = W / 2, cy = H / 2 - 10;
+  const cx = 700, cy = 600;
   const x0 = cx - rw / 2, x1 = cx + rw / 2, y0 = cy - rh / 2, y1 = cy + rh / 2;
-
-  const segs = {
-    Superior: [x0, y0, x1, y0],
-    Inferior: [x0, y1, x1, y1],
-    Izquierdo:[x0, y0, x0, y1],
-    Derecho:  [x1, y0, x1, y1],
+  // límites del dibujo y cajas de texto ya ubicadas (para evitar sobreposiciones)
+  const B = {x0: x0, x1: x1, y0: y0, y1: y1};
+  const grow = (a, b, c, d) => { B.x0 = Math.min(B.x0, a); B.y0 = Math.min(B.y0, b); B.x1 = Math.max(B.x1, c); B.y1 = Math.max(B.y1, d); };
+  const ocup = [];
+  const tw = (t, fs) => String(t).length * fs * CW;
+  const boxOf = (x, y, t, fs, a) => { const w = tw(t, fs); const xl = a === 'end' ? x - w : a === 'start' ? x : x - w / 2; return [xl, y - fs * 0.82, xl + w, y + fs * 0.22]; };
+  const choca = bx => ocup.some(o => bx[0] < o[2] + 2 && bx[2] > o[0] - 2 && bx[1] < o[3] + 1 && bx[3] > o[1] - 1);
+  const esc2 = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const T = (x, y, t, o) => {
+    o = o || {};
+    const fs = o.fs || FX, a = o.a || 'middle';
+    if (!o.rot) { const bx = boxOf(x, y, t, fs, a); ocup.push(bx); grow(bx[0], bx[1], bx[2], bx[3]); }
+    else grow(x - fs, y - tw(t, fs) / 2, x + fs * 0.3, y + tw(t, fs) / 2);
+    return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" font-size="' + fs + '" font-weight="' + (o.fw || 400) + '" fill="' + (o.c || '#1F1F1F') +
+      '" font-family="IBM Plex Mono, monospace" text-anchor="' + a + '"' + (o.halo || o.c === '#C00000' || o.c === '#1F3864' || o.c === '#7a4b00' ? ' stroke="#fff" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke"' : '') + (o.rot ? ' transform="rotate(-90 ' + x.toFixed(1) + ' ' + y.toFixed(1) + ')"' : '') + '>' + esc2(t) + '</text>';
   };
+  // ubica un texto en (x, y) o, si choca, lo desplaza en vertical hasta encontrar un hueco
+  const P = (x, y, t, o) => {
+    o = o || {}; const fs = o.fs || FX, dir = o.dir || 1;
+    const cands = [[x, y, o.a || 'middle']].concat(o.alts || []);
+    for (const ks of [[0, 1, -1], [2, -2, 3, -3, 4, -4, 5, -5, 6, -6]]) for (const [cx2, cy2, a2] of cands) for (const k of ks) {
+      const yy = cy2 + dir * k * fs * 1.15;
+      if (!choca(boxOf(cx2, yy, t, fs, a2))) return T(cx2, yy, t, Object.assign({}, o, {a: a2}));
+    }
+    return T(x, y, t, Object.assign({}, o, {halo: true}));
+  };
+  // bloque de varias líneas (con línea guía opcional)
+  const bloque = (x, y, anchor, lns, o) => {
+    o = o || {}; const fs = o.fs, lh = fs * 1.3, n = lns.length, col = o.color || '#1F1F1F';
+    let a = 'middle', ty0;
+    if (anchor === 'above') ty0 = y - (n - 1) * lh;
+    else if (anchor === 'below') ty0 = y + fs;
+    else if (anchor === 'left') { a = 'end'; ty0 = y - (n - 1) * lh / 2; }
+    else if (anchor === 'right') { a = 'start'; ty0 = y - (n - 1) * lh / 2; }
+    else ty0 = y - (n - 1) * lh / 2;
+    let s = '';
+    if (o.leaderFrom) {
+      const [fx, fy] = o.leaderFrom;
+      s += '<line x1="' + fx.toFixed(1) + '" y1="' + fy.toFixed(1) + '" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="' + (o.lineColor || col) + '" stroke-width="1.5" stroke-dasharray="2,3"/>' +
+        '<circle cx="' + fx.toFixed(1) + '" cy="' + fy.toFixed(1) + '" r="3.2" fill="' + (o.lineColor || col) + '"/>';
+    }
+    lns.forEach((l, i) => { s += T(x, ty0 + i * lh, l, {fs, a, c: col, fw: i === 0 ? 700 : 400}); });
+    return s;
+  };
+
+  const segs = {Superior: [x0, y0, x1, y0], Inferior: [x0, y1, x1, y1], Izquierdo: [x0, y0, x0, y1], Derecho: [x1, y0, x1, y1]};
   const lines = LI_EDGE_NAMES.map(name => {
     const st = LI_EDGE_STYLE[state.bordes[name].cond] || LI_EDGE_STYLE['Simplemente apoyado'];
     const [ax, ay, bx, by] = segs[name];
     return '<line x1="' + ax.toFixed(1) + '" y1="' + ay.toFixed(1) + '" x2="' + bx.toFixed(1) + '" y2="' + by.toFixed(1) +
-      '" stroke="' + st.stroke + '" stroke-width="' + st.width + '"' + (st.dash ? ' stroke-dasharray="' + st.dash + '"' : '') + ' stroke-linecap="round"/>';
+      '" stroke="' + st.stroke + '" stroke-width="' + (st.width + 0.6) + '"' + (st.dash ? ' stroke-dasharray="' + st.dash + '"' : '') + ' stroke-linecap="round"/>';
   }).join('');
 
-  const dimLx = '<g>' +
-    '<line x1="' + x0.toFixed(1) + '" y1="' + (y1 + 30).toFixed(1) + '" x2="' + x1.toFixed(1) + '" y2="' + (y1 + 30).toFixed(1) + '" stroke="#2E5395" stroke-width="1.3" marker-start="url(#liArrow)" marker-end="url(#liArrow)"/>' +
-    '<text x="' + cx.toFixed(1) + '" y="' + (y1 + 50).toFixed(1) + '" font-size="13" font-weight="700" fill="#2E5395" font-family="IBM Plex Mono, monospace" text-anchor="middle">Lx = ' + fmt2(state.Lx) + ' m</text></g>';
-  const dimLy = '<g>' +
-    '<line x1="' + (x0 - 30).toFixed(1) + '" y1="' + y0.toFixed(1) + '" x2="' + (x0 - 30).toFixed(1) + '" y2="' + y1.toFixed(1) + '" stroke="#2E5395" stroke-width="1.3" marker-start="url(#liArrow)" marker-end="url(#liArrow)"/>' +
-    '<text x="' + (x0 - 46).toFixed(1) + '" y="' + cy.toFixed(1) + '" font-size="13" font-weight="700" fill="#2E5395" font-family="IBM Plex Mono, monospace" text-anchor="middle" transform="rotate(-90 ' + (x0 - 46).toFixed(1) + ' ' + cy.toFixed(1) + ')">Ly = ' + fmt2(state.Ly) + ' m</text></g>';
+  // cotas generales
+  const yDim = y1 + 34, xDim = x0 - 36;
+  let dims = '<line x1="' + x0.toFixed(1) + '" y1="' + yDim.toFixed(1) + '" x2="' + x1.toFixed(1) + '" y2="' + yDim.toFixed(1) + '" stroke="#2E5395" stroke-width="1.5" marker-start="url(#liArrow)" marker-end="url(#liArrow)"/>' +
+    T(cx, yDim + FD + 4, 'Lx = ' + fmt2(state.Lx) + ' m', {fs: FD, fw: 700, c: '#2E5395'}) +
+    '<line x1="' + xDim.toFixed(1) + '" y1="' + y0.toFixed(1) + '" x2="' + xDim.toFixed(1) + '" y2="' + y1.toFixed(1) + '" stroke="#2E5395" stroke-width="1.5" marker-start="url(#liArrow)" marker-end="url(#liArrow)"/>' +
+    T(xDim - 8, cy, 'Ly = ' + fmt2(state.Ly) + ' m', {fs: FD, fw: 700, c: '#2E5395', rot: true});
+  ocup.push([xDim - FD - 8, y0, xDim + 4, y1], [x0 - 3, yDim - 5, x1 + 3, yDim + 5],
+    [x0 - 3, y0 - 3, x1 + 3, y0 + 3], [x0 - 3, y1 - 3, x1 + 3, y1 + 3], [x0 - 3, y0 - 3, x0 + 3, y1 + 3], [x1 - 3, y0 - 3, x1 + 3, y1 + 3]);
 
-  // Apilado secuencial de "LOSA" + dirección A/B, escalado al alto real de la losa (rh),
-  // para que no se superpongan entre sí cuando la losa es corta (Ly pequeño).
-  const innerScale = Math.max(0.55, Math.min(1, rh / 210));
-  const fsLosa = 13 * innerScale, fsCentro = 11.5 * innerScale, lhCentro = 15.5 * innerScale;
-  const blockGap = 8 * innerScale;
-  const sideVOff = Math.max(20, Math.min(90, rh / 2 - 20));
-  let cursorY = y0 + Math.max(8, 14 * innerScale);
-
-  const losaLabel = '<text x="' + cx.toFixed(1) + '" y="' + (cursorY + fsLosa * 0.8).toFixed(1) + '" font-size="' + fsLosa.toFixed(1) + '" font-weight="700" fill="#1F3864" font-family="IBM Plex Sans, sans-serif" text-anchor="middle">LOSA</text>';
-  cursorY += fsLosa * 0.8 + blockGap;
-
-  const edgeBoxAnchor = {Superior:'above', Inferior:'below', Derecho:'right', Izquierdo:'left'};
-  const edgeBoxPoint = {
-    Superior: [cx, y0 - 14], Inferior: [cx, y1 + 78],
-    Derecho: [x1 + 66, cy - sideVOff], Izquierdo: [x0 - 66, cy - sideVOff],
-  };
-  let edgeBoxesSvg = '';
+  // bloques de los 4 bordes
+  const fuera = !!(r.placa && ((state.vano && state.vano.on === 'Sí') || (state.col && state.col.on === 'Sí')));
+  const sideVOff = Math.max(30, Math.min(110, rh / 2 - 30));
+  const yInf = yDim + FD + 30;
+  const edgePt = {Superior: [cx, y0 - 20], Inferior: [cx, yInf], Derecho: [x1 + 70, cy - sideVOff], Izquierdo: [xDim - FD - 40, cy - sideVOff]};
+  const edgeAnc = {Superior: 'above', Inferior: 'below', Derecho: 'right', Izquierdo: 'left'};
+  let edges = '';
   LI_EDGE_NAMES.forEach(name => {
     const isA = r.dirAEdges.indexOf(name) !== -1;
     const Mneg = isA ? r.arm.Aneg.Mu : r.arm.Bneg.Mu;
-    const mlabel = isA ? 'Ma,neg' : 'Mb,neg';
-    const rholabel = isA ? 'ρa,neg' : 'ρb,neg';
-    const armSel = isA ? state.armadura.Aneg : state.armadura.Bneg;
-    const rhoVal = isA ? r.arm.Aneg.rho : r.arm.Bneg.rho;
     const cond = state.bordes[name].cond;
     const st = LI_EDGE_STYLE[cond] || LI_EDGE_STYLE['Simplemente apoyado'];
-    const boxLines = ['Borde ' + name, cond, mlabel + ' = ' + fmt3(Mneg) + ' t·m/m', 'Malla: Ø' + armSel, rholabel + ' = ' + fmt3(rhoVal) + ' %'];
-    if (cond === 'Voladizo') boxLines.splice(2, 0, 'Lv = ' + fmt2(state.bordes[name].Lv) + ' m');
-    const [px, py] = edgeBoxPoint[name];
+    const ln = ['Borde ' + name, cond, (isA ? 'Ma,neg' : 'Mb,neg') + ' = ' + fmt3(Mneg) + ' t·m/m', 'Malla: Ø' + (isA ? state.armadura.Aneg : state.armadura.Bneg), (isA ? 'ρa,neg' : 'ρb,neg') + ' = ' + fmt3(isA ? r.arm.Aneg.rho : r.arm.Bneg.rho) + ' %'];
+    if (cond === 'Voladizo') ln.splice(2, 0, 'Lv = ' + fmt2(state.bordes[name].Lv) + ' m');
     const [ax, ay, bx, by] = segs[name];
-    const mid = [(ax + bx) / 2, (ay + by) / 2];
-    edgeBoxesSvg += liLabel(px, py, edgeBoxAnchor[name], boxLines, {color: st.stroke, leaderFrom: mid}).svg;
+    const tc = cond === 'Simplemente apoyado' ? '#404040' : st.stroke;
+    edges += bloque(edgePt[name][0], edgePt[name][1], edgeAnc[name], ln, {fs: FE, color: tc, lineColor: st.stroke, leaderFrom: [(ax + bx) / 2, (ay + by) / 2]});
   });
 
-  const fuera = !!(r.placa && ((state.vano && state.vano.on === 'Sí') || (state.col && state.col.on === 'Sí')));
-  if (fuera) cursorY = y1 + 110;
-  const centroALines = ['Dirección A — positivo', 'Ma,pos = ' + fmt3(r.arm.Apos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Apos, 'ρa,pos = ' + fmt3(r.arm.Apos.rho) + ' %'];
-  const centroA = liLabel(fuera ? x0 - 120 : cx, cursorY, 'below', centroALines, {color:'#1F3864', fontSize:fsCentro, lineH:lhCentro});
-  if (!fuera) cursorY += fsCentro * 0.8 + (centroALines.length - 1) * lhCentro + blockGap;
-
-  const centroBLines = ['Dirección B — positivo', 'Mb,pos = ' + fmt3(r.arm.Bpos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Bpos, 'ρb,pos = ' + fmt3(r.arm.Bpos.rho) + ' %'];
-  const centroB = liLabel(fuera ? x1 + 120 : cx, cursorY, 'below', centroBLines, {color:'#1F3864', fontSize:fsCentro, lineH:lhCentro});
-
-  const legend = '<g font-family="IBM Plex Sans, sans-serif" font-size="11" fill="var(--ink-muted)">' +
-    '<line x1="' + (cx-260).toFixed(1) + '" y1="' + (H-26).toFixed(1) + '" x2="' + (cx-220).toFixed(1) + '" y2="' + (H-26).toFixed(1) + '" stroke="#1F1F1F" stroke-width="3"/>' +
-    '<text x="' + (cx-212).toFixed(1) + '" y="' + (H-22).toFixed(1) + '">Continuo</text>' +
-    '<line x1="' + (cx-100).toFixed(1) + '" y1="' + (H-26).toFixed(1) + '" x2="' + (cx-60).toFixed(1) + '" y2="' + (H-26).toFixed(1) + '" stroke="#7F7F7F" stroke-width="3" stroke-dasharray="9,6"/>' +
-    '<text x="' + (cx-52).toFixed(1) + '" y="' + (H-22).toFixed(1) + '">Simplemente apoyado</text>' +
-    '<line x1="' + (cx+140).toFixed(1) + '" y1="' + (H-26).toFixed(1) + '" x2="' + (cx+180).toFixed(1) + '" y2="' + (H-26).toFixed(1) + '" stroke="#C00000" stroke-width="3.4" stroke-dasharray="11,4,2,4"/>' +
-    '<text x="' + (cx+188).toFixed(1) + '" y="' + (H-22).toFixed(1) + '">Voladizo</text></g>';
+  // LOSA y momentos positivos (dentro de la losa o, con vano/columna, a ambos lados del bloque inferior)
+  let centro = '';
+  const lnA = ['Dirección A — positivo', 'Ma,pos = ' + fmt3(r.arm.Apos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Apos, 'ρa,pos = ' + fmt3(r.arm.Apos.rho) + ' %'];
+  const lnB = ['Dirección B — positivo', 'Mb,pos = ' + fmt3(r.arm.Bpos.Mu) + ' t·m/m', 'Malla: Ø' + state.armadura.Bpos, 'ρb,pos = ' + fmt3(r.arm.Bpos.rho) + ' %'];
+  const hBloc = n => (n - 1) * FC * 1.3 + FC;
+  const caben = !fuera && (FC * 1.4 + hBloc(4) * 2 + 30) <= rh - 10 && tw(lnA[1], FC) <= rw - 16;
+  if (caben) {
+    let cy0 = y0 + 16 + FC;
+    centro += T(cx, cy0, 'LOSA', {fs: FC + 1, fw: 700, c: '#1F3864'});
+    cy0 += 12;
+    centro += bloque(cx, cy0, 'below', lnA, {fs: FC, color: '#1F3864'});
+    cy0 += hBloc(4) + 14;
+    centro += bloque(cx, cy0, 'below', lnB, {fs: FC, color: '#1F3864'});
+  } else {
+    centro += T(cx, y0 + 14 + FC, 'LOSA', {fs: FC + 1, fw: 700, c: '#1F3864'});
+    const wInf = Math.max(...[0, 1, 2, 3, 4].map(i => tw(['Borde Inferior', 'Simplemente apoyado', 'Ma,neg = 0,000 t·m/m', 'Malla', 'ρ'][i], FE)));
+    const wA = Math.max(...lnA.map(l => tw(l, FC)));
+    const xa = Math.min(x0, cx - wInf / 2 - 30 - wA / 2), xb = Math.max(x1, cx + wInf / 2 + 30 + wA / 2);
+    centro += bloque(xa, yInf, 'below', lnA, {fs: FC, color: '#1F3864'});
+    centro += bloque(xb, yInf, 'below', lnB, {fs: FC, color: '#1F3864'});
+  }
 
   // ---- vano y columna (coordenadas desde la esquina inferior izquierda) ----
   let extra = '';
   const X = xm => x0 + xm * scale, Y = ym => y1 - ym * scale;
   const pl = r.placa, okP = pl && !pl.errores.length;
-  const txt = (x, y, t, o) => { o = o || {}; return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" font-size="' + (o.fs || 11) + '" font-weight="' + (o.fw || 400) + '" fill="' + (o.c || '#1F1F1F') + '" font-family="IBM Plex Mono, monospace" text-anchor="' + (o.a || 'middle') + '"' + (o.rot ? ' transform="rotate(-90 ' + x.toFixed(1) + ' ' + y.toFixed(1) + ')"' : '') + '>' + t + '</text>'; };
+  const etiquetas = []; let colBloque = null;
+  const L = (x, y, t, o) => etiquetas.push([x, y, t, o]);
   if (state.vano && state.vano.on === 'Sí' && state.vano.a > 0 && state.vano.b > 0) {
     const v = state.vano, vx0 = X(v.x0), vx1 = X(v.x0 + v.a), vy0 = Y(v.y0 + v.b), vy1 = Y(v.y0);
-    extra += '<rect x="' + vx0.toFixed(1) + '" y="' + vy0.toFixed(1) + '" width="' + (vx1 - vx0).toFixed(1) + '" height="' + (vy1 - vy0).toFixed(1) + '" fill="url(#liHatch)" stroke="#1F1F1F" stroke-width="1.6"/>' +
+    extra += '<rect x="' + vx0.toFixed(1) + '" y="' + vy0.toFixed(1) + '" width="' + (vx1 - vx0).toFixed(1) + '" height="' + (vy1 - vy0).toFixed(1) + '" fill="url(#liHatch)" stroke="#1F1F1F" stroke-width="1.8"/>' +
       '<line x1="' + vx0.toFixed(1) + '" y1="' + vy0.toFixed(1) + '" x2="' + vx1.toFixed(1) + '" y2="' + vy1.toFixed(1) + '" stroke="#1F1F1F" stroke-width="1"/>' +
-      '<line x1="' + vx1.toFixed(1) + '" y1="' + vy0.toFixed(1) + '" x2="' + vx0.toFixed(1) + '" y2="' + vy1.toFixed(1) + '" stroke="#1F1F1F" stroke-width="1"/>' +
-      '<rect x="' + ((vx0 + vx1) / 2 - 46).toFixed(1) + '" y="' + ((vy0 + vy1) / 2 - 9).toFixed(1) + '" width="92" height="14" fill="#fff" opacity=".9"/>' +
-      txt((vx0 + vx1) / 2, (vy0 + vy1) / 2 + 2, 'VANO ' + fmt2(v.a) + '×' + fmt2(v.b), {fs: 10, fw: 700});
-    // cotas x0, y0 (líneas de referencia punteadas desde los bordes izquierdo e inferior)
-    extra += '<line x1="' + x0.toFixed(1) + '" y1="' + (vy1 + 10).toFixed(1) + '" x2="' + vx0.toFixed(1) + '" y2="' + (vy1 + 10).toFixed(1) + '" stroke="#7a4b00" stroke-width="1" stroke-dasharray="3,2" marker-start="url(#liArrowV)" marker-end="url(#liArrowV)"/>' +
-      txt((x0 + vx0) / 2, vy1 + 22, 'x₀=' + fmt2(v.x0), {fs: 10, c: '#7a4b00'}) +
-      '<line x1="' + (vx0 - 10).toFixed(1) + '" y1="' + y1.toFixed(1) + '" x2="' + (vx0 - 10).toFixed(1) + '" y2="' + vy1.toFixed(1) + '" stroke="#7a4b00" stroke-width="1" stroke-dasharray="3,2" marker-start="url(#liArrowV)" marker-end="url(#liArrowV)"/>' +
-      txt(vx0 - 14, (y1 + vy1) / 2, 'y₀=' + fmt2(v.y0), {fs: 10, c: '#7a4b00', rot: true});
+      '<line x1="' + vx1.toFixed(1) + '" y1="' + vy0.toFixed(1) + '" x2="' + vx0.toFixed(1) + '" y2="' + vy1.toFixed(1) + '" stroke="#1F1F1F" stroke-width="1"/>';
+    ocup.push([vx0, vy0, vx1, vy1]);
+    // rótulo del vano: sobre el vano (o debajo si no hay espacio)
+    const labV = 'VANO ' + fmt2(v.a) + '×' + fmt2(v.b) + ' m';
+    // cotas x0, y0
+    const yC = vy1 + 14, xC = vx0 - 14;
+    extra += '<line x1="' + x0.toFixed(1) + '" y1="' + yC.toFixed(1) + '" x2="' + vx0.toFixed(1) + '" y2="' + yC.toFixed(1) + '" stroke="#7a4b00" stroke-width="1.2" stroke-dasharray="4,2" marker-start="url(#liArrowV)" marker-end="url(#liArrowV)"/>' +
+      '<line x1="' + xC.toFixed(1) + '" y1="' + y1.toFixed(1) + '" x2="' + xC.toFixed(1) + '" y2="' + vy1.toFixed(1) + '" stroke="#7a4b00" stroke-width="1.2" stroke-dasharray="4,2" marker-start="url(#liArrowV)" marker-end="url(#liArrowV)"/>';
+    const bars = [];
     if (okP && pl.lados) {
       pl.lados.forEach(l => {
         if (!l.nBot && !l.nTop) return;
         const lab = [l.nBot ? l.nBot + 'Ø' + pl.dbV + ' inf' : '', l.nTop ? l.nTop + 'Ø' + pl.dbV + ' sup' : ''].filter(Boolean).join(' + ');
+        const half = (l.largoBot * scale) / 2;
         if (l.dirBar === 'X') {
-          const above = /Sobre/.test(l.nombre), yb = above ? vy0 - 14 * 0 - 3 : vy1 + 3, half = (l.largoBot * scale) / 2, cxv = (vx0 + vx1) / 2;
-          const yy = above ? vy0 - 3 : vy1 + 3;
-          extra += '<line x1="' + Math.max(x0, cxv - half).toFixed(1) + '" y1="' + yy.toFixed(1) + '" x2="' + Math.min(x1, cxv + half).toFixed(1) + '" y2="' + yy.toFixed(1) + '" stroke="#C00000" stroke-width="2.2"/>' +
-            txt(Math.max(x0, cxv - half) - 4, yy + 3.5, lab, {fs: 9, c: '#C00000', a: 'end'});
-          void yb;
+          const yy = /Sobre/.test(l.nombre) ? vy0 - 4 : vy1 + 4, cxv = (vx0 + vx1) / 2, xa = Math.max(x0, cxv - half), xb = Math.min(x1, cxv + half);
+          extra += '<line x1="' + xa.toFixed(1) + '" y1="' + yy.toFixed(1) + '" x2="' + xb.toFixed(1) + '" y2="' + yy.toFixed(1) + '" stroke="#C00000" stroke-width="2.6"/>';
+          ocup.push([xa, yy - 2, xb, yy + 2]);
+          bars.push({lab, x: xa - 6, y: yy + FX * 0.35, a: 'end', dir: /Sobre/.test(l.nombre) ? -1 : 1, alts: [[xb + 6, yy + FX * 0.35, 'start'], [(xa + xb) / 2, /Sobre/.test(l.nombre) ? yy - 6 : yy + FX + 4, 'middle']]});
         } else {
-          const left = /Izquierda/.test(l.nombre), xx = left ? vx0 - 3 : vx1 + 3, half = (l.largoBot * scale) / 2, cyv = (vy0 + vy1) / 2;
-          extra += '<line x1="' + xx.toFixed(1) + '" y1="' + Math.max(y0, cyv - half).toFixed(1) + '" x2="' + xx.toFixed(1) + '" y2="' + Math.min(y1, cyv + half).toFixed(1) + '" stroke="#C00000" stroke-width="2.2"/>' +
-            txt(xx + (left ? -2 : 2), Math.min(y1, cyv + half) + 11, lab, {fs: 9, c: '#C00000', a: left ? 'end' : 'start'});
+          const xx = /Izquierda/.test(l.nombre) ? vx0 - 4 : vx1 + 4, cyv = (vy0 + vy1) / 2, ya = Math.max(y0, cyv - half), yb = Math.min(y1, cyv + half);
+          extra += '<line x1="' + xx.toFixed(1) + '" y1="' + ya.toFixed(1) + '" x2="' + xx.toFixed(1) + '" y2="' + yb.toFixed(1) + '" stroke="#C00000" stroke-width="2.6"/>';
+          ocup.push([xx - 2, ya, xx + 2, yb]);
+          const izq = /Izquierda/.test(l.nombre);
+          bars.push({lab, x: xx, y: yb + FX + 4, a: izq ? 'end' : 'start', dir: 1, alts: [[xx, ya - 6, izq ? 'end' : 'start'], [izq ? xx - 6 : xx + 6, (ya + yb) / 2, izq ? 'end' : 'start']]});
         }
       });
     }
+    L((vx0 + vx1) / 2, vy0 - 12, labV, {fs: FX, fw: 700, dir: -1});
+    L((x0 + vx0) / 2, yC + FX + 3, 'x₀ = ' + fmt2(v.x0), {fs: FX, c: '#7a4b00'});
+    extra += T(xC - 6, (y1 + vy1) / 2, 'y₀ = ' + fmt2(v.y0), {fs: FX, c: '#7a4b00', rot: true});
+    ocup.push([xC - 6 - FX, Math.min(y1, vy1), xC - 4, Math.max(y1, vy1)]);
+    bars.forEach(b => L(b.x, b.y, b.lab, {fs: FX, c: '#C00000', a: b.a, dir: b.dir, alts: b.alts}));
   }
   if (state.col && state.col.on === 'Sí' && state.col.c1 > 0 && state.col.c2 > 0) {
-    const c = state.col, cw = c.c1 / 100 * scale, chh = c.c2 / 100 * scale, cx0 = X(c.xc) - cw / 2, cy0 = Y(c.yc) - chh / 2;
+    const c = state.col, cw = c.c1 / 100 * scale, chh = c.c2 / 100 * scale, xcc = X(c.xc), ycc = Y(c.yc);
     if (c.cartela === 'Con cartela' && c.Lcx > 0 && c.Lcy > 0) {
-      extra += '<rect x="' + (X(c.xc) - c.Lcx * scale / 2).toFixed(1) + '" y="' + (Y(c.yc) - c.Lcy * scale / 2).toFixed(1) + '" width="' + (c.Lcx * scale).toFixed(1) + '" height="' + (c.Lcy * scale).toFixed(1) + '" fill="none" stroke="#1F1F1F" stroke-width="1.2" stroke-dasharray="7,4"/>' +
-        txt(X(c.xc), Y(c.yc) + c.Lcy * scale / 2 + 12, 'cartela h_c=' + fmt2(c.hc) + ' cm', {fs: 9.5});
+      extra += '<rect x="' + (xcc - c.Lcx * scale / 2).toFixed(1) + '" y="' + (ycc - c.Lcy * scale / 2).toFixed(1) + '" width="' + (c.Lcx * scale).toFixed(1) + '" height="' + (c.Lcy * scale).toFixed(1) + '" fill="none" stroke="#1F1F1F" stroke-width="1.4" stroke-dasharray="8,4"/>';
+      ocup.push([xcc - c.Lcx * scale / 2, ycc - c.Lcy * scale / 2, xcc + c.Lcx * scale / 2, ycc + c.Lcy * scale / 2]);
     }
     if (okP && pl.punz) {
       const s0 = pl.punz.secciones[0], b1 = s0.b1 / 100 * scale, b2 = s0.b2 / 100 * scale;
-      extra += '<rect x="' + (X(c.xc) - b1 / 2).toFixed(1) + '" y="' + (Y(c.yc) - b2 / 2).toFixed(1) + '" width="' + b1.toFixed(1) + '" height="' + b2.toFixed(1) + '" fill="none" stroke="' + (pl.punz.ok ? '#15803d' : '#C00000') + '" stroke-width="1.2" stroke-dasharray="2,2"/>';
+      extra += '<rect x="' + (xcc - b1 / 2).toFixed(1) + '" y="' + (ycc - b2 / 2).toFixed(1) + '" width="' + b1.toFixed(1) + '" height="' + b2.toFixed(1) + '" fill="none" stroke="' + (pl.punz.ok ? '#15803d' : '#C00000') + '" stroke-width="1.4" stroke-dasharray="2,2"/>';
     }
-    extra += '<rect x="' + cx0.toFixed(1) + '" y="' + cy0.toFixed(1) + '" width="' + cw.toFixed(1) + '" height="' + chh.toFixed(1) + '" fill="#595959" stroke="#1F1F1F" stroke-width="1"/>' +
-      txt(X(c.xc), Y(c.yc) - chh / 2 - 6, 'C ' + fmt0(c.c1) + '×' + fmt0(c.c2), {fs: 10, fw: 700});
+    extra += '<rect x="' + (xcc - cw / 2).toFixed(1) + '" y="' + (ycc - chh / 2).toFixed(1) + '" width="' + cw.toFixed(1) + '" height="' + chh.toFixed(1) + '" fill="#595959" stroke="#1F1F1F" stroke-width="1"/>';
+    ocup.push([xcc - Math.max(cw, 8) / 2, ycc - Math.max(chh, 8) / 2, xcc + Math.max(cw, 8) / 2, ycc + Math.max(chh, 8) / 2]);
+    const ext = (c.cartela === 'Con cartela' && c.Lcy > 0) ? Math.max(chh, c.Lcy * scale) / 2 : chh / 2;
+    const extX = (c.cartela === 'Con cartela' && c.Lcx > 0) ? Math.max(cw, c.Lcx * scale) / 2 : cw / 2;
+    L(xcc, ycc - ext - 7, 'C ' + fmt0(c.c1) + '×' + fmt0(c.c2), {fs: FX, fw: 700, dir: -1, halo: true, alts: [[xcc + extX + 6, ycc + 5, 'start'], [xcc - extX - 6, ycc + 5, 'end'], [xcc, ycc + ext + FX + 4, 'middle']]});
+    // datos de la columna en un bloque bajo el esquema
+    const lnC = ['Columna C ' + fmt0(c.c1) + '×' + fmt0(c.c2) + ' cm', c.cartela === 'Con cartela' ? 'Cartela h_c = ' + fmt0(c.hc) + ' cm; ' + fmt2(c.Lcx) + '×' + fmt2(c.Lcy) + ' m' : 'Sin cartela'];
     if (okP && pl.topCol) {
-      const T = pl.topCol;
-      extra += txt(X(c.xc), Y(c.yc) + chh / 2 + 12, 'sup. X Ø' + T.X.sel + ' L=' + fmt2(T.X.largo), {fs: 9, c: '#1F3864'}) +
-        txt(X(c.xc), Y(c.yc) + chh / 2 + 23, 'sup. Y Ø' + T.Y.sel + ' L=' + fmt2(T.Y.largo), {fs: 9, c: '#1F3864'});
+      lnC.push('Sup. X: Ø' + pl.topCol.X.sel + ', L = ' + fmt2(pl.topCol.X.largo) + ' m', 'Sup. Y: Ø' + pl.topCol.Y.sel + ', L = ' + fmt2(pl.topCol.Y.largo) + ' m');
+      lnC.push('Punzonamiento: ' + (pl.punz.ok ? 'CUMPLE' : 'NO CUMPLE') + (pl.punz.okSinRef ? '' : (pl.punz.refSel !== 'Ninguno' ? ' con ' + pl.punz.refSel.toLowerCase() : '')));
     }
+    colBloque = lnC;
   }
+  etiquetas.forEach(e => { extra += P(e[0], e[1], e[2], e[3]); });
 
-  return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="display:block; width:100%; max-width:760px; height:auto; overflow:visible; margin:0 auto;" role="img" aria-label="Esquema de la losa: dimensiones, bordes, momentos, malla y cuantías">' +
+  if (colBloque) extra += bloque(cx, B.y1 + 26, 'below', colBloque, {fs: FC, color: '#1F1F1F'});
+  // leyenda bajo todo lo anterior
+  const yLeg = B.y1 + 34;
+  const legItems = [['Continuo', '#1F1F1F', '', 3.4], ['Simplemente apoyado', '#7F7F7F', '9,6', 3.2], ['Voladizo', '#C00000', '11,4,2,4', 3.6]];
+  const wLeg = legItems.reduce((s, it) => s + 50 + tw(it[0], FL) + 40, -40);
+  let xl = cx - wLeg / 2, legend = '';
+  legItems.forEach(([t, c, d, w]) => {
+    legend += '<line x1="' + xl.toFixed(1) + '" y1="' + (yLeg - 5).toFixed(1) + '" x2="' + (xl + 42).toFixed(1) + '" y2="' + (yLeg - 5).toFixed(1) + '" stroke="' + c + '" stroke-width="' + w + '"' + (d ? ' stroke-dasharray="' + d + '"' : '') + '/>';
+    legend += T(xl + 50, yLeg, t, {fs: FL, a: 'start', c: '#404040'});
+    xl += 50 + tw(t, FL) + 40;
+  });
+
+  const m = 10, vbx = B.x0 - m, vby = B.y0 - m, vbw = B.x1 - B.x0 + 2 * m, vbh = B.y1 - B.y0 + 2 * m;
+  return '<svg viewBox="' + vbx.toFixed(0) + ' ' + vby.toFixed(0) + ' ' + vbw.toFixed(0) + ' ' + vbh.toFixed(0) + '" data-print-ancho="720" style="display:block; width:100%; max-width:860px; height:auto; overflow:visible; margin:0 auto;" role="img" aria-label="Esquema de la losa: dimensiones, bordes, momentos, malla y cuantías">' +
     '<defs><marker id="liArrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#2E5395"/></marker>' +
-    '<marker id="liArrowV" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#7a4b00"/></marker>' +
-    '<pattern id="liHatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9a9a9a" stroke-width="1"/></pattern></defs>' +
-    lines + dimLx + dimLy + losaLabel + edgeBoxesSvg + centroA.svg + centroB.svg + extra + legend +
+    '<marker id="liArrowV" markerWidth="7" markerHeight="7" refX="3.5" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#7a4b00"/></marker>' +
+    '<pattern id="liHatch" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="9" stroke="#9a9a9a" stroke-width="1"/></pattern></defs>' +
+    lines + dims + edges + centro + extra + legend +
     '</svg>';
 }
 
