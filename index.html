@@ -66453,55 +66453,9 @@ function scProponer(st, AsDis, bw) {
   return best;
 }
 
-// ---- Ficha de supervisión en terreno (una página por sector y etapa) ----
-// Compara lo proyectado (motor) con lo observado. Sin tolerancias inventadas: toda medición desfavorable respecto del proyecto
-// se marca «Revisar»; una medición en blanco queda «Pendiente». Criterio de secuencia: el apoyo i debe estar instalado antes de
-// profundizar bajo zmax,i = fondo de la etapa que contiene z_i (socalzado por paños, etapas de hp) o z_i (zanja y pilas).
+// profundidad máxima a la que se puede excavar antes de instalar el apoyo de nivel z: fondo de la etapa que contiene z
+// (socalzado por paños, etapas de hp) o z (zanja y pilas)
 function scZmaxSinApoyo(st, z) { return st.tipo === 'socalzado' && st.hp > 0 ? Math.min(st.He, Math.ceil(z / st.hp - 1e-9) * st.hp) : z; }
-function scFicha(st, R, o) {
-  const F = { filas: [], alertas: [], apoyos: [] };
-  const fmt = v => v == null || !isFinite(v) ? '—' : v.toFixed(2).replace('.', ',');
-  const fila = (id, lab, proy, obs, malo, txtMalo, u) => {
-    const est = obs == null ? 'PEND' : malo(obs) ? 'REV' : 'OK';
-    F.filas.push({ id, lab, u: u || 'm', proy, obs, dif: obs == null || proy == null ? null : obs - proy, est, txt: est === 'REV' ? txtMalo : est === 'PEND' ? 'Medición pendiente' : 'Conforme con lo proyectado' });
-  };
-  const T = st.tipo, prof = o.prof;
-  fila('prof', 'Profundidad alcanzada en el sector vs. profundidad final de proyecto', st.He, prof, v => v > st.He + 1e-9, 'Excede la profundidad de proyecto: detener y consultar al calculista');
-  if (T === 'socalzado') fila('hp', 'Altura de la etapa abierta del paño vs. etapa prevista hp', st.hp, o.hp, v => v > st.hp + 1e-9, 'Etapa mayor que la prevista: detener y consultar');
-  if (T === 'socalzado' || T === 'pila') fila('e', 'Espesor ejecutado e', st.e, o.e, v => v < st.e - 1e-9, 'Espesor menor que el proyectado');
-  if (T === 'pila') { fila('b', 'Ancho de la pila b', st.b, o.b, v => v < st.b - 1e-9, 'Ancho menor que el proyectado'); fila('s', 'Separación entre ejes de pilas s', st.s, o.s, v => v > st.s + 1e-9, 'Separación mayor que la proyectada'); }
-  if (T === 'zanja') { fila('B', 'Ancho libre transversal de la zanja B', st.Bz, o.B, v => v > st.Bz + 1e-9, 'Ancho mayor: puntal más largo; revisar compresión y pandeo'); fila('sh', 'Separación longitudinal entre puntales sh', st.sh, o.sh, v => v > st.sh + 1e-9, 'Separación mayor: aumenta la fuerza por puntal'); }
-  const Dp = (T === 'socalzado' || T === 'pila') && R ? (R.esquema === 'multiApoyo' ? (st.Dmin || 0) : R.Ddis) : 0;
-  if (Dp > 0) fila('D', 'Longitud de empotramiento bajo el sello D (al llegar al fondo)', Dp, o.D, v => v < Dp - 1e-9, 'Empotramiento menor que el proyectado');
-  if (Dp > 0 && o.D == null && (prof == null || prof < st.He - 1e-9)) { const f = F.filas[F.filas.length - 1]; f.est = 'NA'; f.txt = 'Se mide al llegar al sello de excavación'; }
-  if (T === 'corte') fila('berma', 'Berma libre en el coronamiento, sin cargas ni circulación', 1.0, o.berma, v => v < 1.0 - 1e-9, 'Berma menor que 1,0 m (NCh3206 5.2.4)');
-  // apoyos y secuencia
-  const niv = T === 'corte' || !R || !R.niv ? [] : R.niv;
-  niv.forEach((z, i) => {
-    const zmax = scZmaxSinApoyo(st, z), inst = (o.inst || [])[i] || '', zo = (o.z || [])[i];
-    let est, txt;
-    if (prof != null && prof > zmax + 1e-9 && inst !== 'si') { est = 'REV'; txt = 'Revisar secuencia de excavación y apoyo'; F.alertas.push('Revisar secuencia de excavación y apoyo: se excavó hasta ' + fmt(prof) + ' m y el apoyo ' + (i + 1) + ' (z = ' + fmt(z) + ' m) debía estar instalado antes de pasar de ' + fmt(zmax) + ' m.'); }
-    else if (inst === 'si' && zo == null) { est = 'PEND'; txt = 'Registrar el nivel al que quedó instalado'; }
-    else if (inst === 'si' && zo > z + 1e-9) { est = 'REV'; txt = 'Instalado más abajo que lo proyectado: aumenta el tramo sin apoyo'; }
-    else if (inst === 'si') { est = 'OK'; txt = 'Instalado'; }
-    else if (prof == null) { est = 'PEND'; txt = 'Medición pendiente'; }
-    else if (prof < z - 1e-9) { est = 'NA'; txt = 'Aún no corresponde (excavación sobre el nivel del apoyo)'; }
-    else { est = 'PEND'; txt = 'Instalar antes de profundizar bajo ' + fmt(zmax) + ' m'; }
-    F.apoyos.push({ i, z, zmax, inst, zo, dif: zo == null ? null : zo - z, est, txt });
-  });
-  // profundidad permitida ahora
-  const etapa = o.etapa > 0 ? o.etapa : null;
-  let lim = T === 'socalzado' && etapa ? Math.min(st.He, etapa * st.hp) : st.He, gob = T === 'socalzado' && etapa ? 'etapa ' + etapa + ' de ' + fmt(st.hp) + ' m' : 'profundidad de proyecto';
-  const pend = F.apoyos.find(a => a.inst !== 'si');
-  if (pend && pend.zmax < lim) { lim = pend.zmax; gob = 'apoyo ' + (pend.i + 1) + ' (z = ' + fmt(pend.z) + ' m) pendiente'; }
-  F.limite = lim; F.limiteGob = gob; F.apoyoReq = pend || null;
-  // cambio de condición
-  F.cond = o.cond === 'si' ? 'REV' : o.cond === 'no' ? 'OK' : 'PEND';
-  if (o.cond === 'si') F.alertas.push('Revisión del calculista: se observó agua, cambio de suelo o una sobrecarga distinta de la prevista.' + (o.nota ? ' Observación: ' + o.nota : ''));
-  const todos = F.filas.map(f => f.est).concat(F.apoyos.map(a => a.est), [F.cond]);
-  F.estado = todos.includes('REV') ? 'REVISAR' : todos.includes('PEND') ? 'PENDIENTE' : 'CONFORME';
-  return F;
-}
 
 function scSvg(st, R) {
   const W = 360, Hs = 330, m = 30, mT = 62;
@@ -66642,27 +66596,9 @@ function renderSoCalzado(container) {
     <div style="margin-top:.8rem"><h3>8 · Esfuerzos, apoyos y armadura</h3><div id="sc_esf" style="overflow-x:auto"></div></div></details>
     <div class="panel"><h3>9 · Verificaciones</h3><div id="sc_ver" style="overflow-x:auto"></div></div>
     <div class="panel"><h3>10 · Resultado</h3><div id="sc_res"></div></div>
-    <div class="panel rd-ignorar" id="sc_fichaP"><h3>11 · Ficha de supervisión en terreno (una página por sector y etapa)</h3>
-      <div class="note" style="font-size:.8em;margin-bottom:.4rem">Lo proyectado sale del cálculo de arriba; el supervisor anota lo observado. Una medición en blanco queda PENDIENTE. Sin tolerancias: toda medición desfavorable respecto del proyecto se marca REVISAR.</div>
-      <div class="field-grid">
-        <div class="field"><label>Sector o eje</label><input type="text" id="sc_f_sector"></div>
-        <div class="field"><label>Etapa n° (socalzado: etapas de hp)</label><input type="text" inputmode="numeric" id="sc_f_etapa"></div>
-        <div class="field"><label>Revisión del plano de proyecto</label><input type="text" id="sc_f_rev"></div>
-        <div class="field"><label>Fecha de la inspección</label><input type="text" id="sc_f_fecha" placeholder="dd-mm-aaaa"></div>
-        <div class="field"><label>Supervisor</label><input type="text" id="sc_f_sup"></div>
-      </div>
-      <div id="sc_fLim" style="margin:.5rem 0"></div>
-      <div style="overflow-x:auto"><table class="results" id="sc_fTab"><tr><th>Control</th><th class="num">Proyectado</th><th>Observado</th><th class="num">Diferencia</th><th>Estado</th></tr><tr id="w_scf_prof"><td class="scf-lab">Profundidad alcanzada (m)</td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_prof" style="width:6.5em"></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_hp"><td class="scf-lab">Altura de la etapa abierta del paño (m)</td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_hp" style="width:6.5em"></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_e"><td class="scf-lab">Espesor ejecutado e (m)</td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_e" style="width:6.5em"></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_b"><td class="scf-lab">Ancho de la pila b (m)</td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_b" style="width:6.5em"></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_s"><td class="scf-lab">Separación entre ejes de pilas s (m)</td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_s" style="width:6.5em"></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_B"><td class="scf-lab">Ancho libre transversal de la zanja B (m)</td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_B" style="width:6.5em"></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_sh"><td class="scf-lab">Separación longitudinal entre puntales sh (m)</td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_sh" style="width:6.5em"></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_D"><td class="scf-lab">Longitud de empotramiento bajo el sello D (m)</td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_D" style="width:6.5em"></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_berma"><td class="scf-lab">Berma libre en el coronamiento (m)</td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_berma" style="width:6.5em"></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_ap1"><td class="scf-lab"></td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_z1" style="width:6.5em" title="Nivel al que quedó instalado (m)"> <select id="sc_f_i1" title="¿Instalado?"><option value="">¿Instalado?</option><option value="si">Sí</option><option value="no">No</option></select></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_ap2"><td class="scf-lab"></td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_z2" style="width:6.5em" title="Nivel al que quedó instalado (m)"> <select id="sc_f_i2" title="¿Instalado?"><option value="">¿Instalado?</option><option value="si">Sí</option><option value="no">No</option></select></td><td class="num scf-dif"></td><td class="scf-est"></td></tr><tr id="w_scf_ap3"><td class="scf-lab"></td><td class="num scf-proy"></td><td><input type="text" inputmode="decimal" id="sc_f_z3" style="width:6.5em" title="Nivel al que quedó instalado (m)"> <select id="sc_f_i3" title="¿Instalado?"><option value="">¿Instalado?</option><option value="si">Sí</option><option value="no">No</option></select></td><td class="num scf-dif"></td><td class="scf-est"></td></tr></table></div>
-      <div class="field-grid" style="margin-top:.5rem">
-        <div class="field" style="grid-column:1/-1"><label>¿Se observó agua, cambio de suelo o una sobrecarga distinta de la prevista?</label><select id="sc_f_cond" style="max-width:14em"><option value="">Sin respuesta</option><option value="no">No</option><option value="si">Sí</option></select></div>
-        <div class="field" id="w_sc_f_nota" style="grid-column:1/-1"><label>Observación breve (máx. 160 caracteres)</label><input type="text" id="sc_f_nota" maxlength="160"></div>
-      </div>
-      <div id="sc_fRes" style="margin-top:.5rem"></div>
-      <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem"><button type="button" class="btn" id="sc_fPrint">🖨 Imprimir ficha (1 hoja)</button><button type="button" class="btn" id="sc_fXlsx">⬇ Ficha Excel (1 hoja, con fórmulas)</button></div>
-    </div>
     <div id="printSheetCompleto"></div><div id="printSheetResumen"></div>`;
   const $ = id => document.getElementById(id);
-  let errs = [], SC_ULT = null;
+  let errs = [];
   const num = (id, lab, o) => {
     o = o || {}; const raw = String($(id).value).trim(), s = raw.replace(',', '.');
     if (s === '') { if (o.req) errs.push(`${lab}: ingrese un valor`); return o.def !== undefined ? o.def : null; }
@@ -66752,9 +66688,8 @@ function renderSoCalzado(container) {
     $('sc_esqBox').innerHTML = scSvg(st, errs.length ? null : R);
     if (errs.length) {
       $('sc_res').innerHTML = `<div class="global-verdict bad"><span class="label" style="text-transform:none;letter-spacing:0">Datos inválidos — no se calcula</span></div><ul style="margin:.4rem 0 0 1.1rem">${errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul>`;
-      ['sc_emp', 'sc_esf', 'sc_ver', 'sc_fLim', 'sc_fRes'].forEach(id => { $(id).innerHTML = ''; });
+      ['sc_emp', 'sc_esf', 'sc_ver'].forEach(id => { $(id).innerHTML = ''; });
       $('sc_top').innerHTML = `<div class="global-verdict bad"><span class="label" style="text-transform:none;letter-spacing:0">Datos inválidos — no se calcula</span></div><ul style="margin:.4rem 0 0 1.1rem">${errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul>`;
-      SC_ULT = null;
       xlsxSetPrintSheets('<div class="xlsx-title-bar">DATOS DE ENTRADA</div>', `<div class="xlsx-title-bar">CÁLCULO</div><div class="xlsx-section">DATOS INVÁLIDOS — NO SE CALCULA</div>`, '');
       return;
     }
@@ -66822,7 +66757,6 @@ function renderSoCalzado(container) {
     const txt = (nNC ? `${nNC} verificación(es) no cumplen.` + (pend.length ? ` Además hay ${pend.length} pendiente(s).` : '') : pend.length ? `No se puede aprobar: ${pend.length} verificación(es) pendiente(s) por falta de datos (${pend.map(c => c.nom.split(':')[0]).join('; ')}).` : 'Conforme con las verificaciones de esta planilla.') + (fuera.length ? ` Fuera del alcance de esta planilla, se verifican aparte: ${fuera.join('; ')} (NCh3206 6.3).` : '');
     $('sc_res').innerHTML = `<div class="global-verdict ${cls}"><span class="label">${esc({ corte: 'CORTE SIN ENTIBAR', socalzado: 'SOCALZADO', pila: 'PILAS', zanja: 'ENTIBACIÓN DE ZANJA' }[st.tipo])}</span><span class="label">${estado}</span></div><p class="note" style="margin-top:.4rem">${esc(txt)}</p>`;
     topRender(st, R, estado, cls, txt);
-    fichaRender(st, R, estado);
     imprimir(st, R, estado, txt);
   }
   function topRender(st, R, estado, cls, txt) {
@@ -66853,104 +66787,6 @@ function renderSoCalzado(container) {
     const malas = R.chk.filter(c => c.est === 'NC' || c.est === 'PEND');
     $('sc_top').innerHTML = `<div class="global-verdict ${cls}"><span class="label">${esc(estado)}</span></div><p class="note" style="margin:.3rem 0">${esc(txt)}</p><table class="results"><tr><th>Dato que gobierna</th><th class="num">Valor</th></tr>${rows.join('')}</table>` + (malas.length ? `<ul style="margin:.4rem 0 0 1.1rem;font-size:.9em">${malas.map(c => `<li><b>${c.est === 'NC' ? 'No cumple' : 'Pendiente'}:</b> ${esc(c.nom.split(':')[0])}${c.txt ? ' — ' + esc(c.txt) : ''}</li>`).join('')}</ul>` : '');
   }
-  const fNum = id => { const t = String($(id).value || '').trim().replace(',', '.'); if (t === '') return null; const x = Number(t); return isFinite(x) ? x : null; };
-  const fObs = () => ({ prof: fNum('sc_f_prof'), hp: fNum('sc_f_hp'), e: fNum('sc_f_e'), b: fNum('sc_f_b'), s: fNum('sc_f_s'), B: fNum('sc_f_B'), sh: fNum('sc_f_sh'), D: fNum('sc_f_D'), berma: fNum('sc_f_berma'), z: [1, 2, 3].map(i => fNum('sc_f_z' + i)), inst: [1, 2, 3].map(i => $('sc_f_i' + i).value), cond: $('sc_f_cond').value, nota: String($('sc_f_nota').value || '').trim(), etapa: fNum('sc_f_etapa') });
-  const fEst = e => ({ OK: '<span class="chip ok">CONFORME</span>', REV: '<span class="chip bad">REVISAR</span>', PEND: '<span class="chip warn">PENDIENTE</span>', NA: '<span class="chip neutral">NO APLICA AÚN</span>' })[e];
-  function fichaRender(st, R, estadoCalc) {
-    const o = fObs(), F = scFicha(st, R, o);
-    SC_ULT = { st, R, F, o, estadoCalc };
-    const tab = $('sc_fTab');
-    tab.querySelectorAll('tr[id^="w_scf_"]').forEach(tr => { tr.style.display = 'none'; });
-    F.filas.forEach(f => { const tr = $('w_scf_' + f.id); if (!tr) return; tr.style.display = ''; tr.querySelector('.scf-proy').textContent = n2(f.proy, 2); tr.querySelector('.scf-dif').textContent = f.dif == null ? '—' : (f.dif > 0 ? '+' : '') + n2(f.dif, 2); tr.querySelector('.scf-est').innerHTML = fEst(f.est) + ' <span class="note">' + esc(f.txt) + '</span>'; });
-    F.apoyos.forEach(a => { const tr = $('w_scf_ap' + (a.i + 1)); if (!tr) return; tr.style.display = ''; tr.querySelector('.scf-lab').textContent = `Apoyo ${a.i + 1}: nivel instalado (m) e instalado antes de profundizar bajo ${n2(a.zmax, 2)} m`; tr.querySelector('.scf-proy').textContent = n2(a.z, 2); tr.querySelector('.scf-dif').textContent = a.dif == null ? '—' : (a.dif > 0 ? '+' : '') + n2(a.dif, 2); tr.querySelector('.scf-est').innerHTML = fEst(a.est) + ' <span class="note">' + esc(a.txt) + '</span>'; });
-    $('w_sc_f_nota').style.display = o.cond === 'si' ? '' : 'none';
-    $('sc_fLim').innerHTML = `<div class="global-verdict ${F.apoyoReq && F.limite < st.He ? 'warn' : 'ok'}" style="font-size:.95em"><span class="label" style="text-transform:none;letter-spacing:0">Puede excavar hasta ${n2(F.limite, 2)} m (gobierna: ${esc(F.limiteGob)})${F.apoyoReq ? ` · antes de pasar de ${n2(F.apoyoReq.zmax, 2)} m debe estar instalado el apoyo ${F.apoyoReq.i + 1} a z = ${n2(F.apoyoReq.z, 2)} m` : ''}</span></div>`;
-    const cls = F.estado === 'REVISAR' ? 'bad' : F.estado === 'PENDIENTE' ? 'warn' : 'ok';
-    $('sc_fRes').innerHTML = `<div class="global-verdict ${cls}"><span class="label">FICHA: ${F.estado}</span>${o.cond === 'si' ? '<span class="label">REVISIÓN DEL CALCULISTA</span>' : ''}</div>${F.alertas.map(a => `<p style="margin:.3rem 0;color:#b91c1c"><b>${esc(a)}</b></p>`).join('')}`;
-  }
-  function fichaHtml() {
-    const { st, R, F, o, estadoCalc } = SC_ULT, z2 = v => v == null || !isFinite(v) ? '' : n2(v, 2), et = { OK: 'CONFORME', REV: 'REVISAR', PEND: 'PENDIENTE', NA: 'NO APLICA AÚN' };
-    const sis = $('sc_tipo').selectedOptions[0].text, obra = (document.getElementById('metaProyecto') || {}).value || '';
-    const v = id => esc(String($(id).value || ''));
-    const filas = F.filas.map(f => `<tr><td>${esc(f.lab)}</td><td class="n">${z2(f.proy)}</td><td class="n">${f.obs == null ? '' : z2(f.obs)}</td><td class="n">${f.dif == null ? '' : (f.dif > 0 ? '+' : '') + z2(f.dif)}</td><td class="e ${f.est}">${et[f.est]}<br><small>${esc(f.est === 'OK' ? '' : f.txt)}</small></td></tr>`).join('')
-      + F.apoyos.map(a => `<tr><td>Apoyo ${a.i + 1} (${st.tipo === 'zanja' ? 'puntal' : esc($('sc_apoyo').selectedOptions[0].text.toLowerCase())}): nivel instalado; instalado antes de profundizar bajo ${z2(a.zmax)} m: ${a.inst === 'si' ? 'SÍ' : a.inst === 'no' ? 'NO' : '☐ Sí ☐ No'}</td><td class="n">${z2(a.z)}</td><td class="n">${a.zo == null ? '' : z2(a.zo)}</td><td class="n">${a.dif == null ? '' : (a.dif > 0 ? '+' : '') + z2(a.dif)}</td><td class="e ${a.est}">${et[a.est]}<br><small>${esc(a.est === 'OK' ? '' : a.txt)}</small></td></tr>`).join('');
-    const cond = o.cond === 'si' ? 'SÍ — <b>Revisión del calculista</b>' + (o.nota ? ': ' + esc(o.nota) : '') : o.cond === 'no' ? 'NO' : '☐ Sí ☐ No (pendiente)';
-    return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Ficha de supervisión — ${esc(sis)}</title><style>
-      @page{size:letter portrait;margin:12mm}body{font-family:Arial,sans-serif;font-size:9.5pt;color:#000;margin:0}h1{font-size:13pt;margin:0 0 2mm}
-      table{border-collapse:collapse;width:100%}td,th{border:1px solid #777;padding:1.2mm 1.6mm;vertical-align:middle}th{background:#1f3864;color:#fff;font-size:8.5pt;white-space:nowrap}
-      .hd td{border:1px solid #777}.hd td.k{background:#f1f1f1;font-weight:bold;width:22%}.n{text-align:center;white-space:nowrap}.e{text-align:center;font-weight:bold;font-size:8.5pt}.e small{font-weight:normal}
-      .REV{color:#b91c1c}.PEND{color:#b45309}.OK{color:#15803d}.NA{color:#555}.lim{border:2px solid #1f3864;padding:2mm;margin:2.5mm 0;font-size:10.5pt}
-      .nota{font-size:7.8pt;color:#444;margin-top:1.5mm}.firmas{display:flex;gap:10mm;margin-top:6mm}.firmas>div{flex:1;border-top:1px solid #000;padding-top:1mm;font-size:8.5pt}
-      .firma-ing-txt{position:relative;font-size:8.5pt;line-height:1.3}.firma-ing-marca{height:.5cm;width:auto;display:inline-block;vertical-align:-.11cm;margin-right:.15cm}.firma-ing-nota{display:none}
-    </style></head><body>
-      <h1>Ficha de supervisión de excavación — ${esc(sis)}</h1>
-      <table class="hd"><tr><td class="k">Obra</td><td>${esc(obra)}</td><td class="k">Sector o eje</td><td>${v('sc_f_sector')}</td></tr>
-        <tr><td class="k">Sistema constructivo</td><td>${esc(sis)}</td><td class="k">Etapa n°</td><td>${v('sc_f_etapa')}</td></tr>
-        <tr><td class="k">Revisión del plano</td><td>${v('sc_f_rev')}</td><td class="k">Fecha</td><td>${v('sc_f_fecha')}</td></tr>
-        <tr><td class="k">Caso calculado</td><td>He = ${z2(st.He)} m${st.tipo === 'socalzado' ? ' · etapa hp = ' + z2(st.hp) + ' m' : ''} · estado del cálculo: ${esc(estadoCalc)}</td><td class="k">Supervisor</td><td>${v('sc_f_sup')}</td></tr></table>
-      <div class="lim"><b>Puede excavar hasta ${z2(F.limite)} m</b> (gobierna: ${esc(F.limiteGob)}).${F.apoyoReq ? ` Antes de pasar de <b>${z2(F.apoyoReq.zmax)} m</b> debe estar instalado el <b>apoyo ${F.apoyoReq.i + 1} a z = ${z2(F.apoyoReq.z)} m</b>.` : ''}</div>
-      <table><tr><th style="width:44%">Control</th><th>Proyectado (m)</th><th>Observado (m)</th><th>Diferencia (m)</th><th>Estado</th></tr>${filas}
-        <tr><td colspan="4">¿Se observó agua, cambio de suelo o una sobrecarga distinta de la prevista? ${cond}</td><td class="e ${F.cond}">${et[F.cond]}</td></tr></table>
-      <div class="lim" style="border-color:${F.estado === 'REVISAR' ? '#b91c1c' : F.estado === 'PENDIENTE' ? '#b45309' : '#15803d'}"><b>Resultado de la ficha: ${F.estado}</b>${F.alertas.map(a => '<br>' + esc(a)).join('')}</div>
-      <div class="nota">Proyectado: valores del cálculo de la Mesa de Cálculo (planilla SoCalzado). Observado: medición en terreno; en blanco = pendiente. Diferencia = observado − proyectado. Sin tolerancias: toda medición desfavorable respecto del proyecto se marca REVISAR y se consulta al calculista. Profundidades medidas desde el coronamiento.</div>
-      <div class="firmas"><div>Supervisor: nombre y firma</div><div>${firmaIngHtml({ sinImagen: true })}</div></div>
-    </body></html>`;
-  }
-  function fichaImprimir() {
-    if (!SC_ULT) return;
-    const ifr = document.createElement('iframe'); ifr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'; document.body.appendChild(ifr);
-    const d = ifr.contentWindow.document; d.open(); d.write(fichaHtml()); d.close();
-    setTimeout(() => { try { ifr.contentWindow.focus(); ifr.contentWindow.print(); } finally { setTimeout(() => ifr.remove(), 2000); } }, 300);
-  }
-  async function fichaXlsx() {
-    if (!SC_ULT) return;
-    const { st, R, F, o, estadoCalc } = SC_ULT, sis = $('sc_tipo').selectedOptions[0].text, obra = (document.getElementById('metaProyecto') || {}).value || '';
-    const X = mvsX, rws = []; let r = 0;
-    const cS = (col, v, sty) => `<c r="${col}${r}" s="${sty || 0}" t="inlineStr"><is><t xml:space="preserve">${X(v)}</t></is></c>`;
-    const cN = (col, v, sty) => v == null || !isFinite(v) ? `<c r="${col}${r}" s="${sty || 0}"/>` : `<c r="${col}${r}" s="${sty || 0}"><v>${+v.toFixed(3)}</v></c>`;
-    const cF = (col, f, sty) => `<c r="${col}${r}" s="${sty || 0}" t="str"><f>${X(f)}</f></c>`;
-    const row = (cells, h) => { r++; rws.push(`<row r="${r}"${h ? ` ht="${h}" customHeight="1"` : ''}>${cells(r)}</row>`); return r; };
-    const merges = [];
-    row(() => cS('A', 'FICHA DE SUPERVISIÓN DE EXCAVACIÓN — ' + sis, 1), 22); merges.push(`A${r}:E${r}`);
-    row(() => cS('A', 'Obra', 3) + cS('B', obra, 4) + cS('C', 'Sector o eje', 3) + cS('D', $('sc_f_sector').value || '', 4)); merges.push(`D${r}:E${r}`);
-    row(() => cS('A', 'Etapa n°', 3) + cS('B', $('sc_f_etapa').value || '', 4) + cS('C', 'Revisión del plano', 3) + cS('D', $('sc_f_rev').value || '', 4)); merges.push(`D${r}:E${r}`);
-    row(() => cS('A', 'Fecha', 3) + cS('B', $('sc_f_fecha').value || '', 4) + cS('C', 'Supervisor', 3) + cS('D', $('sc_f_sup').value || '', 4)); merges.push(`D${r}:E${r}`);
-    row(() => cS('A', 'Caso calculado (motor de la Mesa)', 3) + cS('B', 'He = ' + n2(st.He, 2) + ' m' + (st.tipo === 'socalzado' ? ' · hp = ' + n2(st.hp, 2) + ' m' : '') + ' · estado del cálculo: ' + estadoCalc, 5)); merges.push(`B${r}:E${r}`);
-    row(() => cS('A', 'Puede excavar hasta ' + n2(F.limite, 2) + ' m (gobierna: ' + F.limiteGob + ')' + (F.apoyoReq ? '. Antes de pasar de ' + n2(F.apoyoReq.zmax, 2) + ' m debe estar instalado el apoyo ' + (F.apoyoReq.i + 1) + ' a z = ' + n2(F.apoyoReq.z, 2) + ' m.' : '') + ' (valor exportado del motor con los datos ingresados en la Mesa)', 8), 30); merges.push(`A${r}:E${r}`);
-    row(() => cS('A', 'Control', 9) + cS('B', 'Proyectado (m) — motor', 9) + cS('C', 'Observado (m) — ingresar', 9) + cS('D', 'Diferencia (m) — Excel', 9) + cS('E', 'Estado — Excel', 9), 30);
-    let rProf = null;
-    F.filas.forEach(f => {
-      const cmp = { prof: '>', hp: '>', e: '<', b: '<', s: '>', B: '>', sh: '>', D: '<', berma: '<' }[f.id];
-      const vacio = f.id === 'D' ? `IF(C$${rProf}="","PENDIENTE",IF(C$${rProf}<${+st.He.toFixed(3)},"NO APLICA AÚN","PENDIENTE"))` : '"PENDIENTE"';
-      row(rr => cS('A', f.lab, 3) + cN('B', f.proy, 5) + cN('C', f.obs, 4) + cF('D', `IF(C${rr}="","",C${rr}-B${rr})`, 5) + cF('E', `IF(C${rr}="",${vacio},IF(C${rr}${cmp}B${rr},"REVISAR","CONFORME"))`, 5));
-      if (f.id === 'prof') rProf = r;
-    });
-    F.apoyos.forEach(a => {
-      row(rr => cS('A', `Apoyo ${a.i + 1}: nivel instalado (m). Debe estar instalado antes de profundizar bajo ${n2(a.zmax, 2)} m. ¿Instalado? (SI/NO) en la celda de la derecha →`, 3) + cN('B', a.z, 5) + cN('C', a.zo, 4) + cS('D', a.inst === 'si' ? 'SI' : a.inst === 'no' ? 'NO' : '', 4)
-        + cF('E', `IF(C$${rProf}="","PENDIENTE",IF(AND(C$${rProf}>${+a.zmax.toFixed(3)},UPPER(D${rr})<>"SI",UPPER(D${rr})<>"SÍ"),"REVISAR SECUENCIA DE EXCAVACIÓN Y APOYO",IF(OR(UPPER(D${rr})="SI",UPPER(D${rr})="SÍ"),IF(C${rr}="","PENDIENTE",IF(C${rr}>B${rr},"REVISAR","CONFORME")),IF(C$${rProf}<B${rr},"NO APLICA AÚN","PENDIENTE"))))`, 5), 30);
-    });
-    row(rr => cS('A', '¿Se observó agua, cambio de suelo o una sobrecarga distinta de la prevista? (SI/NO)', 3) + cS('C', o.cond === 'si' ? 'SI' : o.cond === 'no' ? 'NO' : '', 4) + cF('E', `IF(C${rr}="","PENDIENTE",IF(OR(UPPER(C${rr})="SI",UPPER(C${rr})="SÍ"),"REVISIÓN DEL CALCULISTA","CONFORME"))`, 5), 30);
-    const rCond = r;
-    row(() => cS('A', 'Observación breve', 3) + cS('B', o.nota || '', 4)); merges.push(`B${r}:E${r}`);
-    const r0 = 8, r1 = rCond;
-    row(() => cS('A', 'RESULTADO DE LA FICHA (Excel)', 9) + cF('B', `IF(COUNTIF(E${r0}:E${r1},"REVISAR*")+COUNTIF(E${r0}:E${r1},"REVISIÓN*")>0,"REVISAR",IF(COUNTIF(E${r0}:E${r1},"PENDIENTE")>0,"PENDIENTE","CONFORME"))`, 5), 22); merges.push(`B${r}:E${r}`);
-    row(() => cS('A', 'Columnas B y textos de cabecera: resultados exportados del motor de la Mesa (SoCalzado). Columnas D y E: comparación que calcula Excel al ingresar mediciones en la columna C (celdas amarillas). En blanco = pendiente. Sin tolerancias: toda medición desfavorable respecto del proyecto se marca REVISAR.', 8), 42); merges.push(`A${r}:E${r}`);
-    row(() => cS('A', 'Supervisor: nombre y firma', 3) + cS('C', 'Calculista: ' + FIRMA_ING[0] + ', ' + FIRMA_ING[1] + ' — ' + FIRMA_ING[2], 3), 30); merges.push(`A${r}:B${r}`, `C${r}:E${r}`);
-    const cols = [62, 16, 16, 16, 30].map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('');
-    const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews><cols>${cols}</cols><sheetData>${rws.join('')}</sheetData><mergeCells count="${merges.length}">${merges.map(m => `<mergeCell ref="${m}"/>`).join('')}</mergeCells><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup paperSize="1" orientation="portrait" fitToWidth="1" fitToHeight="1"/></worksheet>`;
-    const files = [
-      { name: '[Content_Types].xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' },
-      { name: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
-      { name: 'xl/workbook.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Ficha" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Ficha!$A$1:$E$' + r + '</definedName></definedNames><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>' },
-      { name: 'xl/_rels/workbook.xml.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
-      { name: 'xl/styles.xml', data: MVS_STYLES },
-      { name: 'xl/worksheets/sheet1.xml', data: sheet }];
-    const blob = mvsZip(files);
-    const nom = ('Ficha_supervision_' + (($('sc_f_sector').value || 'sector') + '_etapa_' + ($('sc_f_etapa').value || '')).replace(/[^\w\-]+/g, '_') + '.xlsx').replace(/_+/g, '_');
-    await mvsEntregar([{ nombre: nom, blob }]);
-  }
-  $('sc_fPrint').addEventListener('click', fichaImprimir);
-  $('sc_fXlsx').addEventListener('click', () => { fichaXlsx().catch(e => console.error(e)); });
   function imprimir(st, R, estado, txt) {
     const xn = (v, d) => v == null || !isFinite(v) ? '—' : xlsxNum(v, d);
     const row = (l, v) => `<tr><td class="xv-label">${esc(l)}</td><td class="xv-input" colspan="4">${esc(v)}</td></tr>`;
