@@ -58929,6 +58929,67 @@ function alIntensidadServiu(P10, T, D) {
   const P = 1.0 * CF * CDD * CD1 * P10;
   return { CF, CDD, CD1, P, I: P / (+D / 60) };
 }
+// ---- Pozos de infiltración (Guía MINVU 1996 «Técnicas alternativas…», §4.2.3, pp. 163–186) ----
+// Duraciones de la tabla del ejemplo de la Guía (p. 181): < 1 h en minutos, ≥ 1 h en horas
+const AL_PZ_TMIN = [5, 10, 20, 30, 40];                 // CD_t^1 (relación con la lluvia de 1 h)
+const AL_PZ_THOR = [1, 2, 4, 6, 8, 10, 12, 14, 18];     // CD_t^24 (relación con la lluvia diaria); 24 h = 1
+// Coeficientes del ejemplo de la Guía, p. 181 (Rancagua): solo para ilustrar, se deben reemplazar por los de la localidad
+const AL_PZ_CDEJ = { m5: 0.307, m10: 0.460, m20: 0.642, m30: 0.764, m40: 0.858, h1: 0.125, h2: 0.19, h4: 0.31, h6: 0.42, h8: 0.51, h10: 0.59, h12: 0.66, h14: 0.73, h18: 0.85 };
+// Factor de seguridad Cs (Guía p. 172, Azzout y otros 1994): [calidad buena][tratamiento][mantención regular]
+function alPzCs(cal, trat, mant) {
+  if (cal === 'si') return trat === 'si' ? (mant === 'si' ? 1 : 0.75) : (mant === 'si' ? 0.75 : 0.5);
+  if (trat === 'si') return mant === 'si' ? 0.5 : 1 / 3;
+  return 0;                                              // «No instalar pozo»
+}
+// Módulo de drenaje: BAEX, ficha técnica «Cubo BAEX» (baex.cl): simple 0,745 × 0,395 × 0,425 m; cada módulo apilado suma 0,405 m
+const AL_PZ_MOD = { L: 0.745, W: 0.395, H1: 0.425, dH: 0.405 };
+// Lluvia acumulada P(t) en mm (Guía ec. 4.2.3.13–4.2.3.14): t ≥ 1 h: 1,1·CD_t^24·CF_T·P24^10; t < 1 h: P1·CD_t^1
+function alPzLluvia(P24, CF, cd) {
+  const fil = [];
+  const P1 = 1.1 * cd.h1 * CF * P24;
+  AL_PZ_TMIN.forEach(m => fil.push({ t: m / 60, lab: `${m} min`, cd: cd['m' + m], P: P1 * cd['m' + m] }));
+  fil.push({ t: 1, lab: '1 h', cd: cd.h1, P: P1 });
+  AL_PZ_THOR.slice(1).forEach(h => fil.push({ t: h, lab: `${h} h`, cd: cd['h' + h], P: 1.1 * cd['h' + h] * CF * P24 }));
+  fil.push({ t: 24, lab: '24 h', cd: 1, P: 1.1 * CF * P24 });
+  return fil;
+}
+// Balance del pozo (Guía ec. 4.2.3.1, 4.2.3.3, 4.2.3.8–4.2.3.11)
+// lluvia: filas {t,P}; C, A (m²); Cs; f (mm/h); geometría {Lx, Ly, H}; p porosidad (–)
+function alPzBalance(lluvia, C, A, Cs, f, geo, p) {
+  const S = 2 * (geo.Lx + geo.Ly) * geo.H;              // paredes (sin el fondo, Guía p. 171)
+  const Qi = 0.001 * Cs * f * S;                         // m³/h (ec. 4.2.3.3 con S = superficie de paredes)
+  let t0 = 0, V0 = 0;
+  const fil = lluvia.map(r => { const V = 0.00125 * C * A * r.P; const Qe = (V - V0) / (r.t - t0); const o = { t: r.t, V, Qe }; t0 = r.t; V0 = V; return o; });
+  let ult = -1; fil.forEach((r, i) => { if (r.Qe > Qi) ult = i; });
+  let tll, Vll, sinVaciar = false;
+  if (ult < 0) { tll = fil[0].t; Vll = fil[0].V; }
+  else if (ult === fil.length - 1) { tll = fil[ult].t; Vll = fil[ult].V; sinVaciar = true; }
+  else {
+    const a = fil[ult], b = fil[ult + 1];
+    tll = a.t + (a.Qe - Qi) / (a.Qe - b.Qe) * (b.t - a.t);
+    Vll = a.V + (b.V - a.V) * (tll - a.t) / (b.t - a.t);
+  }
+  const Valm = Math.max(0, Vll - 0.5 * Qi * tll);        // ec. 4.2.3.10
+  const Vreq = Valm / p;                                 // ec. 4.2.3.11
+  const Vpozo = geo.Lx * geo.Ly * geo.H;
+  return { S, Qi, fil, tll, Vll, Valm, Vreq, Vpozo, sinVaciar, ok: Vpozo >= Vreq - 1e-9 && !sinVaciar };
+}
+// geometría de cubos: nx módulos a lo largo (0,745 m), ny a lo ancho (0,395 m), niv niveles
+function alPzGeo(nx, ny, niv) { const M = AL_PZ_MOD; return { nx, ny, niv, Lx: nx * M.L, Ly: ny * M.W, H: M.H1 + M.dH * (niv - 1), n: nx * ny * niv }; }
+// menor n.º de módulos que cumple con niv niveles; planta compacta (lado mayor ≤ 2 × lado menor) salvo «libre»; empate: más cuadrada
+function alPzAuto(lluvia, C, A, Cs, f, p, niv, libre) {
+  let best = null;
+  for (let nx = 1; nx <= 40; nx++) for (let ny = 1; ny <= 60; ny++) {
+    const geo = alPzGeo(nx, ny, niv);
+    if (best && geo.n > best.geo.n) continue;
+    if (!libre && Math.max(geo.Lx, geo.Ly) > 2 * Math.min(geo.Lx, geo.Ly) + 1e-9) continue;
+    const b = alPzBalance(lluvia, C, A, Cs, f, geo, p);
+    if (!b.ok) continue;
+    const dif = Math.abs(geo.Lx - geo.Ly);
+    if (!best || geo.n < best.geo.n || (geo.n === best.geo.n && dif < best.dif)) best = { geo, b, dif };
+  }
+  return best;
+}
 function alDefault() {
   return {
     vanos: '10×6',
@@ -58942,9 +59003,15 @@ function alDefault() {
     baj: [],              // nodos "k|j" con bajada
     proh: [],             // nodos "k|j" donde no se puede bajar
     col: [],              // colectores aéreos: {pts:["k|j",…], D, i, mat}
-    sep: '0.30', hlib: '', bl: '', rs: '1/3', fyD: '0.5', bajp: {}
+    sep: '0.30', hlib: '', bl: '', rs: '1/3', fyD: '0.5', bajp: {},
+    poz: alPzDefault()
   };
 }
+function alPzDefault() {
+  const cd = {}; Object.keys(AL_PZ_CDEJ).forEach(k => { cd[k] = String(AL_PZ_CDEJ[k]); });
+  return { T: '10', P24: '', P24f: '', CF: '', cd, cdf: '', f: '', ff: '', napa: '', rec: '', p: '0.93', pf: 'Ficha técnica Cubo BAEX: índice de vacíos > 93 %', cal: 'si', trat: 'si', mant: 'si', forma: 'C', list: [], asig: {} };
+}
+function alPzMerge(v) { const d = alPzDefault(), o = Object.assign(d, v || {}); o.cd = Object.assign(alPzDefault().cd, (v || {}).cd || {}); o.list = Array.isArray(o.list) ? o.list : []; o.asig = o.asig && typeof o.asig === 'object' ? o.asig : {}; return o; }
 // «10×6» o «6, 6, 7.5, 6» o «4×6, 2×7.5» → [6,6,…]
 function alParseVanos(t) {
   const out = [];
@@ -59064,7 +59131,7 @@ function alCalcular(st, g) {
 
 function renderAguasLluvias(container) {
   let st = alDefault();
-  try { const g = JSON.parse(localStorage.getItem(AL_LS) || 'null'); if (g && g.naves) st = Object.assign(alDefault(), g); } catch (e) {}
+  try { const g = JSON.parse(localStorage.getItem(AL_LS) || 'null'); if (g && g.naves) { st = Object.assign(alDefault(), g); st.poz = alPzMerge(g.poz); } } catch (e) {}
   let modo = 'baj', colNuevo = null;
   const n2 = (x, d = 2) => (isFinite(x) ? vtTxt(x, d) : '—');
   container.innerHTML = `
@@ -59133,6 +59200,10 @@ function renderAguasLluvias(container) {
         <div class="field"><label>Llenado máximo del colector y/D (–)</label><select id="al_fyD"><option value="0.5"${st.fyD === '0.5' ? ' selected' : ''}>0,50</option><option value="0.75"${st.fyD === '0.75' ? ' selected' : ''}>0,75</option><option value="0.94"${st.fyD === '0.94' ? ' selected' : ''}>0,94 (caudal máximo de Manning)</option></select></div>
       </div>
       <div id="al_col" style="overflow-x:auto"></div>
+    </div>
+    <div class="panel">
+      <h3>7 · Pozos de infiltración con cubos de drenaje</h3>
+      <div id="al_poz" style="overflow-x:auto"></div>
     </div>
     </div>
     <div id="al_errores"></div>
@@ -59388,8 +59459,114 @@ function renderAguasLluvias(container) {
     $('al_col').querySelectorAll('[data-col]').forEach(el => { const f = () => { st.col[+el.dataset.col][el.dataset.p] = String(el.value).replace(',', '.'); guardar(); recalc(); }; el.addEventListener('change', f); });
     container.querySelectorAll('.al-pend').forEach(td => { td.style.color = '#b45309'; td.style.fontSize = '.85rem'; });
   }
+  // 7 · pozos de infiltración con cubos de drenaje (Guía MINVU 1996, §4.2.3)
+  function pozos(g, R) {
+    const z = st.poz, num = v => parseFloat(String(v == null ? '' : v).replace(',', '.'));
+    const T = z.T === '5' ? '5' : '10';
+    const P24 = num(z.P24) > 0 ? num(z.P24) : (st.met === 'serviu' ? num(st.P10) : NaN);
+    const CF = num(z.CF) > 0 ? num(z.CF) : AL_CF[T];
+    const cd = {}; Object.keys(AL_PZ_CDEJ).forEach(k => { cd[k] = num(z.cd[k]); });
+    const cdOk = Object.values(cd).every(v => v > 0);
+    const f = num(z.f), p = num(z.p), napa = num(z.napa), rec = num(z.rec) >= 0 ? num(z.rec) : 0;
+    const Cs = alPzCs(z.cal, z.trat, z.mant), libre = z.forma === 'L';
+    const lluvia = P24 > 0 && CF > 0 && cdOk ? alPzLluvia(P24, CF, cd) : null;
+    const errP = [];
+    if (!(P24 > 0)) errP.push('Falta P<sub>24</sub><sup>10</sup>.');
+    else if (!String(z.P24f).trim() && !(st.met === 'serviu' && !(num(z.P24) > 0) && String(st.P10f).trim())) errP.push('Indique la fuente de P<sub>24</sub><sup>10</sup>.');
+    if (!cdOk) errP.push('Faltan coeficientes de duración.');
+    else if (!String(z.cdf).trim()) errP.push('Indique la fuente de los coeficientes de duración (los valores precargados son los del ejemplo de la Guía para Rancagua).');
+    if (!(f > 0)) errP.push('Falta la tasa de infiltración f.');
+    else if (f < 20) errP.push(`f = ${n2(f, 1)} mm/h &lt; 20 mm/h: terreno no apto para pozos de infiltración (Guía p. 168).`);
+    else if (!String(z.ff).trim()) errP.push('Indique el ensayo de infiltración de origen de f.');
+    if (!(p > 0 && p < 1)) errP.push('Porosidad del relleno no válida (debe estar entre 0 y 1).');
+    if (Cs === 0) errP.push('Agua de mala calidad sin dispositivos de tratamiento: no instalar pozo (Guía p. 172).');
+    const listo = lluvia && f >= 20 && p > 0 && p < 1 && Cs > 0;
+    // asignación de bajadas
+    const nP = z.list.length;
+    Object.keys(z.asig).forEach(k => { if (!(+z.asig[k] < nP) || !R.bajadas.some(b => b.key === k)) delete z.asig[k]; });
+    const res = z.list.map((pz, i) => {
+      const bjs = R.bajadas.map((b, ib) => ({ b, ib })).filter(o => String(z.asig[o.b.key]) === String(i));
+      const A = bjs.reduce((s, o) => s + (o.b.A || 0), 0);
+      const niv = Math.max(1, Math.min(8, Math.round(num(pz.niv)) || 1));
+      const out = { i, pz, bjs, A, niv, err: [] };
+      if (!bjs.length) { out.err.push('sin bajadas asignadas'); return out; }
+      if (!listo) return out;
+      const nx = Math.round(num(pz.nx)), ny = Math.round(num(pz.ny));
+      if (nx > 0 && ny > 0) { out.geo = alPzGeo(nx, ny, niv); out.b = alPzBalance(lluvia, R.C, A, Cs, f, out.geo, p); out.auto = false; }
+      else { const a = alPzAuto(lluvia, R.C, A, Cs, f, p, niv, libre); if (a) { out.geo = a.geo; out.b = a.b; out.auto = true; } else out.err.push(`sin solución con ${niv} niveles; aumente los niveles o use planta libre`); }
+      if (out.geo) {
+        out.fondo = rec + out.geo.H;
+        if (isFinite(napa) && napa - out.fondo < 1) out.err.push(`napa a ${n2(napa - out.fondo, 2)} m bajo el fondo (&lt; 1 m): sería pozo de inyección, fuera del alcance de esta planilla (Guía pp. 168 y 170)`);
+        if (out.b.sinVaciar) out.err.push('a las 24 h el caudal afluente aún supera la infiltración máxima: aumente la superficie de paredes');
+      }
+      return out;
+    });
+    R.poz = { T, P24, CF, cd, f, p, napa, rec, Cs, lluvia, res, errP, libre };
+    const opt = (v, cur, t) => `<option value="${v}"${String(cur) === String(v) ? ' selected' : ''}>${t}</option>`;
+    const sn = v => `<select data-pz="${v}" style="width:4.2rem">${opt('si', z[v], 'Sí')}${opt('no', z[v], 'No')}</select>`;
+    let h = `<div class="field-grid">
+      <div class="field" style="grid-column:1/-1"><label>Período de retorno de diseño (Guía p. 169)</label><select data-pz="T" style="width:100%;max-width:none;text-align:left">${opt('5', T, 'T = 5 años — aguas abajo existe una red de drenaje desarrollada')}${opt('10', T, 'T = 10 años — aguas abajo no existe una red de drenaje desarrollada')}</select></div>
+      <div class="field"><label>P<sub>24</sub><sup>10</sup>: lluvia diaria máx. de 10 años (mm)</label><input type="text" inputmode="decimal" data-pz="P24" value="${esc(z.P24)}" placeholder="${st.met === 'serviu' && num(st.P10) > 0 ? '= P10: ' + esc(st.P10) : ''}"></div>
+      <div class="field"><label>Coeficiente de frecuencia CF<sub>T</sub> (–)</label><input type="text" inputmode="decimal" data-pz="CF" value="${esc(z.CF)}" placeholder="${vtTxt(AL_CF[T], 2)}"></div>
+      <div class="field" style="grid-column:1/-1"><label>Fuente de P<sub>24</sub><sup>10</sup> y CF<sub>T</sub></label><input type="text" data-pz="P24f" value="${esc(z.P24f)}" placeholder="${st.met === 'serviu' ? 'vacío: la del panel 2' : 'Ej.: DGA 1991, estación …'}" style="width:100%;max-width:none"></div>
+    </div>
+    <div style="margin-top:.4rem;font-size:.9rem;font-weight:600">Coeficientes de duración CD (–)</div>
+    <table class="results"><tr><th>Lluvia de 1 h → t</th>${AL_PZ_TMIN.map(m => `<th>${m} min</th>`).join('')}<th>60 min</th></tr>
+      <tr><td>CD<sub>t</sub><sup>1</sup></td>${AL_PZ_TMIN.map(m => `<td><input type="text" inputmode="decimal" data-pzcd="m${m}" value="${esc(z.cd['m' + m])}" style="width:3.3rem"></td>`).join('')}<td>1,000</td></tr></table>
+    <table class="results" style="margin-top:.3rem"><tr><th>Lluvia diaria → t</th>${AL_PZ_THOR.map(hh => `<th>${hh} h</th>`).join('')}<th>24 h</th></tr>
+      <tr><td>CD<sub>t</sub><sup>24</sup></td>${AL_PZ_THOR.map(hh => `<td><input type="text" inputmode="decimal" data-pzcd="h${hh}" value="${esc(z.cd['h' + hh])}" style="width:3.1rem"></td>`).join('')}<td>1,00</td></tr></table>
+    <div class="field-grid" style="margin-top:.3rem"><div class="field" style="grid-column:1/-1"><label>Fuente de los coeficientes de duración (obligatoria)</label><input type="text" data-pz="cdf" value="${esc(z.cdf)}" placeholder="Ej.: Guía MINVU 1996, Tablas 3.1.2.3 y 3.1.2.5, ciudad …" style="width:100%;max-width:none"></div></div>
+    <div class="note al-web">Valores precargados: ejemplo de la Guía, p. 181 (Rancagua). Reemplácelos por los de la localidad del proyecto.</div>`;
+    if (lluvia) [lluvia.slice(0, 6), lluvia.slice(6)].forEach((fl, i) => { h += `<table class="results" style="margin-top:${i ? '.3' : '.5'}rem"><tr><th>Lluvia acumulada, t</th>${fl.map(r => `<th>${r.lab}</th>`).join('')}</tr><tr><td>P<sub>t</sub><sup>T</sup> (mm)</td>${fl.map(r => `<td>${n2(r.P, 1)}</td>`).join('')}</tr></table>`; });
+    h += `<div class="field-grid" style="margin-top:.6rem">
+      <div class="field"><label>Tasa de infiltración f (mm/h)</label><input type="text" inputmode="decimal" data-pz="f" value="${esc(z.f)}"></div>
+      <div class="field" style="grid-column:span 2"><label>Ensayo de origen de f</label><input type="text" data-pz="ff" value="${esc(z.ff)}" placeholder="Método del cilindro excavado, laboratorio, profundidad …" style="width:100%;max-width:none"></div>
+      <div class="field"><label>Napa: nivel máx. estacional bajo el terreno (m)</label><input type="text" inputmode="decimal" data-pz="napa" value="${esc(z.napa)}" placeholder="certificado DGA"></div>
+      <div class="field"><label>Recubrimiento sobre los cubos (m)</label><input type="text" inputmode="decimal" data-pz="rec" value="${esc(z.rec)}" placeholder="0"></div>
+      <div class="field"><label>Porosidad del relleno p (–)</label><input type="text" inputmode="decimal" data-pz="p" value="${esc(z.p)}"></div>
+      <div class="field" style="grid-column:span 2"><label>Fuente de p</label><input type="text" data-pz="pf" value="${esc(z.pf)}" style="width:100%;max-width:none"></div>
+      <div class="field"><label>Planta del pozo (diseño automático)</label><select data-pz="forma">${opt('C', z.forma, 'Compacta (lado mayor ≤ 2 × menor)')}${opt('L', z.forma, 'Libre (puede resultar zanja)')}</select></div>
+    </div>
+    <table class="results" style="margin-top:.4rem"><tr><th>¿Agua de buena calidad?</th><th>¿Tratamiento (decantador, filtro)?</th><th>¿Mantención regular?</th><th>Cs (–)</th></tr>
+      <tr><td>${sn('cal')}</td><td>${sn('trat')}</td><td>${sn('mant')}</td><td><b>${Cs === 0 ? 'No instalar pozo' : n2(Cs, 2)}</b></td></tr></table>`;
+    // asignación y pozos
+    h += `<div style="margin-top:.6rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap"><button type="button" class="btn-add" id="al_pzAdd">+ Agregar pozo</button><span class="al-web" style="font-size:.88rem;color:#475569">Asigne cada bajada a un pozo. Deje nx y ny vacíos para el diseño automático (mínimo de módulos).</span></div>`;
+    if (R.bajadas.length && nP) h += `<table class="results" style="margin-top:.4rem"><tr><th>Bajada</th><th>Eje</th><th>A (m²)</th><th>Pozo</th></tr>${R.bajadas.map((b, ib) => `<tr><td><b>B${ib + 1}</b></td><td>${b.nombre}</td><td>${n2(b.A, 1)}</td><td><select data-pza="${b.key}"><option value="">—</option>${z.list.map((_, i) => opt(i, z.asig[b.key], 'P' + (i + 1))).join('')}</select></td></tr>`).join('')}</table>`;
+    if (nP) {
+      h += `<table class="results" style="margin-top:.5rem"><tr><th>Pozo</th><th>Bajadas</th><th>A (m²)</th><th>Niveles</th><th>nx</th><th>ny</th><th>Módulos</th><th>Lx × Ly (m)</th><th>H (m)</th><th>Fondo (m)</th><th></th></tr>${res.map(o => `<tr><td><b>P${o.i + 1}</b></td><td>${o.bjs.map(x => 'B' + (x.ib + 1)).join(', ') || '—'}</td><td>${n2(o.A, 1)}</td>
+        <td><select data-pzl="${o.i}" data-p="niv">${[1, 2, 3, 4, 5, 6, 7, 8].map(n => opt(n, o.niv, n)).join('')}</select></td>
+        <td><input type="text" inputmode="numeric" data-pzl="${o.i}" data-p="nx" value="${esc(o.pz.nx || '')}" placeholder="${o.auto && o.geo ? o.geo.nx : 'auto'}" style="width:2.8rem"></td>
+        <td><input type="text" inputmode="numeric" data-pzl="${o.i}" data-p="ny" value="${esc(o.pz.ny || '')}" placeholder="${o.auto && o.geo ? o.geo.ny : 'auto'}" style="width:2.8rem"></td>
+        <td>${o.geo ? o.geo.n : '—'}</td><td>${o.geo ? n2(o.geo.Lx, 2) + ' × ' + n2(o.geo.Ly, 2) : '—'}</td><td>${o.geo ? n2(o.geo.H, 3) : '—'}</td><td>${o.geo ? n2(o.fondo, 2) : '—'}</td>
+        <td><button type="button" data-pzdel="${o.i}" title="Quitar pozo" style="border:0;background:none;color:#dc2626;cursor:pointer">✕</button></td></tr>`).join('')}</table>
+      <table class="results" style="margin-top:.5rem"><tr><th>Pozo</th><th>S (m²)</th><th>Qimáx (m³/h)</th><th>tll (h)</th><th>Vafl (m³)</th><th>Valm (m³)</th><th>Valm/p (m³)</th><th>Vpozo (m³)</th><th>Uso</th></tr>${res.map(o => {
+        const b = o.b, est = o.err.length ? `<span style="color:#dc2626">${o.err.join('; ')}</span>` : b ? `<span style="color:${b.ok ? '#15803d' : '#dc2626'}">${b.Vreq > 0 ? n2(b.Vreq / b.Vpozo * 100, 0) + ' % ' : ''}${b.ok ? 'cumple' : 'no cumple'}</span>` : '—';
+        return `<tr><td><b>P${o.i + 1}</b></td><td>${b ? n2(b.S, 2) : '—'}</td><td>${b ? n2(b.Qi, 3) : '—'}</td><td>${b ? n2(b.tll, 2) : '—'}</td><td>${b ? n2(b.Vll, 2) : '—'}</td><td>${b ? n2(b.Valm, 2) : '—'}</td><td>${b ? n2(b.Vreq, 2) : '—'}</td><td>${b ? n2(b.Vpozo, 2) : '—'}</td><td>${est}</td></tr>`; }).join('')}</table>
+      ${z.trat === 'si' && res.some(o => o.b) ? `<div class="note">Decantador previo, primera aproximación igual a la mitad del volumen de almacenamiento neto (Guía p. 174): ${res.filter(o => o.b).map(o => `P${o.i + 1}: ${n2(0.5 * o.b.Valm, 2)} m³`).join('; ')}.</div>` : ''}
+      <div class="note al-web">Niveles: módulos apilados (H = 0,425 m + 0,405 m por nivel adicional, ficha BAEX). nx: módulos de 0,745 m en Lx; ny: módulos de 0,395 m en Ly. Fondo: recubrimiento + H. S: superficie de paredes 2·(Lx + Ly)·H, sin el fondo. Qimáx = 0,001·Cs·f·S. tll: tiempo de llenado, cuando el caudal afluente iguala a Qimáx. Vafl: volumen afluente acumulado hasta tll. Valm = Vafl − 0,5·Qimáx·tll. Uso: Valm/p sobre Vpozo.</div>`;
+    }
+    if (errP.length) h += `<div class="note" style="color:#dc2626;margin-top:.4rem">${errP.join(' ')}</div>`;
+    $('al_poz').innerHTML = h;
+    const box = $('al_poz');
+    box.querySelectorAll('[data-pz]').forEach(el => el.addEventListener('change', () => { z[el.dataset.pz] = String(el.value).trim(); recalc(); }));
+    box.querySelectorAll('[data-pzcd]').forEach(el => el.addEventListener('change', () => { z.cd[el.dataset.pzcd] = String(el.value).replace(',', '.').trim(); recalc(); }));
+    box.querySelectorAll('[data-pzl]').forEach(el => el.addEventListener('change', () => { z.list[+el.dataset.pzl][el.dataset.p] = String(el.value).trim(); recalc(); }));
+    box.querySelectorAll('[data-pza]').forEach(el => el.addEventListener('change', () => { if (el.value === '') delete z.asig[el.dataset.pza]; else z.asig[el.dataset.pza] = el.value; recalc(); }));
+    box.querySelectorAll('[data-pzdel]').forEach(el => el.addEventListener('click', () => {
+      const i = +el.dataset.pzdel; z.list.splice(i, 1);
+      Object.keys(z.asig).forEach(k => { const v = +z.asig[k]; if (v === i) delete z.asig[k]; else if (v > i) z.asig[k] = String(v - 1); });
+      recalc();
+    }));
+    $('al_pzAdd').addEventListener('click', () => {
+      z.list.push({ niv: '4', nx: '', ny: '' });
+      // al primer pozo se le asignan todas las bajadas aún sin pozo
+      if (z.list.length === 1) R.bajadas.forEach(b => { if (z.asig[b.key] == null) z.asig[b.key] = '0'; });
+      recalc();
+    });
+  }
   // hojas de impresión / PDF (sin notas de uso del programa)
   function imprimir(g, R, sv, idf) {
+    const PZ = R.poz;
     const rr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-input" colspan="3">${v}</td></tr>`;
     const uso = (q, c) => isFinite(c) && isFinite(q) && c > 0 ? `${n2(q / c * 100, 0)} % ${q <= c ? 'cumple' : 'NO CUMPLE'}` : '—';
     const datos = `<div class="xlsx-title-bar">DATOS DE ENTRADA</div><table class="xlsx-table"><tbody>
@@ -59399,6 +59576,9 @@ function renderAguasLluvias(container) {
       ${rr('Coeficiente de escorrentía', `C = ${n2(R.C, 2)}`)}
       ${rr('Bordo libre de canaletas', `${n2(parseFloat(st.bl) || 0, 0)} mm`)}
       ${rr('Llenado de bajadas / colectores', `rs = ${esc(st.rs)} / y/D = ${n2(parseFloat(st.fyD), 2)}`)}
+      ${PZ && PZ.res.length ? `${rr('Pozos: lluvia de diseño', `T = ${PZ.T} años; P<sub>24</sub><sup>10</sup> = ${n2(PZ.P24, 1)} mm; CF<sub>T</sub> = ${n2(PZ.CF, 2)}${(st.poz.P24f || (sv ? st.P10f : '')) ? ` (${esc(st.poz.P24f || st.P10f)})` : ''}; coeficientes de duración: ${esc(st.poz.cdf) || '—'}`)}
+      ${rr('Pozos: suelo y napa', `f = ${n2(PZ.f, 1)} mm/h${st.poz.ff ? ` (${esc(st.poz.ff)})` : ''}; napa máx. estacional ${isFinite(PZ.napa) ? n2(PZ.napa, 2) + ' m' : 'no indicada'}; recubrimiento ${n2(PZ.rec, 2)} m`)}
+      ${rr('Pozos: relleno y seguridad', `cubos de drenaje BAEX 0,745 × 0,395 × 0,425 m (+0,405 m por nivel); p = ${n2(PZ.p, 2)}${st.poz.pf ? ` (${esc(st.poz.pf)})` : ''}; Cs = ${PZ.Cs ? n2(PZ.Cs, 2) : 'no instalar'} (agua de buena calidad: ${st.poz.cal}; tratamiento: ${st.poz.trat}; mantención regular: ${st.poz.mant})`)}` : ''}
     </tbody></table>`;
     const svgP = ($('al_svgPlanta') || {}).outerHTML || '', svgC = ($('al_esq') || {}).innerHTML || '';
     const tCan1 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Canaleta</th><th>Tipo</th><th>L (m)</th><th>B trib. (m)</th><th>Salidas</th><th>Lmáx (m)</th><th>A (m²)</th><th>Qmáx (L/s)</th></tr>${R.tramos.map(t => { const r = t.r; return `<tr><td>${r.id}</td><td>${{ V: 'Limahoya', A: 'Alero', M: 'Junto a muro' }[r.tipo]}</td><td>${n2(g.Y[r.b] - g.Y[r.a], 2)}</td><td>${n2(r.ancho, 2)}</td><td>${t.outs.map(j => g.letra(r.k) + '-' + (j + 1)).join(', ') || '—'}</td><td>${n2(t.piezas.reduce((m, p) => Math.max(m, p.Lm, p.Lp), 0), 2)}</td><td>${n2(t.piezas.reduce((a, p) => a + p.A, 0), 1)}</td><td>${n2(t.Qmax, 2)}</td></tr>`; }).join('')}</table>`;
@@ -59409,8 +59589,17 @@ function renderAguasLluvias(container) {
     const secs = [['PLANTA DEL TECHO — CANALETAS, BAJADAS Y COLECTORES', `<div style="text-align:center">${svgP}</div><div style="text-align:center">${svgC}</div>`],
       ['CANALETAS — ÁREAS Y CAUDALES', tCan1], ['CANALETAS — CAPACIDAD (UNE-EN 12056-3, MANNING O CATÁLOGO)', tCan2], ['BAJADAS', tBaj]];
     if (tCol) secs.push(['EVACUACIÓN AÉREA — COLECTORES', tCol]);
+    let tPoz = '';
+    if (PZ && PZ.res.length) {
+      const ll = PZ.lluvia ? [PZ.lluvia.slice(0, 6), PZ.lluvia.slice(6)].map((fl, i) => `<table class="xlsx-table xlsx-calc-table"><tr><th>t</th>${fl.map(r => `<th>${r.lab}</th>`).join('')}</tr><tr><td>${i ? 'CD<sub>t</sub><sup>24</sup>' : 'CD<sub>t</sub><sup>1</sup>'} (–)</td>${fl.map(r => `<td>${n2(r.cd, 3)}</td>`).join('')}</tr><tr><td>P<sub>t</sub><sup>T</sup> (mm)</td>${fl.map(r => `<td>${n2(r.P, 1)}</td>`).join('')}</tr></table>`).join('') : '';
+      const t1 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Pozo</th><th>Bajadas</th><th>A (m²)</th><th>Niveles</th><th>nx × ny</th><th>Módulos</th><th>Lx × Ly × H (m)</th><th>Fondo (m)</th></tr>${PZ.res.map(o => `<tr><td>P${o.i + 1}</td><td>${o.bjs.map(x => 'B' + (x.ib + 1)).join(', ') || '—'}</td><td>${n2(o.A, 1)}</td><td>${o.niv}</td><td>${o.geo ? o.geo.nx + ' × ' + o.geo.ny : '—'}</td><td>${o.geo ? o.geo.n : '—'}</td><td>${o.geo ? `${n2(o.geo.Lx, 2)} × ${n2(o.geo.Ly, 2)} × ${n2(o.geo.H, 3)}` : '—'}</td><td>${o.geo ? n2(o.fondo, 2) : '—'}</td></tr>`).join('')}</table>`;
+      const t2 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Pozo</th><th>S (m²)</th><th>Qi máx (m³/h)</th><th>t ll (h)</th><th>Vafl (m³)</th><th>Valm (m³)</th><th>Valm/p (m³)</th><th>Vpozo (m³)</th><th>Uso</th></tr>${PZ.res.map(o => { const b = o.b; return `<tr><td>P${o.i + 1}</td><td>${b ? n2(b.S, 2) : '—'}</td><td>${b ? n2(b.Qi, 3) : '—'}</td><td>${b ? n2(b.tll, 2) : '—'}</td><td>${b ? n2(b.Vll, 2) : '—'}</td><td>${b ? n2(b.Valm, 2) : '—'}</td><td>${b ? n2(b.Vreq, 2) : '—'}</td><td>${b ? n2(b.Vpozo, 2) : '—'}</td><td>${o.err.length ? o.err.join('; ') : b ? `${b.Vreq > 0 ? n2(b.Vreq / b.Vpozo * 100, 0) + ' % ' : ''}${b.ok ? 'cumple' : 'NO CUMPLE'}` : '—'}</td></tr>`; }).join('')}</table>`;
+      const dec = st.poz.trat === 'si' && PZ.res.some(o => o.b) ? `<p style="font-size:.85em">Decantador previo (Guía p. 174, primera aproximación 0,5·Valm): ${PZ.res.filter(o => o.b).map(o => `P${o.i + 1}: ${n2(0.5 * o.b.Valm, 2)} m³`).join('; ')}.</p>` : '';
+      tPoz = t1 + t2;
+      secs.push(['POZOS DE INFILTRACIÓN — LLUVIA ACUMULADA', ll], ['POZOS DE INFILTRACIÓN — DIMENSIONES Y BALANCE (GUÍA MINVU 1996, §4.2.3)', t1 + t2 + dec]);
+    }
     const calc = `<div class="xlsx-title-bar">CÁLCULO</div>` + secs.map(([t, h], i) => `<div class="xlsx-section">${i + 1}. ${t}</div>${h}`).join('') + `<div class="xlsx-section">${secs.length + 1}. NOTAS</div><div style="font-size:.85em">${notas}</div>`;
-    const res = `<div class="xlsx-title-bar">RESUMEN</div>${tCan2}${tBaj}${tCol}`;
+    const res = `<div class="xlsx-title-bar">RESUMEN</div>${tCan2}${tBaj}${tCol}${tPoz}`;
     xlsxSetPrintSheets(datos, calc, res);
   }
   function recalc() {
@@ -59431,7 +59620,7 @@ function renderAguasLluvias(container) {
     st.baj = st.baj.filter(valido); st.proh = st.proh.filter(valido); st.col = st.col.filter(c => (c.pts || []).every(valido));
     $('al_vanosNota').textContent = `${g.nE} ejes de marco · largo total ${n2(g.Y[g.Y.length - 1], 2)} m · ancho total ${n2(g.X[g.X.length - 1], 2)} m`;
     const R = alCalcular(st, g);
-    planta(g, R); corte(g); tablas(g, R); try { imprimir(g, R, sv, idf); } catch (e) {}
+    planta(g, R); corte(g); tablas(g, R); pozos(g, R); try { imprimir(g, R, sv, idf); } catch (e) {}
     const errs = [...g.err, ...R.err];
     if (!R.hayI) errs.push(sv ? 'Falta P10 (mm): los caudales quedan en blanco.' : 'Falta la intensidad de lluvia I (mm/h): los caudales quedan en blanco.');
     else if (sv ? !String(st.P10f).trim() : !String(st.fuente).trim()) errs.push(sv ? 'Indique la fuente de P10.' : 'Indique la fuente de la intensidad de lluvia.');
@@ -59445,7 +59634,11 @@ function renderAguasLluvias(container) {
       <li>Canaletas con pendiente y colectores: Manning, Q = (1/n)·A·R<sup>2/3</sup>·i<sup>1/2</sup>. Valores de n: ${Object.keys(AL_NMAT).map(k => `${AL_NMAT[k].txt} n = ${vtTxt(AL_NMAT[k].n, 3)} (${AL_NMAT[k].ref})`).join('; ')}.</li>
       <li>Bajadas: capacidad de tubo vertical de IAPMO/ASPE White Paper 2-2024 «Capacities of Stacks and Horizontal Drains in Storm Drainage Systems», Tabla 2.2, con rs = ${esc(st.rs)}.</li>
       <li>Perfiles de catálogo: capacidades de Marley Alutec, Product Brochure, «Gutter flow rates», pp. 54–55, con salida en el extremo (aporte por un lado) o al centro (aporte por ambos lados); la bajada indicada es la del catálogo.</li>
-      <li>No se verifica la capacidad de la boca de salida de la canaleta hacia la bajada (salvo en perfiles de catálogo, donde la tabla la incluye). Canaletas trapezoidales y con quiebres > 10° no están consideradas.</li></ul>`;
+      <li>No se verifica la capacidad de la boca de salida de la canaleta hacia la bajada (salvo en perfiles de catálogo, donde la tabla la incluye). Canaletas trapezoidales y con quiebres > 10° no están consideradas.</li>
+      ${st.poz.list.length ? `<li>Pozos de infiltración: MINVU, «Técnicas Alternativas para Soluciones de Aguas Lluvias en Sectores Urbanos. Guía de Diseño» (1996, aprobada por D.S. N° 3 V. y U. de 1997), §4.2.3. Volumen afluente acumulado V<sub>afl</sub>(t) = 0,00125·C·A·P<sub>t</sub><sup>T</sup>, que incluye el factor 1,25 (ec. 4.2.3.1); caudal infiltrado Q<sub>i</sub> = 0,001·C<sub>s</sub>·f·S, con S la superficie de paredes sin el fondo (ec. 4.2.3.3, p. 171); tiempo de llenado cuando Q<sub>e</sub> = Q<sub>i máx</sub>, interpolando linealmente como en el ejemplo de la p. 181 (ec. 4.2.3.8 y 4.2.3.9); V<sub>alm</sub> = V<sub>afl</sub>(t<sub>ll</sub>) − 0,5·Q<sub>i máx</sub>·t<sub>ll</sub> (ec. 4.2.3.10); V<sub>pozo</sub> = V<sub>alm</sub>/p (ec. 4.2.3.11). Factor C<sub>s</sub> según Azzout y otros (1994), p. 172.</li>
+      <li>Lluvia acumulada (Guía ec. 4.2.3.13): P<sub>t</sub><sup>T</sup> = 1,1·CD<sub>t</sub><sup>24</sup>·CF<sub>T</sub>·P<sub>24</sub><sup>10</sup> para 1 h ≤ t ≤ 24 h, y P<sub>t</sub><sup>T</sup> = P<sub>1</sub><sup>T</sup>·CD<sub>t</sub><sup>1</sup> para t &lt; 1 h. Período de retorno: 5 años si aguas abajo hay red de drenaje desarrollada, 10 años si no la hay (p. 169).</li>
+      <li>Condiciones de la Guía (pp. 168 y 170): tasa de infiltración ≥ 20 mm/h (o permeabilidad ≥ 10⁻⁵ m/s) y sin estrato impermeable a menos de 1 m bajo el fondo; distancia mínima de 1 m entre el fondo y el nivel máximo estacional de la napa (si es menor, es pozo de inyección y no se calcula aquí). La tasa f se obtiene con el ensayo del cilindro excavado, a la profundidad del fondo (p. 169). El relleno debe envolverse con geotextil de permeabilidad ≥ 10 veces la del terreno (p. 171). Se recomienda una cámara de rebase antes del pozo (p. 173).</li>
+      <li>Cubos de drenaje: dimensiones y apilamiento según la ficha técnica del Cubo BAEX (módulo simple 0,745 × 0,395 × 0,425 m; 0,405 m por cada nivel adicional). La resistencia de los módulos y el recubrimiento mínimo deben verificarse con la ficha del fabricante para las cargas del lugar.</li>` : ''}</ul>`;
     guardar();
   }
   // geometría desde Cargas de Galpón (lo último ingresado allí, guardado en el navegador)
@@ -59470,7 +59663,7 @@ function renderAguasLluvias(container) {
   // guardado con «Guardar cálculo» y caché al cambiar de planilla
   root.__fsExtra = {
     capture: () => JSON.parse(JSON.stringify(st)),
-    restore: v => { st = Object.assign(alDefault(), v); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'rs', 'fyD'].forEach(p => { $('al_' + p).value = st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
+    restore: v => { st = Object.assign(alDefault(), v); st.poz = alPzMerge(v && v.poz); ['vanos', 'I', 'T', 'dur', 'C', 'fuente', 'sep', 'hlib', 'met', 'P10', 'P10f', 'Ts', 'Ds', 'bl', 'rs', 'fyD'].forEach(p => { $('al_' + p).value = st[p]; }); $('al_n').value = String(st.naves.length); dibujarNaves(); recalc(); }
   };
   NUEVO_HOOKS['aguas-lluvias'] = {
     guardar: () => JSON.parse(JSON.stringify(st)),
