@@ -59162,7 +59162,7 @@ function renderAguasLluvias(container) {
       <h1>Aguas Lluvias de Techos — Canaletas, Bajadas y Evacuación Aérea</h1>
       <div class="sub">Galpón de 1 a 3 naves sobre una grilla común de ejes, con naves de distinto largo y desfasadas: canaletas de alero, limahoya y junto a muro, bajadas y colectores aéreos, con caudal por método racional.</div>
     </div>
-    <style>#al_root table.results th,#al_root table.results td{white-space:nowrap;padding:.28rem .38rem;font-size:.82rem}#al_root table.results input,#al_root table.results select{padding:.15rem .3rem;font-size:.84rem;min-width:0}</style>
+    <style>#al_root table.results th,#al_root table.results td{white-space:nowrap;padding:.28rem .38rem;font-size:.82rem}#al_root table.results input,#al_root table.results select{padding:.15rem .3rem;font-size:.84rem;min-width:0}#al_root input.al-alt{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M0 0h10L5 6z' fill='%230060c1'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right .25rem center;background-size:.5rem;padding-right:.85rem}</style>
     <div data-fs-extra="al" id="al_root">
     <div class="panel">
       <h3>1 · Geometría</h3>
@@ -59255,6 +59255,7 @@ function renderAguasLluvias(container) {
       const f = () => { const s = st.naves[+el.dataset.nv], p = el.dataset.p; s[p] = (p === 'tipo') ? el.value : String(el.value).replace(',', '.'); recalc(); if (p === 'd' || p === 'h') {} };
       el.addEventListener('input', f); el.addEventListener('change', f);
     });
+    if (typeof alAltMark === 'function') alAltMark();
   }
   // ---- planta (SVG interactivo): ejes de marco en horizontal, ejes longitudinales en vertical ----
   function planta(g, R) {
@@ -59599,6 +59600,91 @@ function renderAguasLluvias(container) {
       recalc();
     });
   }
+  // ---- alternativas con explicación para cada dato de entrada (lista desplegable propia, texto pequeño) ----
+  // PVC sanitario: diámetro exterior y espesor medio de Petroflex, «Tabla de dimensiones según NCh 1635 of.94» (gris) y «NCh 2252 of.96» (blanco, clase 1); Di = De − 2·e
+  const AL_PVC_DI = [[40, 2.2, '1635'], [50, 2.2, '1635'], [75, 2.2, '1635'], [110, 2.7, '1635'], [160, 3.8, '1635'], [200, 4.6, '2252'], [250, 5.6, '2252']];
+  const alPvcItems = (bajada) => AL_PVC_DI.map(([De, e, nch]) => {
+    const Di = +(De - 2 * e).toFixed(1), fuera = bajada && (Di < 50.8 || Di > 304.8);
+    return { v: String(Di), t: `PVC ${De} × ${vtTxt(e, 1)} mm → Di ${vtTxt(Di, 1)} mm`, d: `PVC sanitario ${nch === '1635' ? 'gris, NCh 1635 of.94' : 'blanco clase 1, NCh 2252 of.96'} (folleto Petroflex): Di = De − 2·e.${fuera ? ' Fuera del rango de la tabla IAPMO/ASPE (51 a 305 mm): no se calcula su capacidad.' : ''}` };
+  });
+  function alAltItems(el) {
+    const z = st.poz, P = el.dataset.p, pz = el.dataset.pz, id = el.id;
+    const H = n => 0.425 + 0.405 * (n - 1);
+    if (id === 'al_n') return [['1', '1 nave', 'Galpón de una sola nave.'], ['2', '2 naves', 'Dos naves adosadas; la línea común lleva limahoya o canaleta junto a muro.'], ['3', '3 naves', 'Tres naves adosadas.']].map(([v, t, d]) => ({ v, t, d }));
+    if (el.dataset.nv != null && P === 'tipo') return [{ v: 'D', t: 'Dos aguas', d: 'Cumbrera al centro de la luz: cada faldón desagua a su alero (media luz por canaleta).' }, { v: 'U', t: 'Una agua', d: 'Un solo faldón: desagua completo hacia el lado más bajo (luz completa a una canaleta).' }];
+    if (id === 'al_met') return [{ v: 'serviu', t: 'Coeficientes SERVIU Metropolitano', d: 'Proyectos en la Región Metropolitana: P10 de las isoyetas DGA (SERVIU RM Fig. 5.4-1) con CF y CD de SERVIU RM Cap. 5, §5.4.2.' }, { v: 'man', t: 'Ingreso directo', d: 'Fuera de la RM: intensidad de la curva IDF de la estación DGA más cercana o de un estudio hidrológico, con su fuente.' }];
+    if (id === 'al_P10') return [{ v: '71', t: '71,0 mm — Santiago (Quinta Normal)', d: 'Lluvia diaria máxima de 10 años, Guía MINVU 1996, Tabla 3.1.2.2 (DGA 1994). En otro punto de la RM, lea la isoyeta DGA del sitio (SERVIU RM Fig. 5.4-1).' }];
+    if (id === 'al_Ts') return [['2', 'Diseño', 'SERVIU RM §5.4.3: la tormenta de diseño se toma entre 2 y 10 años según el estándar de servicio.'], ['5', 'Diseño', 'Dentro del rango de diseño de 2 a 10 años (§5.4.3).'], ['10', 'Diseño, estándar mayor', 'Límite superior del rango de diseño (§5.4.3).'], ['20', 'Entre diseño y verificación', 'Sobre el rango de diseño y bajo el de verificación (§5.4.3).'], ['50', 'Verificación', 'SERVIU RM §5.4.3: verificación con 50 a 100 años.'], ['100', 'Verificación', 'Límite superior del rango de verificación (§5.4.3).'], ['200', 'Fuera de rango', 'Sobre el rango de verificación de §5.4.3; usar solo con justificación.']].map(([v, t, d]) => ({ v, t: `T = ${v} años — ${t}`, d }));
+    if (id === 'al_Ds') return Object.keys(AL_CDD).map(v => ({ v, t: `D = ${v} min — CDD = ${vtTxt(AL_CDD[v], 2)}`, d: v === '5' ? 'Duración mínima admitida (SERVIU RM §5.4.4.1); da la mayor intensidad.' : 'Usar cuando el tiempo de concentración calculado sea de esta duración o mayor.' }));
+    if (id === 'al_C') return [{ v: '1', t: 'C = 1,00 — toda la lluvia escurre', d: 'Cubierta impermeable sin retención: criterio del lado seguro.' }, { v: '0.95', t: 'C = 0,95 — techos, máximo', d: 'Máximo del rango para techos 0,75–0,95, Guía MINVU 1996, Tabla 3.1.2.7 (ASCE 1972; Viessman et al. 1977; Manual de Carreteras 1981).' }, { v: '0.75', t: 'C = 0,75 — techos, mínimo', d: 'Mínimo del mismo rango de la Tabla 3.1.2.7.' }];
+    if (id === 'al_bl') return [{ v: '0', t: '0 mm — sin bordo adicional', d: 'La capacidad UNE-EN 12056-3 ya descuenta la revancha de su Tabla 5; el bordo libre solo reduce la altura útil en el cálculo por Manning.' }, { v: '25', t: '25 mm', d: 'Revancha de UNE-EN 12056-3 Tabla 5 para canaletas de altura Z < 85 mm.' }, { v: '75', t: '75 mm', d: 'Revancha máxima de la Tabla 5 (Z > 250 mm). Para 85 ≤ Z ≤ 250 mm la Tabla 5 da 0,3·Z.' }];
+    if (el.dataset.can != null && P === 'mat') return ['AG', 'AP', 'PVC'].map(k => ({ v: k, t: `${AL_NMAT[k].txt} — n = ${vtTxt(AL_NMAT[k].n, 3)}`, d: `Rugosidad de Manning: ${AL_NMAT[k].ref}.` }));
+    if (el.dataset.can != null && P === 'forma') return [{ v: 'R', t: 'Rectangular', d: 'Canaleta plegada a medida: ingrese el ancho b y el alto h.' }, { v: 'S', t: 'Semicircular', d: 'Ingrese el diámetro como b; el alto es b/2. UNE-EN 12056-3 usa el coeficiente de sección semicircular.' }, { v: 'C', t: 'Perfil de catálogo', d: 'Perfiles Marley Alutec (pp. 54–55): la capacidad sale del catálogo, con salida en el extremo o al centro.' }];
+    if (el.dataset.can != null && P === 'i') return [{ v: '0', t: '0 ‰ — a nivel', d: 'Capacidad solo por UNE-EN 12056-3 (canaleta sin pendiente).' }, { v: '4', t: '4 ‰', d: 'Desde 4 ‰, en canaletas largas (L/W > 200) UNE-EN 12056-3 aumenta la capacidad por 1,10 + 0,075·(i − 4). Con pendiente se calcula también Manning y manda la menor.' }, { v: '10', t: '10 ‰', d: 'Pendiente máxima considerada por UNE-EN 12056-3 para ese aumento; sobre 10 ‰ la planilla avisa.' }];
+    if (id === 'al_rs') return [{ v: '1/3', t: 'rs = 1/3', d: 'Llenado máximo de la sección según ASPE. Es el único valor tabulado para PVC en IAPMO/ASPE WP 2-2024, Tabla 2.2.' }, { v: '7/24', t: 'rs = 7/24', d: 'Criterio del National Standard Plumbing Code (NSPC). En PVC se usa la columna de fierro fundido (valores menores).' }, { v: '1/4', t: 'rs = 1/4', d: 'Criterio de Dawson y Kalinske, el más conservador de la tabla.' }];
+    if (el.dataset.baj != null && P === 'mat') return [{ v: 'PVC', t: 'PVC', d: 'Tabla IAPMO/ASPE para PVC (pared lisa); solo con rs = 1/3.' }, { v: 'FF', t: 'Fierro fundido / acero', d: 'Tabla IAPMO/ASPE para fierro fundido; con rs = 1/3, 7/24 o 1/4.' }];
+    if (el.dataset.baj != null && P === 'D') return alPvcItems(true);
+    if (el.dataset.col != null && P === 'D') return alPvcItems(false);
+    if (el.dataset.col != null && P === 'mat') return ['PVC', 'AS', 'FG'].map(k => ({ v: k, t: `${AL_NMAT[k].txt} — n = ${vtTxt(AL_NMAT[k].n, 3)}`, d: `Rugosidad de Manning: ${AL_NMAT[k].ref}.` }));
+    if (id === 'al_fyD') return [{ v: '0.5', t: 'y/D = 0,50', d: 'Agua hasta la mitad del diámetro: deja la mitad superior libre.' }, { v: '0.75', t: 'y/D = 0,75', d: 'Agua hasta tres cuartos del diámetro.' }, { v: '0.94', t: 'y/D = 0,94', d: 'Altura con la que Manning da el caudal máximo en un tubo circular; sin holgura.' }];
+    if (pz === 'T') return [{ v: '5', t: 'T = 5 años', d: 'Guía MINVU 1996 p. 169: aguas abajo existe una red de drenaje desarrollada.' }, { v: '10', t: 'T = 10 años', d: 'Guía p. 169: aguas abajo no existe una red de drenaje desarrollada. La autoridad municipal o el SERVIU pueden exigir otro período.' }];
+    if (pz === 'ciu') return [{ v: '', t: '— Elegir ciudad —', d: 'Sin coeficientes: no se calcula.' }].concat(AL_PZ_CIU.map(c => ({ v: c[0], t: c[0], d: `CD 1 h = ${vtTxt(c[1][0], 2)}; CD 6 h = ${vtTxt(c[1][3], 2)}; CF5 = ${vtTxt(c[2][1], 2)}${c[3] ? `; P24 10 años = ${vtTxt(c[3][0], 1)} mm (${c[3][1] || 'Tabla 3.1.2.2'})` : '; sin P24 en la Tabla 3.1.2.2'}${c[4] ? '. ' + c[4] : ''}.` })), [{ v: 'man', t: 'Otros coeficientes', d: 'Ingreso manual de los CD con su fuente (estudio pluviográfico del lugar).' }]);
+    if (pz === 'P24') { const c = AL_PZ_CIU.find(c => c[0] === z.ciu), o = [{ v: '', t: 'Vacío — usar el valor de tabla', d: 'Toma la P24 de la ciudad elegida (Tabla 3.1.2.2) o, si no hay, la P10 del panel 2.' }]; if (c && c[3]) o.push({ v: String(c[3][0]), t: `${vtTxt(c[3][0], 1)} mm — ${c[0]}`, d: `Estación ${c[3][1] || '—'}; Guía MINVU 1996 Tabla 3.1.2.2 (DGA 1994).` }); if (parseFloat(st.P10) > 0) o.push({ v: String(st.P10), t: `${st.P10} mm — P10 del panel 2`, d: `Fuente indicada: ${st.P10f || '—'}.` }); return o; }
+    if (pz === 'CF') { const c = AL_PZ_CIU.find(c => c[0] === z.ciu), o = [{ v: '', t: 'Vacío — usar el valor de tabla', d: 'CF de la ciudad elegida (Guía Tabla 3.1.2.4) para el T del pozo.' }]; if (c) o.push({ v: String(c[2][1]), t: `CF5 = ${vtTxt(c[2][1], 2)} — ${c[0]}`, d: 'Lluvia de 5 años / lluvia de 10 años, Tabla 3.1.2.4.' }, { v: '1', t: 'CF10 = 1,00', d: 'Por definición, para T = 10 años.' }); return o; }
+    if (pz === 'f') return [{ v: '20', t: '20 mm/h — mínimo para pozos', d: 'Guía p. 168: bajo 20 mm/h (o permeabilidad < 10⁻⁵ m/s) el terreno no es apto para pozos de infiltración.' }, { v: '50', t: '50 mm/h — ejemplo de la Guía', d: 'Suelo tipo B del ejemplo de la Guía (p. 179), medido con ensayos. Solo referencia: f debe medirse en el sitio.' }, { v: '7', t: '≈ 7 mm/h — suelo SCS tipo A', d: 'Arenoso o limo-arenoso: conductividad hidráulica del orden de 7 mm/h (Guía Cap. 3, método SCS). Menor que 20 mm/h: no apto.' }, { v: '6', t: '3 a 6 mm/h — suelo SCS tipo B', d: 'Limoso (Guía Cap. 3, método SCS). No apto para pozos.' }, { v: '1', t: '≈ 1 mm/h — suelo SCS tipo D', d: 'Arcilloso o limoso fino (Guía Cap. 3, método SCS). No apto.' }];
+    if (pz === 'p') return [{ v: '0.93', t: 'p = 0,93 — cubos BAEX', d: 'Ficha técnica Cubo BAEX: índice de vacíos mayor que 93 %.' }, { v: '0.3', t: 'p = 0,30 — grava o bolones', d: 'Guía p. 170: relleno de granulometría uniforme con porosidad mayor que 30 %; Tabla 3.2.2.2: porosidad total media de gravas 30 %.' }];
+    if (pz === 'forma') return [{ v: 'C', t: 'Compacta', d: 'El diseño automático limita el lado mayor a 2 veces el menor: forma de pozo.' }, { v: 'L', t: 'Libre', d: 'Sin límite de proporción: más perímetro con menos módulos; puede resultar una zanja.' }];
+    if (pz === 'cal') return [{ v: 'si', t: 'Sí — agua limpia', d: 'Aguas de techos limpios, zonas con pasto o patios limpios, sin erosión ni contaminación (Guía p. 174).' }, { v: 'no', t: 'No', d: 'El agua trae sedimentos o viene de superficies que se ensucian.' }];
+    if (pz === 'trat') return [{ v: 'si', t: 'Sí', d: 'Hay decantador o filtro antes del pozo (Guía pp. 173–174).' }, { v: 'no', t: 'No', d: 'El agua entra directo al pozo.' }];
+    if (pz === 'mant') return [{ v: 'si', t: 'Sí', d: 'Inspección y limpieza rutinaria, una vez al año antes de las lluvias (Guía pp. 177–178).' }, { v: 'no', t: 'No', d: 'Sin mantención prevista: se reduce Cs.' }];
+    if (el.dataset.pzl != null && P === 'niv') return [1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ v: String(n), t: `${n} nivel${n > 1 ? 'es' : ''} — H = ${vtTxt(H(n), 3)} m`, d: 'Módulos apilados: 0,425 m el primero y 0,405 m cada uno adicional (ficha Cubo BAEX).' }));
+    return null;
+  }
+  // marca los campos con alternativas y abre la lista propia
+  // si un cambio redibuja la tabla justo cuando se hace clic en otro campo, se devuelve el foco al campo equivalente
+  let altDown = null;
+  const altSel = el => { if (el.id) return '#' + el.id; const at = [...el.attributes].filter(a => a.name.startsWith('data-')).map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join(''); return at ? el.tagName.toLowerCase() + at : null; };
+  function alAltMark() {
+    root.querySelectorAll('input,select').forEach(el => { if (!el.classList.contains('al-alt') && alAltItems(el)) el.classList.add('al-alt'); });
+    if (altDown && !altDown.el.isConnected && Date.now() - altDown.t < 800) {
+      const n = altDown.sel && root.querySelector(altDown.sel); altDown = null;
+      if (n && !n.disabled) setTimeout(() => { n.focus(); if (n.tagName === 'SELECT' && n.classList.contains('al-alt')) { altAbrir(n); if (altPop) altPop.__el = n; } }, 0);
+    }
+  }
+  document.addEventListener('mousedown', function alAltDown(ev) { if (!root.isConnected) { document.removeEventListener('mousedown', alAltDown, true); return; } const el = ev.target.closest && ev.target.closest('#al_root input, #al_root select'); altDown = el ? { el, sel: altSel(el), t: Date.now() } : null; }, true);
+  let altPop = null;
+  const altCerrar = () => { if (altPop) { altPop.remove(); altPop = null; } };
+  function altAbrir(el) {
+    const items = alAltItems(el); if (!items) return;
+    altCerrar();
+    const r = el.getBoundingClientRect();
+    altPop = document.createElement('div');
+    altPop.className = 'al-pop al-web';
+    altPop.style.cssText = `position:fixed;z-index:9999;left:${Math.max(8, Math.min(r.left, window.innerWidth - 440))}px;top:${Math.min(r.bottom + 2, window.innerHeight - 60)}px;width:430px;max-height:${Math.max(160, window.innerHeight - r.bottom - 16)}px;overflow:auto;background:#fff;border:1px solid #94a3b8;border-radius:6px;box-shadow:0 6px 18px rgba(15,23,42,.18);font-family:inherit;text-align:left`;
+    const cur = String(el.value);
+    altPop.innerHTML = items.map((it, i) => `<div data-i="${i}" style="padding:.32rem .55rem;cursor:pointer;border-bottom:1px solid #eef2f7;${String(it.v) === cur ? 'background:#e8f1fb' : ''}"><div style="font-size:.8rem;font-weight:600;color:#0f172a;white-space:normal">${it.t}</div><div style="font-size:.7rem;color:#475569;line-height:1.25;white-space:normal">${it.d}</div></div>`).join('');
+    altPop.querySelectorAll('[data-i]').forEach(d => {
+      d.addEventListener('mouseenter', () => { d.style.background = '#f1f5f9'; });
+      d.addEventListener('mouseleave', () => { d.style.background = String(items[+d.dataset.i].v) === cur ? '#e8f1fb' : ''; });
+      d.addEventListener('mousedown', ev => {
+        ev.preventDefault();
+        const it = items[+d.dataset.i];
+        el.value = it.v; altCerrar();
+        el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    });
+    document.body.appendChild(altPop);
+  }
+  root.addEventListener('mousedown', ev => {
+    const el = ev.target.closest && ev.target.closest('select.al-alt');
+    if (el && !el.disabled) { ev.preventDefault(); el.focus(); if (altPop && altPop.__el === el) altCerrar(); else { altAbrir(el); if (altPop) altPop.__el = el; } }
+  });
+  root.addEventListener('focusin', ev => { const el = ev.target; if (el.matches && el.matches('input.al-alt') && !el.disabled) { altAbrir(el); if (altPop) altPop.__el = el; } });
+  root.addEventListener('focusout', ev => { if (ev.target.matches && ev.target.matches('input.al-alt')) setTimeout(() => { if (altPop && altPop.__el === ev.target && document.activeElement !== ev.target) altCerrar(); }, 150); });
+  root.addEventListener('input', ev => { if (ev.isTrusted && ev.target.matches && ev.target.matches('input.al-alt')) altCerrar(); });
+  document.addEventListener('mousedown', function alAltFuera(ev) { if (!root.isConnected) { document.removeEventListener('mousedown', alAltFuera); altCerrar(); return; } if (altPop && !altPop.contains(ev.target) && ev.target !== altPop.__el) altCerrar(); });
+  document.addEventListener('keydown', function alAltEsc(ev) { if (!root.isConnected) { document.removeEventListener('keydown', alAltEsc); return; } if (ev.key === 'Escape') altCerrar(); });
+  window.addEventListener('scroll', function alAltScroll(ev) { if (!root.isConnected) { window.removeEventListener('scroll', alAltScroll, true); return; } if (!altPop || ev.target === altPop || altPop.contains(ev.target)) return; const r = altPop.__el && altPop.__el.getBoundingClientRect(); if (!r || r.bottom < 0 || r.top > window.innerHeight) { altCerrar(); return; } altPop.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 440)) + 'px'; altPop.style.top = Math.min(r.bottom + 2, window.innerHeight - 60) + 'px'; altPop.style.maxHeight = Math.max(160, window.innerHeight - r.bottom - 16) + 'px'; }, true);
   // hojas de impresión / PDF (sin notas de uso del programa)
   function imprimir(g, R, sv, idf) {
     const PZ = R.poz;
@@ -59674,7 +59760,7 @@ function renderAguasLluvias(container) {
       <li>Lluvia acumulada (Guía ec. 4.2.3.13): P<sub>t</sub><sup>T</sup> = 1,1·CD<sub>t</sub><sup>24</sup>·CF<sub>T</sub>·P<sub>24</sub><sup>10</sup> para 1 h ≤ t ≤ 24 h, y P<sub>t</sub><sup>T</sup> = P<sub>1</sub><sup>T</sup>·CD<sub>t</sub><sup>1</sup> para t &lt; 1 h (Guía ec. 3.1.2.1; CD de 1 a 24 h de la Tabla 3.1.2.3, Varas y Sánchez 1984; CD menor de 1 h de la Tabla 3.1.2.5; CF de la Tabla 3.1.2.4; P<sub>24</sub><sup>10</sup> de la Tabla 3.1.2.2, DGA 1994, o de los mapas DGA). Período de retorno: 5 años si aguas abajo hay red de drenaje desarrollada, 10 años si no la hay (p. 169).</li>
       <li>Condiciones de la Guía (pp. 168 y 170): tasa de infiltración ≥ 20 mm/h (o permeabilidad ≥ 10⁻⁵ m/s) y sin estrato impermeable a menos de 1 m bajo el fondo; distancia mínima de 1 m entre el fondo y el nivel máximo estacional de la napa (si es menor, es pozo de inyección y no se calcula aquí). La tasa f se obtiene con el ensayo del cilindro excavado, a la profundidad del fondo (p. 169). El relleno debe envolverse con geotextil de permeabilidad ≥ 10 veces la del terreno (p. 171). Se recomienda una cámara de rebase antes del pozo (p. 173).</li>
       <li>Cubos de drenaje: dimensiones y apilamiento según la ficha técnica del Cubo BAEX (módulo simple 0,745 × 0,395 × 0,425 m; 0,405 m por cada nivel adicional). La resistencia de los módulos y el recubrimiento mínimo deben verificarse con la ficha del fabricante para las cargas del lugar.</li>` : ''}</ul>`;
-    guardar();
+    guardar(); alAltMark();
   }
   // geometría desde Cargas de Galpón (lo último ingresado allí, guardado en el navegador)
   $('al_traer').addEventListener('click', () => {
