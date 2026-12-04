@@ -58849,6 +58849,129 @@ function alCapEN(forma, tipo, bMm, hMm, Lmm, iPm) {
   else { FL = NaN; aviso = 'L/W > 500: fuera del rango'; }
   return { Q: 0.9 * FL * QN, QN, W, Y, Fd, Fs, FL, LW, A, aviso };
 }
+// ---- Verificador de geometría de canaleta (ventana) ----
+// sección mojada (m) hasta y = h − bordo libre: R rectangular (b, h) · T trapezoidal simétrica (b fondo, B superior, h) · V triangular (B, h)
+// S semicircular (D) · L libre (A cm², P cm, ya mojados)
+function alGeoSec(fm, d, bl) {
+  const mm = v => parseFloat(String(v == null ? '' : v).replace(',', '.')) / 1000;
+  if (fm === 'L') { const A = parseFloat(String(d.A || '').replace(',', '.')) / 1e4, P = parseFloat(String(d.P || '').replace(',', '.')) / 100; return { y: NaN, A, P, T: NaN }; }
+  if (fm === 'S') { const D = mm(d.D), y = D / 2 - bl; if (!(D > 0) || !(y > 0)) return { y, A: NaN, P: NaN }; const g = alSegmento(D / 2, y); return { y, A: g.A, P: g.P, T: 2 * Math.sqrt(Math.max(0, D * D / 4 - (D / 2 - y) * (D / 2 - y))) }; }
+  const h = mm(d.h), y = h - bl;
+  if (!(h > 0) || !(y > 0)) return { y, A: NaN, P: NaN };
+  if (fm === 'R') { const b = mm(d.b); if (!(b > 0)) return { y, A: NaN, P: NaN }; return { y, A: b * y, P: b + 2 * y, T: b }; }
+  const b = fm === 'V' ? 0 : mm(d.b), B = mm(d.B);
+  if (!(B > 0) || !(b >= 0) || B < b) return { y, A: NaN, P: NaN };
+  const Ty = b + (B - b) * y / h;                       // ancho de la superficie libre con tirante y
+  return { y, A: (b + Ty) / 2 * y, P: b + 2 * Math.hypot(y, (Ty - b) / 2), T: Ty };
+}
+// capacidad UNE-EN 12056-3 (solo R y S) por lado de cada salida de la canaleta t; devuelve el uso máximo con el caudal escalado k
+function alUsoEN(t, fm, bm, hm, iP, k) {
+  let u = 0, ok = true, av = '';
+  t.piezas.forEach(pz => [[pz.Lm, pz.Qm], [pz.Lp, pz.Qp]].forEach(([Ls, Qs]) => {
+    if (!(Ls > 0.01)) return;
+    const en = alCapEN(fm, t.r.tipo, bm * 1000, hm * 1000, Ls * 1000, iP);
+    if (en.aviso) av = en.aviso;
+    if (!isFinite(en.Q) || !(en.Q > 0)) { ok = false; return; }
+    if (isFinite(Qs)) u = Math.max(u, Qs * k / en.Q);
+  }));
+  return { u: ok ? u : NaN, av };
+}
+// apertura: en mousedown, diferida para que un cambio pendiente (blur → change → recálculo) se procese antes y se use el contexto vigente
+let alVgCtx = null, alVgOn = false;
+function alVgInit() {
+  if (alVgOn) return; alVgOn = true;
+  document.addEventListener('mousedown', ev => {
+    if (ev.button !== 0) return;
+    const a = ev.target.closest && ev.target.closest('.al-vg, #al_vgBtn'); if (!a) return;
+    const id = a.dataset.vg || null;
+    setTimeout(() => { if (alVgCtx) alVerifGeo(alVgCtx.tramos, alVgCtx.st, id, alVgCtx.cb); }, 0);
+  });
+  document.addEventListener('click', ev => { if (ev.target.closest && ev.target.closest('.al-vg')) ev.preventDefault(); });
+}
+function alVerifGeo(tramos, st, idIni, onApply) {
+  document.querySelectorAll('.al-modal-bg').forEach(e => e.remove());
+  const tr = tramos.filter(t => t.forma !== 'C');
+  const n2v = (v, d) => isFinite(v) ? vtTxt(v, d) : '—';
+  const bl = (parseFloat(st.bl) || 0) / 1000;
+  const bg = document.createElement('div'); bg.className = 'al-modal-bg';
+  bg.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:10050;display:flex;align-items:flex-start;justify-content:center;padding:4vh 12px;overflow:auto';
+  const ini = tr.find(t => t.r.id === idIni) || tr[0];
+  const cp0 = ini ? (st.can[ini.r.id] || {}) : {};
+  const f0 = ini ? (ini.forma === 'S' ? 'S' : ini.forma === 'L' ? 'L' : 'R') : 'R';
+  const fld = (id, lab, val, w) => `<label style="display:inline-flex;flex-direction:column;font-size:.75rem;margin:0 .5rem .4rem 0">${lab}<input type="text" inputmode="decimal" id="${id}" value="${esc(val == null ? '' : String(val))}" style="width:${w || 5}rem"></label>`;
+  bg.innerHTML = `<div class="al-modal" role="dialog" aria-label="Verificar geometría de canaleta" style="background:var(--panel-bg,#fff);color:inherit;border-radius:10px;max-width:640px;width:100%;padding:1rem 1.1rem;box-shadow:0 10px 30px rgba(0,0,0,.3);font-size:.85rem">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.5rem"><b style="font-size:1rem">📐 Verificar geometría de canaleta</b><button type="button" id="vg_x" style="border:none;background:none;font-size:1.1rem;cursor:pointer" aria-label="Cerrar">✕</button></div>
+    <div>
+      <label style="display:inline-flex;flex-direction:column;font-size:.75rem;margin:0 .5rem .4rem 0">Canaleta<select id="vg_can" style="width:8rem">${tr.map(t => `<option value="${esc(t.r.id)}"${ini && t.r.id === ini.r.id ? ' selected' : ''}>${esc(t.r.id)}</option>`).join('')}<option value="">— ninguna —</option></select></label>
+      ${fld('vg_Q', 'Q (L/s)', ini ? vtTxt(ini.Qmax, 2) : '')}${fld('vg_n', 'n (–)', ini ? vtTxt(AL_NMAT[ini.mat].n, 3) : '0,012', 4)}${fld('vg_i', 'i (‰)', cp0.i || '', 4)}
+      <span style="font-size:.75rem;color:#64748b">Bordo libre: ${n2v(bl * 1000, 0)} mm (panel 4)</span>
+    </div>
+    <div>
+      <label style="display:inline-flex;flex-direction:column;font-size:.75rem;margin:0 .5rem .4rem 0">Forma<select id="vg_f" style="width:11rem"><option value="R">Rectangular</option><option value="T">Trapezoidal simétrica</option><option value="V">Triangular (V)</option><option value="S">Semicircular</option><option value="L">Libre (A y P)</option></select></label>
+      <span id="vg_dims"></span>
+    </div>
+    <div id="vg_res" style="margin-top:.3rem"></div>
+    <div style="display:flex;gap:.5rem;justify-content:flex-end;margin-top:.6rem"><button type="button" id="vg_ap" class="btn">Aplicar a la canaleta</button><button type="button" id="vg_c" class="btn">Cerrar</button></div>
+    <div class="note" style="font-size:.72rem;margin-top:.5rem">Manning: cumple si A·R<sup>2/3</sup> ≥ Q·n/√i, con A y P mojados hasta h − bordo libre y R = A/P (requiere i &gt; 0). UNE-EN 12056-3 (SR 620) se verifica solo en rectangular y semicircular, con los largos de drenaje de la canaleta elegida; las demás formas, solo Manning. Altura mínima: menor h (o D) en pasos de 5 mm con las demás medidas fijas.</div>
+  </div>`;
+  document.body.appendChild(bg);
+  const $v = id => bg.querySelector('#' + id);
+  const dims = { R: { b: cp0.b || '', h: cp0.h || '' }, T: { b: '', B: '', h: '' }, V: { B: '', h: '' }, S: { D: f0 === 'S' ? (cp0.b || '') : '' }, L: { A: cp0.A || '', P: cp0.P || '' } };
+  const DEF = { R: [['b', 'b (mm)'], ['h', 'h (mm)']], T: [['b', 'b fondo (mm)'], ['B', 'B superior (mm)'], ['h', 'h (mm)']], V: [['B', 'B superior (mm)'], ['h', 'h (mm)']], S: [['D', 'D (mm)']], L: [['A', 'A mojada (cm²)'], ['P', 'P mojado (cm)']] };
+  $v('vg_f').value = f0;
+  const num = id => parseFloat(String($v(id).value).replace(',', '.'));
+  const pinta = () => { const f = $v('vg_f').value; $v('vg_dims').innerHTML = DEF[f].map(([k, l]) => fld('vg_d_' + k, l, dims[f][k])).join(''); DEF[f].forEach(([k]) => $v('vg_d_' + k).addEventListener('input', e => { dims[f][k] = e.target.value; calc(); })); calc(); };
+  const tSel = () => tr.find(t => t.r.id === $v('vg_can').value) || null;
+  const evalua = (f, d, t, Q, n, iP) => {
+    const g = alGeoSec(f, d, bl);
+    const fs = alFS(g.A, g.P), req = iP > 0 && Q > 0 && n > 0 ? Q / 1000 * n / Math.sqrt(iP / 1000) : NaN;
+    const QM = iP > 0 ? alManning(g.A, g.P, n, iP / 1000) : NaN;
+    let en = null;
+    if (t && (f === 'R' || f === 'S') && t.Qmax > 0) { const bm = f === 'S' ? parseFloat(d.D) / 1000 : parseFloat(d.b) / 1000, hm = f === 'S' ? bm / 2 : parseFloat(d.h) / 1000; en = alUsoEN(t, f, bm, hm, iP, Q / t.Qmax); }
+    const okM = isFinite(req) ? fs >= req : null, okE = en ? (isFinite(en.u) && !en.av ? en.u <= 1 : false) : null;
+    const ok = okM === null && okE === null ? null : (okM !== false) && (okE !== false) && (okM !== null || okE !== null);
+    return { g, fs, req, QM, en, okM, okE, ok };
+  };
+  const calc = () => {
+    const f = $v('vg_f').value, t = tSel(), Q = num('vg_Q'), n = num('vg_n'), iP = num('vg_i') || 0, d = dims[f];
+    const e = evalua(f, d, t, Q, n, iP);
+    // altura mínima con las demás medidas fijas
+    let hmin = '—';
+    if (f !== 'L') {
+      const k = f === 'S' ? 'D' : 'h';
+      for (let v = 5; v <= 2000; v += 5) { const dd = Object.assign({}, d, { [k]: String(v) }); const r = evalua(f, dd, t, Q, n, iP); if (r.ok) { hmin = `${f === 'S' ? 'D' : 'h'} = ${v} mm`; break; } }
+      if (hmin === '—' && (e.okM !== null || (t && (f === 'R' || f === 'S')))) hmin = 'sin solución hasta 2000 mm';
+    }
+    const col = ok => ok == null ? '' : `color:${ok ? '#15803d' : '#dc2626'};font-weight:600`;
+    const row = (l, v, s) => `<tr><td>${l}</td><td style="text-align:right;${s || ''}">${v}</td></tr>`;
+    $v('vg_res').innerHTML = `<table class="results" style="width:100%"><tr><th>Resultado</th><th style="text-align:right">Valor</th></tr>
+      ${f !== 'L' ? row('Tirante y = h − bordo libre (mm)', n2v(e.g.y * 1000, 0)) : ''}
+      ${row('Área mojada A (cm²)', n2v(e.g.A * 1e4, 1))}${row('Perímetro mojado P (cm)', n2v(e.g.P * 100, 1))}${row('Radio hidráulico R = A/P (cm)', n2v(e.g.A / e.g.P * 100, 2))}
+      ${row('A·R<sup>2/3</sup> propuesto (cm<sup>8/3</sup>)', n2v(e.fs * AL_FS_CM, 0))}${row('A·R<sup>2/3</sup> requerido = Q·n/√i (cm<sup>8/3</sup>)', iP > 0 ? n2v(e.req * AL_FS_CM, 0) : 'i = 0: no aplica')}
+      ${row('Capacidad Manning (L/s)', n2v(e.QM, 2))}
+      ${row('Manning', e.okM == null ? '—' : e.okM ? `cumple (${n2v(e.req / e.fs * 100, 0)} %)` : `no cumple (${n2v(e.req / e.fs * 100, 0)} %)`, col(e.okM))}
+      ${row('UNE-EN 12056-3', e.en ? (e.en.av ? e.en.av : `${e.okE ? 'cumple' : 'no cumple'} (${n2v(e.en.u * 100, 0)} %)`) : f === 'R' || f === 'S' ? 'elija una canaleta' : 'no aplica a esta forma', col(e.okE))}
+      ${row('<b>Resultado</b>', e.ok == null ? '—' : e.ok ? 'CUMPLE' : 'NO CUMPLE', col(e.ok))}
+      ${f !== 'L' ? row(`${f === 'S' ? 'Diámetro' : 'Altura'} mínima (demás medidas fijas)`, hmin) : ''}</table>`;
+    $v('vg_ap').disabled = !t || !(e.g.A > 0);
+  };
+  const cerrar = () => { bg.remove(); document.removeEventListener('keydown', esc_); };
+  const esc_ = ev => { if (ev.key === 'Escape') cerrar(); };
+  document.addEventListener('keydown', esc_);
+  $v('vg_x').onclick = cerrar; $v('vg_c').onclick = cerrar; bg.addEventListener('mousedown', ev => { if (ev.target === bg) cerrar(); });
+  $v('vg_f').addEventListener('change', pinta);
+  ['vg_Q', 'vg_n', 'vg_i'].forEach(id => $v(id).addEventListener('input', calc));
+  $v('vg_can').addEventListener('change', () => { const t = tSel(); if (t) { $v('vg_Q').value = vtTxt(t.Qmax, 2); $v('vg_n').value = vtTxt(AL_NMAT[t.mat].n, 3); $v('vg_i').value = (st.can[t.r.id] || {}).i || ''; } calc(); });
+  $v('vg_ap').onclick = () => {
+    const t = tSel(); if (!t) return; const f = $v('vg_f').value, d = dims[f], g = alGeoSec(f, d, bl), iTxt = String($v('vg_i').value).replace(',', '.');
+    const cp = st.can[t.r.id] = st.can[t.r.id] || {};
+    if (f === 'R') Object.assign(cp, { forma: 'R', b: String(d.b).replace(',', '.'), h: String(d.h).replace(',', '.') });
+    else if (f === 'S') Object.assign(cp, { forma: 'S', b: String(d.D).replace(',', '.') });
+    else Object.assign(cp, { forma: 'L', A: String(Math.round(g.A * 1e5) / 10), P: String(Math.round(g.P * 1000) / 10) });
+    cp.i = iTxt; cerrar(); onApply();
+  };
+  pinta();
+}
 // bajadas: capacidad de tubo vertical, IAPMO/ASPE White Paper 2-2024 «Capacities of Stacks and Horizontal Drains in Storm
 // Drainage Systems», Tabla 2.2 (gpm, diámetro en pulgadas; ecuación de NBS Monograph 31, ec. 53). rs = fracción del área ocupada por el agua.
 const AL_BAJ_TAB = {
@@ -59476,13 +59599,16 @@ function renderAguasLluvias(container) {
         <td>${cat ? `${n2(cat[2], 2)} / ${n2(cat[3], 2)}` : isFinite(cap.Qgob) ? `${n2(cap.Qgob, 2)} <span style="font-size:.75rem;color:#64748b">${cap.met}</span>` : '—'}</td><td>${est}</td></tr>${cat ? `<tr><td></td><td colspan="8" style="white-space:normal">Perfil Marley Alutec: <select data-can="${esc(r.id)}" data-p="cat" style="width:30rem;max-width:100%">${AL_MARLEY.map((m, i) => `<option value="${i}"${(+cp.cat || 0) === i ? ' selected' : ''}>${esc(m[0])} · bajada ${esc(m[1])} · ${vtTxt(m[2], 2)} / ${vtTxt(m[3], 2)} L/s</option>`).join('')}</select></td></tr>` : ''}${forma === 'L' ? `<tr><td></td><td colspan="8" style="white-space:normal">Sección libre, hasta el nivel de agua de diseño: área mojada A <input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="A" value="${esc(cp.A || '')}" style="width:4rem"> cm² · perímetro mojado P <input type="text" inputmode="decimal" data-can="${esc(r.id)}" data-p="P" value="${esc(cp.P || '')}" style="width:4rem"> cm${Al > 0 && Pl > 0 ? ` · R = A/P = ${n2(Al / Pl * 100, 2)} cm` : ''}</td></tr>` : ''}`;
     }).join('');
     const fsT = v => isFinite(v) ? n2(v * AL_FS_CM, 0) : '—';
-    const tFS = R.tramos.map(t => { const ok = isFinite(t.fsReq) && isFinite(t.fsProp) ? t.fsProp >= t.fsReq : null; return `<tr><td><b>${t.r.id}</b></td><td>${R.hayI ? n2(t.Qmax, 2) : '—'}</td><td>${t.forma === 'C' ? '—' : vtTxt(AL_NMAT[t.mat].n, 3)}</td><td>${t.forma === 'C' ? '0' : esc((st.can[t.r.id] || {}).i || '—')}</td><td>${fsT(t.fsReq)}</td><td>${t.forma === 'C' ? '—' : fsT(t.fsProp)}</td><td>${ok == null ? '—' : `<span style="color:${ok ? '#15803d' : '#dc2626'}">${ok ? 'cumple' : 'no cumple'}</span>`}</td><td>${t.secMin}</td></tr>`; }).join('');
+    const tFS = R.tramos.map(t => { const ok = isFinite(t.fsReq) && isFinite(t.fsProp) ? t.fsProp >= t.fsReq : null; return `<tr><td>${t.forma === 'C' ? `<b>${t.r.id}</b>` : `<a href="#" class="al-vg" data-vg="${esc(t.r.id)}" title="Verificar geometría"><b>${t.r.id}</b> 📐</a>`}</td><td>${R.hayI ? n2(t.Qmax, 2) : '—'}</td><td>${t.forma === 'C' ? '—' : vtTxt(AL_NMAT[t.mat].n, 3)}</td><td>${t.forma === 'C' ? '0' : esc((st.can[t.r.id] || {}).i || '—')}</td><td>${fsT(t.fsReq)}</td><td>${t.forma === 'C' ? '—' : fsT(t.fsProp)}</td><td>${ok == null ? '—' : `<span style="color:${ok ? '#15803d' : '#dc2626'}">${ok ? 'cumple' : 'no cumple'}</span>`}</td><td>${t.secMin}</td></tr>`; }).join('');
     const bhTxt = String(parseFloat(String(st.bh || '2').replace(',', '.')) || 2).replace('.', ',');
     $('al_can').innerHTML = R.tramos.length ? `<table class="results"><tr><th>Canaleta</th><th>Tipo</th><th>L (m)</th><th>B trib. (m)</th><th>Salidas</th><th>Lmáx (m)</th><th>A (m²)</th><th>Qmáx (L/s)</th></tr>${cant}</table>
       <table class="results" style="margin-top:.6rem"><tr><th>Canaleta</th><th>Qmáx (L/s)</th><th>Material</th><th>Forma</th><th>b (mm)</th><th>h (mm)</th><th>i (‰)</th><th>Qc (L/s)</th><th>Uso</th></tr>${cans}</table>
       <table class="results" style="margin-top:.6rem"><tr><th>Canaleta</th><th>Qmáx (L/s)</th><th>n</th><th>i (‰)</th><th>AR<sup>2/3</sup> req. (cm<sup>8/3</sup>)</th><th>AR<sup>2/3</sup> prop.</th><th>Verif.</th><th>Mín. b/h = ${bhTxt} (mm)</th></tr>${tFS}</table>
+      <div style="margin-top:.4rem"><button type="button" class="btn al-web" id="al_vgBtn">📐 Verificar geometría</button> <span class="al-web" style="font-size:.78rem;color:#64748b">o clic en el nombre de la canaleta: ingrese la forma y sus medidas, y la planilla verifica si cumple y entrega la altura mínima.</span></div>
       <div class="note al-web">Factor de sección A·R<sup>2/3</sup> (Manning reordenado): requerido = Qmáx·n/√i; R = A/P es el radio hidráulico (área mojada dividida por perímetro mojado). Úselo para definir la canaleta según la arquitectura: cualquier forma cumple Manning si su A·R<sup>2/3</sup> propuesto es mayor o igual que el requerido (para forma libre ingrese A y P en la fila de la canaleta). Sin pendiente (i = 0) rige solo UNE-EN 12056-3 y el factor no aplica. Sección mín.: menor b × h (o Ø) que cumple UNE-EN 12056-3 y Manning con la relación b/h elegida, en pasos de 5 mm.</div>
       <div class="note al-web">L: largo de la canaleta. B trib.: ancho tributario del faldón en planta. Lmáx: mayor recorrido del agua hasta una salida. A: área tributaria. Qmáx: mayor caudal que llega a una salida por un lado. b, h: ancho y alto de la sección (semicircular: b = diámetro). i: pendiente longitudinal. Qc: capacidad de la canaleta según UNE-EN 12056-3 (expresiones de HR Wallingford SR 620), con el largo de drenaje de cada lado de la salida y la revancha de la Tabla 5 en limahoyas y canaletas junto a muro; si tiene pendiente, también Manning con altura de agua h − bordo libre, y manda la menor (EN o Manning, indicado al lado); con perfil de catálogo, capacidad del fabricante con salida en el extremo / al centro (canaleta horizontal). Uso: Qmáx / Qc. Nombre: eje longitudinal · lado (i: nave izquierda, d: nave derecha; sin lado: limahoya) · ejes de marco. Las divisorias quedan a medio camino entre salidas consecutivas. Manning supone flujo uniforme con el caudal total que llega a la salida (no considera el flujo espacialmente variado); por eso se compara con EN 12056-3 y manda la menor. Pendiente máxima recomendada: 10 ‰ (SR 620, p. 17).</div>` : '<div class="note">No hay canaletas: revise la geometría.</div>';
+    alVgCtx = { tramos: R.tramos, st, cb: () => { guardar(); recalc(); } };
+    alVgInit();
     $('al_can').querySelectorAll('[data-can]').forEach(el => { const f = () => { (st.can[el.dataset.can] = st.can[el.dataset.can] || {})[el.dataset.p] = String(el.value).replace(',', '.'); guardar(); }; el.addEventListener('change', () => { f(); recalc(); }); });
     const notasB = new Set();
     $('al_baj').innerHTML = R.bajadas.length ? `<table class="results"><tr><th>Bajada</th><th>Eje</th><th>Canaletas</th><th>Colectores</th><th>A (m²)</th><th>Q (L/s)</th></tr>
