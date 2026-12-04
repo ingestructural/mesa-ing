@@ -60015,7 +60015,7 @@ function renderAguasLluvias(container) {
     if (el.dataset.col != null && P === 'i') { const cc = alDiagCtx && alDiagCtx.R.cols.find(x => x.i === +el.dataset.col), c = st.col[+el.dataset.col] || {}, Dm = parseFloat(c.D) / 1000, fy = parseFloat(st.fyD) || 0.5;
       let iMin = NaN; if (cc && Dm > 0 && cc.Q > 0) { const sg = alSegmento(Dm / 2, fy * Dm), k = cc.Q / 1000 * AL_NMAT[cc.mat].n / (sg.A * Math.pow(sg.A / sg.P, 2 / 3)); iMin = k * k * 1000; }
       const pre = isFinite(iMin) ? `Con Di = ${vtTxt(Dm * 1000, 1)} mm la pendiente mínima es ${vtTxt(iMin, 2)} ‰. ` : '';
-      return ['5', '10', '15', '20'].map(v => ({ v, t: `${v} ‰${isFinite(iMin) ? (+v >= iMin ? ' — cumple' : ' — no cumple') : ''}`, d: pre + `Desnivel ${v} mm por metro de colector; más pendiente da más capacidad pero baja el extremo (revise la altura libre).` })); }
+      return [{ v: '', manual: true, t: 'Manual — escriba la pendiente (‰)', d: pre + 'Cualquier valor positivo, por ejemplo 2,5 ‰.' }].concat(['1', '2', '3', '4', '5', '10', '15', '20'].map(v => ({ v, t: `${v} ‰${isFinite(iMin) ? (+v >= iMin ? ' — cumple' : ' — no cumple') : ''}`, d: pre + `Desnivel ${v} mm por metro de colector; ${+v < 5 ? 'poca pendiente: menos capacidad, pero el extremo baja menos (útil con poca altura libre).' : 'más pendiente da más capacidad pero baja el extremo (revise la altura libre).'}` }))); }
     if (el.dataset.col != null && P === 'mat') return ['PVC', 'AS', 'FG'].map(k => ({ v: k, t: `${AL_NMAT[k].txt} — n = ${vtTxt(AL_NMAT[k].n, 3)}`, d: `Rugosidad de Manning: ${AL_NMAT[k].ref}.` }));
     if (id === 'al_fyD') return [{ v: '0.5', t: 'y/D = 0,50', d: 'Agua hasta la mitad del diámetro: deja la mitad superior libre.' }, { v: '0.75', t: 'y/D = 0,75', d: 'Agua hasta tres cuartos del diámetro.' }, { v: '0.94', t: 'y/D = 0,94', d: 'Altura con la que Manning da el caudal máximo en un tubo circular; sin holgura.' }];
     if (pz === 'T') { const c = AL_PZ_CIU.find(x => x[0] === z.ciu), cf = v => c ? ` (CF = ${vtTxt(alCFciu(c, v), 2)})` : ''; return [{ v: '2', t: `T = 2 años${cf('2')}`, d: 'Menor que lo indicado por la Guía; solo para obras provisorias o con justificación.' }, { v: '5', t: `T = 5 años — recomendado si hay red aguas abajo${cf('5')}`, d: 'Guía MINVU 1996 p. 169: aguas abajo existe una red de drenaje desarrollada.' }, { v: '10', t: `T = 10 años — recomendado sin red aguas abajo${cf('10')}`, d: 'Guía p. 169: aguas abajo no existe una red de drenaje desarrollada. La autoridad municipal o el SERVIU pueden exigir otro período.' }, { v: '20', t: `T = 20 años${cf('20')}`, d: 'Mayor que la Guía: por exigencia del mandante o cuando el rebalse del pozo dañe instalaciones.' }, { v: '50', t: `T = 50 años${cf('50')}`, d: 'Verificación (SERVIU RM §5.4.3: 50 a 100 años); pozo más grande.' }, { v: '100', t: `T = 100 años${cf('100')}`, d: 'Verificación para instalaciones críticas; el pozo crece mucho.' }]; }
@@ -60085,6 +60085,7 @@ function renderAguasLluvias(container) {
       d.addEventListener('mousedown', ev => {
         ev.preventDefault();
         const it = items[+d.dataset.i];
+        if (it.manual) { altCerrar(); el.__altSkip = document.activeElement !== el; el.focus(); try { el.select(); } catch (e) {} return; }   // opción «Manual»: deja escribir el valor
         el.value = it.v; altCerrar();
         el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
       });
@@ -60095,7 +60096,7 @@ function renderAguasLluvias(container) {
     const el = ev.target.closest && ev.target.closest('select.al-alt');
     if (el && !el.disabled) { ev.preventDefault(); el.focus(); if (altPop && altPop.__el === el) altCerrar(); else { altAbrir(el); if (altPop) altPop.__el = el; } }
   });
-  root.addEventListener('focusin', ev => { const el = ev.target; if (el.matches && el.matches('input.al-alt') && !el.disabled) { altAbrir(el); if (altPop) altPop.__el = el; } });
+  root.addEventListener('focusin', ev => { const el = ev.target; if (el.__altSkip) { el.__altSkip = false; return; } if (el.matches && el.matches('input.al-alt') && !el.disabled) { altAbrir(el); if (altPop) altPop.__el = el; } });
   root.addEventListener('focusout', ev => { if (ev.target.matches && ev.target.matches('input.al-alt')) setTimeout(() => { if (altPop && altPop.__el === ev.target && document.activeElement !== ev.target) altCerrar(); }, 150); });
   root.addEventListener('input', ev => { if (ev.isTrusted && ev.target.matches && ev.target.matches('input.al-alt')) altCerrar(); });
   document.addEventListener('mousedown', function alAltFuera(ev) { if (!root.isConnected) { document.removeEventListener('mousedown', alAltFuera); altCerrar(); return; } if (altPop && !altPop.contains(ev.target) && ev.target !== altPop.__el) altCerrar(); });
