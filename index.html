@@ -58934,6 +58934,29 @@ function alIntensidadServiu(P10, T, D) {
 const AL_PZ_TMIN = [5, 10, 20, 30, 40];                 // CD_t^1 (relación con la lluvia de 1 h)
 const AL_PZ_THOR = [1, 2, 4, 6, 8, 10, 12, 14, 18];     // CD_t^24 (relación con la lluvia diaria); 24 h = 1
 // Coeficientes del ejemplo de la Guía, p. 181 (Rancagua): solo para ilustrar, se deben reemplazar por los de la localidad
+// Guía MINVU 1996, Cap. 3: Tabla 3.1.2.3 (CD 1–18 h, Varas y Sánchez 1984), Tabla 3.1.2.4 (CF 2 y 5 años; CF10 = 1),
+// Tabla 3.1.2.2 (P24 de 10 años, DGA 1994: [mm, estación]). Ciudades del norte sin coeficientes (Arica a San Pedro de Atacama) no se incluyen.
+// [ciudad, [CD1, CD2, CD4, CD6, CD8, CD10, CD12, CD14, CD18], [CF2, CF5], P24 | null, nota]
+const AL_PZ_CIU = (() => {
+  const N = [0.15, 0.26, 0.44, 0.59, 0.66, 0.78, 0.82, 0.86, 0.91], VA = [0.14, 0.23, 0.33, 0.46, 0.55, 0.64, 0.70, 0.78, 0.90], SA = [0.14, 0.23, 0.33, 0.42, 0.55, 0.64, 0.70, 0.78, 0.90];
+  const LA = [0.16, 0.26, 0.42, 0.55, 0.64, 0.71, 0.77, 0.84, 0.94], TA = [0.12, 0.19, 0.29, 0.40, 0.52, 0.59, 0.68, 0.72, 0.82], CO = [0.19, 0.30, 0.38, 0.47, 0.56, 0.64, 0.70, 0.77, 0.89];
+  const PM = [0.16, 0.23, 0.34, 0.46, 0.54, 0.61, 0.67, 0.73, 0.86], SU = [0.19, 0.31, 0.47, 0.59, 0.66, 0.78, 0.82, 0.86, 0.91];
+  const s2 = 'CD: máximos estimados para la zona centro-sur; CF: promedios de varias localidades (Manual de Carreteras MOP), según la Guía';
+  return [
+    ['Copiapó', N, [0.27, 0.69], [25.1, 'Copiapó DMC-DGA']], ['Vallenar', N, [0.38, 0.75], [32.7, 'Vallenar DMC']], ['La Serena', N, [0.49, 0.80], [60.3, 'La Serena DMC']],
+    ['Ovalle', N, [0.42, 0.75], [70.3, 'Ovalle Aeródromo']], ['Illapel', N, [0.53, 0.80], [78.2, 'Illapel DOS DMC']], ['Valparaíso', VA, [0.58, 0.83], [83.3, 'Valparaíso Pta. Ángeles']],
+    ['Los Andes', LA, [0.56, 0.82], [82.9, 'Los Andes DMC']], ['San Antonio', SA, [0.58, 0.83], [87.4, '']], ['Santiago', LA, [0.55, 0.82], [71.0, 'Stgo. Quinta Normal']],
+    ['Rancagua', [0.12, 0.21, 0.34, 0.42, 0.51, 0.58, 0.65, 0.73, 0.83], [0.64, 0.86], [68.5, 'Rancagua DMC'], 'CF de Rengo'], ['Talca', TA, [0.62, 0.85], [93.2, 'San Luis'], 'CF de San Luis'],
+    ['Curicó', TA, [0.62, 0.85], [113.6, 'Curicó Gral. Freire']], ['Linares', TA, [0.62, 0.85], [123.1, 'Linares DOS']], ['Constitución', CO, [0.62, 0.85], [119.6, 'Constitución']],
+    ['Concepción', CO, [0.63, 0.85], [105.1, 'Concepción']], ['Chillán', [0.17, 0.24, 0.36, 0.44, 0.52, 0.60, 0.67, 0.72, 0.89], [0.69, 0.88], [107.3, 'Chillán']],
+    ['Temuco', [0.19, 0.31, 0.47, 0.58, 0.65, 0.71, 0.79, 0.82, 0.91], [0.67, 0.87], [82.3, 'Temuco Maquehue']], ['Puerto Montt', PM, [0.72, 0.89], [81.9, 'Pto. Montt']], ['Valdivia', PM, [0.70, 0.89], [102.9, 'Valdivia-Pichoy']],
+    ['Ancud', SU, [0.65, 0.86], null, s2], ['Castro', SU, [0.65, 0.86], [89.3, 'Castro'], s2], ['Puerto Cisnes', SU, [0.65, 0.86], null, s2], ['Coyhaique', SU, [0.65, 0.86], [67.8, 'Coyhaique Tte. Vidal'], s2],
+    ['Puerto Aysén', SU, [0.65, 0.86], [173.4, 'Pto. Aysén DGA'], s2], ['Chile Chico', SU, [0.65, 0.86], null, s2], ['Punta Arenas', SU, [0.65, 0.86], [54.0, 'Pta. Arenas Naval'], s2], ['Puerto Williams', SU, [0.65, 0.86], null, s2]
+  ];
+})();
+// Tabla 3.1.2.5 (CD para lluvias de menos de 1 h, válida para todo el territorio nacional)
+const AL_PZ_CD1 = { m5: 0.31, m10: 0.46, m20: 0.64, m30: 0.76, m40: 0.86 };
+function alPzCdCiudad(c) { const o = Object.assign({}, AL_PZ_CD1); AL_PZ_THOR.forEach((h, i) => { o['h' + h] = c[1][i]; }); return o; }
 const AL_PZ_CDEJ = { m5: 0.307, m10: 0.460, m20: 0.642, m30: 0.764, m40: 0.858, h1: 0.125, h2: 0.19, h4: 0.31, h6: 0.42, h8: 0.51, h10: 0.59, h12: 0.66, h14: 0.73, h18: 0.85 };
 // Factor de seguridad Cs (Guía p. 172, Azzout y otros 1994): [calidad buena][tratamiento][mantención regular]
 function alPzCs(cal, trat, mant) {
@@ -59009,7 +59032,7 @@ function alDefault() {
 }
 function alPzDefault() {
   const cd = {}; Object.keys(AL_PZ_CDEJ).forEach(k => { cd[k] = String(AL_PZ_CDEJ[k]); });
-  return { T: '10', P24: '', P24f: '', CF: '', cd, cdf: '', f: '', ff: '', napa: '', rec: '', p: '0.93', pf: 'Ficha técnica Cubo BAEX: índice de vacíos > 93 %', cal: 'si', trat: 'si', mant: 'si', forma: 'C', list: [], asig: {} };
+  return { T: '10', ciu: '', P24: '', P24f: '', CF: '', cd, cdf: '', f: '', ff: '', napa: '', rec: '', p: '0.93', pf: 'Ficha técnica Cubo BAEX: índice de vacíos > 93 %', cal: 'si', trat: 'si', mant: 'si', forma: 'C', list: [], asig: {} };
 }
 function alPzMerge(v) { const d = alPzDefault(), o = Object.assign(d, v || {}); o.cd = Object.assign(alPzDefault().cd, (v || {}).cd || {}); o.list = Array.isArray(o.list) ? o.list : []; o.asig = o.asig && typeof o.asig === 'object' ? o.asig : {}; return o; }
 // «10×6» o «6, 6, 7.5, 6» o «4×6, 2×7.5» → [6,6,…]
@@ -59463,18 +59486,24 @@ function renderAguasLluvias(container) {
   function pozos(g, R) {
     const z = st.poz, num = v => parseFloat(String(v == null ? '' : v).replace(',', '.'));
     const T = z.T === '5' ? '5' : '10';
-    const P24 = num(z.P24) > 0 ? num(z.P24) : (st.met === 'serviu' ? num(st.P10) : NaN);
-    const CF = num(z.CF) > 0 ? num(z.CF) : AL_CF[T];
-    const cd = {}; Object.keys(AL_PZ_CDEJ).forEach(k => { cd[k] = num(z.cd[k]); });
+    const ciu = AL_PZ_CIU.find(c => c[0] === z.ciu) || null, man = z.ciu === 'man';
+    const P24tab = ciu && ciu[3] ? ciu[3][0] : NaN;
+    const P24 = num(z.P24) > 0 ? num(z.P24) : P24tab > 0 ? P24tab : (st.met === 'serviu' ? num(st.P10) : NaN);
+    const P24org = num(z.P24) > 0 ? 'ingresada' : P24tab > 0 ? 'tabla' : (st.met === 'serviu' && num(st.P10) > 0 ? 'panel2' : '');
+    const CF = num(z.CF) > 0 ? num(z.CF) : ciu ? (T === '5' ? ciu[2][1] : 1) : AL_CF[T];
+    const cd = {}; if (ciu) Object.assign(cd, alPzCdCiudad(ciu)); else Object.keys(AL_PZ_CDEJ).forEach(k => { cd[k] = num(z.cd[k]); });
     const cdOk = Object.values(cd).every(v => v > 0);
     const f = num(z.f), p = num(z.p), napa = num(z.napa), rec = num(z.rec) >= 0 ? num(z.rec) : 0;
     const Cs = alPzCs(z.cal, z.trat, z.mant), libre = z.forma === 'L';
-    const lluvia = P24 > 0 && CF > 0 && cdOk ? alPzLluvia(P24, CF, cd) : null;
+    const lluvia = (ciu || man) && P24 > 0 && CF > 0 && cdOk ? alPzLluvia(P24, CF, cd) : null;
     const errP = [];
+    if (!ciu && !man) errP.push('Elija la ciudad de los coeficientes de duración y frecuencia, o «Otros coeficientes».');
     if (!(P24 > 0)) errP.push('Falta P<sub>24</sub><sup>10</sup>.');
-    else if (!String(z.P24f).trim() && !(st.met === 'serviu' && !(num(z.P24) > 0) && String(st.P10f).trim())) errP.push('Indique la fuente de P<sub>24</sub><sup>10</sup>.');
-    if (!cdOk) errP.push('Faltan coeficientes de duración.');
-    else if (!String(z.cdf).trim()) errP.push('Indique la fuente de los coeficientes de duración (los valores precargados son los del ejemplo de la Guía para Rancagua).');
+    else if (P24org === 'ingresada' && !String(z.P24f).trim()) errP.push('Indique la fuente de P<sub>24</sub><sup>10</sup>.');
+    else if (P24org === 'panel2' && !String(st.P10f).trim()) errP.push('Indique la fuente de P10 en el panel 2.');
+    if (man && !cdOk) errP.push('Faltan coeficientes de duración.');
+    else if (man && !String(z.cdf).trim()) errP.push('Indique la fuente de los coeficientes de duración.');
+    if (num(z.CF) > 0 && !String(z.P24f).trim()) errP.push('Indique la fuente de CF<sub>T</sub>.');
     if (!(f > 0)) errP.push('Falta la tasa de infiltración f.');
     else if (f < 20) errP.push(`f = ${n2(f, 1)} mm/h &lt; 20 mm/h: terreno no apto para pozos de infiltración (Guía p. 168).`);
     else if (!String(z.ff).trim()) errP.push('Indique el ensayo de infiltración de origen de f.');
@@ -59501,22 +59530,28 @@ function renderAguasLluvias(container) {
       }
       return out;
     });
-    R.poz = { T, P24, CF, cd, f, p, napa, rec, Cs, lluvia, res, errP, libre };
+    R.poz = { T, P24, CF, cd, f, p, napa, rec, Cs, lluvia, res, errP, libre, ciu, man, P24org };
+    const fuenteLl = ciu ? `Guía MINVU 1996: CD de Tabla 3.1.2.3 (${ciu[0]}, Varas y Sánchez 1984) y Tabla 3.1.2.5; CF de Tabla 3.1.2.4${ciu[4] ? ' (' + ciu[4] + ')' : ''}` : esc(z.cdf);
+    R.poz.fuenteLl = fuenteLl;
     const opt = (v, cur, t) => `<option value="${v}"${String(cur) === String(v) ? ' selected' : ''}>${t}</option>`;
     const sn = v => `<select data-pz="${v}" style="width:4.2rem">${opt('si', z[v], 'Sí')}${opt('no', z[v], 'No')}</select>`;
+    const cdv = k => ciu ? vtTxt(cd[k], 2) : null;
+    const cdIn = (k, w) => ciu ? `<td>${cdv(k)}</td>` : `<td><input type="text" inputmode="decimal" data-pzcd="${k}" value="${esc(z.cd[k])}" style="width:${w}"></td>`;
     let h = `<div class="field-grid">
       <div class="field" style="grid-column:1/-1"><label>Período de retorno de diseño (Guía p. 169)</label><select data-pz="T" style="width:100%;max-width:none;text-align:left">${opt('5', T, 'T = 5 años — aguas abajo existe una red de drenaje desarrollada')}${opt('10', T, 'T = 10 años — aguas abajo no existe una red de drenaje desarrollada')}</select></div>
-      <div class="field"><label>P<sub>24</sub><sup>10</sup>: lluvia diaria máx. de 10 años (mm)</label><input type="text" inputmode="decimal" data-pz="P24" value="${esc(z.P24)}" placeholder="${st.met === 'serviu' && num(st.P10) > 0 ? '= P10: ' + esc(st.P10) : ''}"></div>
-      <div class="field"><label>Coeficiente de frecuencia CF<sub>T</sub> (–)</label><input type="text" inputmode="decimal" data-pz="CF" value="${esc(z.CF)}" placeholder="${vtTxt(AL_CF[T], 2)}"></div>
-      <div class="field" style="grid-column:1/-1"><label>Fuente de P<sub>24</sub><sup>10</sup> y CF<sub>T</sub></label><input type="text" data-pz="P24f" value="${esc(z.P24f)}" placeholder="${st.met === 'serviu' ? 'vacío: la del panel 2' : 'Ej.: DGA 1991, estación …'}" style="width:100%;max-width:none"></div>
+      <div class="field" style="grid-column:1/-1"><label>Coeficientes de duración y frecuencia (Guía MINVU 1996, Tablas 3.1.2.3 a 3.1.2.5)</label><select data-pz="ciu" style="width:100%;max-width:none;text-align:left"><option value=""${!ciu && !man ? ' selected' : ''}>— Elegir ciudad —</option>${AL_PZ_CIU.map(c => opt(c[0], z.ciu, `${c[0]} — CD 1 h = ${vtTxt(c[1][0], 2)}; CF5 = ${vtTxt(c[2][1], 2)}${c[3] ? `; P24 10 años = ${vtTxt(c[3][0], 1)} mm` : ''}${c[4] && c[4].startsWith('CD:') ? ' (**)' : ''}`)).join('')}${opt('man', z.ciu, 'Otros coeficientes (ingreso manual con su fuente)')}</select></div>
+      <div class="field"><label>P<sub>24</sub><sup>10</sup>: lluvia diaria máx. de 10 años (mm)</label><input type="text" inputmode="decimal" data-pz="P24" value="${esc(z.P24)}" placeholder="${P24tab > 0 ? '= ' + vtTxt(P24tab, 1) + ' (tabla)' : st.met === 'serviu' && num(st.P10) > 0 ? '= P10: ' + esc(st.P10) : ''}"></div>
+      <div class="field"><label>Coeficiente de frecuencia CF<sub>T</sub> (–)</label><input type="text" inputmode="decimal" data-pz="CF" value="${esc(z.CF)}" placeholder="${vtTxt(ciu ? (T === '5' ? ciu[2][1] : 1) : AL_CF[T], 2)}${ciu ? ' (tabla)' : ''}"></div>
+      <div class="field" style="grid-column:1/-1"><label>Fuente de P<sub>24</sub><sup>10</sup> o CF<sub>T</sub> ingresados</label><input type="text" data-pz="P24f" value="${esc(z.P24f)}" placeholder="solo si escribe P24 o CF; vacío: valores de tabla" style="width:100%;max-width:none"></div>
     </div>
+    ${ciu ? `<div class="note" style="margin-top:.3rem"><b>${ciu[0]}</b>: P<sub>24</sub><sup>10</sup> = ${ciu[3] ? `${vtTxt(ciu[3][0], 1)} mm${ciu[3][1] ? ' (estación ' + ciu[3][1] + ')' : ''}, Tabla 3.1.2.2 (DGA 1994, «Precipitaciones máximas en 1, 2 y 3 días»)` : 'no figura en la Tabla 3.1.2.2: ingréselo desde los mapas DGA'}; CF<sub>2</sub> = ${vtTxt(ciu[2][0], 2)}, CF<sub>5</sub> = ${vtTxt(ciu[2][1], 2)}, CF<sub>10</sub> = 1,00 (Tabla 3.1.2.4); CD de 1 a 24 h, Tabla 3.1.2.3 (Varas y Sánchez, 1984); CD menor de 1 h, Tabla 3.1.2.5 (todo el país).${ciu[4] ? (ciu[4].startsWith('CD:') ? ' (**) ' : ' ') + ciu[4] + '.' : ''} En uso: P<sub>24</sub><sup>10</sup> ${P24org === 'ingresada' ? 'ingresada' : P24org === 'tabla' ? 'de la tabla' : P24org === 'panel2' ? 'del panel 2 (P10)' : '—'}.</div>` : ''}
     <div style="margin-top:.4rem;font-size:.9rem;font-weight:600">Coeficientes de duración CD (–)</div>
     <table class="results"><tr><th>Lluvia de 1 h → t</th>${AL_PZ_TMIN.map(m => `<th>${m} min</th>`).join('')}<th>60 min</th></tr>
-      <tr><td>CD<sub>t</sub><sup>1</sup></td>${AL_PZ_TMIN.map(m => `<td><input type="text" inputmode="decimal" data-pzcd="m${m}" value="${esc(z.cd['m' + m])}" style="width:3.3rem"></td>`).join('')}<td>1,000</td></tr></table>
+      <tr><td>CD<sub>t</sub><sup>1</sup></td>${AL_PZ_TMIN.map(m => cdIn('m' + m, '3.3rem')).join('')}<td>1,00</td></tr></table>
     <table class="results" style="margin-top:.3rem"><tr><th>Lluvia diaria → t</th>${AL_PZ_THOR.map(hh => `<th>${hh} h</th>`).join('')}<th>24 h</th></tr>
-      <tr><td>CD<sub>t</sub><sup>24</sup></td>${AL_PZ_THOR.map(hh => `<td><input type="text" inputmode="decimal" data-pzcd="h${hh}" value="${esc(z.cd['h' + hh])}" style="width:3.1rem"></td>`).join('')}<td>1,00</td></tr></table>
-    <div class="field-grid" style="margin-top:.3rem"><div class="field" style="grid-column:1/-1"><label>Fuente de los coeficientes de duración (obligatoria)</label><input type="text" data-pz="cdf" value="${esc(z.cdf)}" placeholder="Ej.: Guía MINVU 1996, Tablas 3.1.2.3 y 3.1.2.5, ciudad …" style="width:100%;max-width:none"></div></div>
-    <div class="note al-web">Valores precargados: ejemplo de la Guía, p. 181 (Rancagua). Reemplácelos por los de la localidad del proyecto.</div>`;
+      <tr><td>CD<sub>t</sub><sup>24</sup></td>${AL_PZ_THOR.map(hh => cdIn('h' + hh, '3.1rem')).join('')}<td>1,00</td></tr></table>
+    ${man ? `<div class="field-grid" style="margin-top:.3rem"><div class="field" style="grid-column:1/-1"><label>Fuente de los coeficientes de duración (obligatoria)</label><input type="text" data-pz="cdf" value="${esc(z.cdf)}" placeholder="Ej.: estudio pluviográfico de la estación …" style="width:100%;max-width:none"></div></div>` : ''}
+    <div class="note al-web">Elija la ciudad más cercana al proyecto: la planilla carga los coeficientes de duración y frecuencia de la Guía y la P<sub>24</sub><sup>10</sup> de la Tabla 3.1.2.2. Puede reemplazar P<sub>24</sub><sup>10</sup> por el valor de los mapas DGA en el sitio. Arica, Iquique, Antofagasta, Calama y San Pedro de Atacama no tienen coeficientes en la Tabla 3.1.2.3.</div>`;
     if (lluvia) [lluvia.slice(0, 6), lluvia.slice(6)].forEach((fl, i) => { h += `<table class="results" style="margin-top:${i ? '.3' : '.5'}rem"><tr><th>Lluvia acumulada, t</th>${fl.map(r => `<th>${r.lab}</th>`).join('')}</tr><tr><td>P<sub>t</sub><sup>T</sup> (mm)</td>${fl.map(r => `<td>${n2(r.P, 1)}</td>`).join('')}</tr></table>`; });
     h += `<div class="field-grid" style="margin-top:.6rem">
       <div class="field"><label>Tasa de infiltración f (mm/h)</label><input type="text" inputmode="decimal" data-pz="f" value="${esc(z.f)}"></div>
@@ -59576,7 +59611,7 @@ function renderAguasLluvias(container) {
       ${rr('Coeficiente de escorrentía', `C = ${n2(R.C, 2)}`)}
       ${rr('Bordo libre de canaletas', `${n2(parseFloat(st.bl) || 0, 0)} mm`)}
       ${rr('Llenado de bajadas / colectores', `rs = ${esc(st.rs)} / y/D = ${n2(parseFloat(st.fyD), 2)}`)}
-      ${PZ && PZ.res.length ? `${rr('Pozos: lluvia de diseño', `T = ${PZ.T} años; P<sub>24</sub><sup>10</sup> = ${n2(PZ.P24, 1)} mm; CF<sub>T</sub> = ${n2(PZ.CF, 2)}${(st.poz.P24f || (sv ? st.P10f : '')) ? ` (${esc(st.poz.P24f || st.P10f)})` : ''}; coeficientes de duración: ${esc(st.poz.cdf) || '—'}`)}
+      ${PZ && PZ.res.length ? `${rr('Pozos: lluvia de diseño', `T = ${PZ.T} años; P<sub>24</sub><sup>10</sup> = ${n2(PZ.P24, 1)} mm (${PZ.P24org === 'ingresada' ? esc(st.poz.P24f) : PZ.P24org === 'tabla' ? `Guía Tabla 3.1.2.2, DGA 1994${PZ.ciu[3][1] ? ', estación ' + PZ.ciu[3][1] : ''}` : esc(st.P10f)}); CF<sub>T</sub> = ${n2(PZ.CF, 2)}; coeficientes: ${PZ.fuenteLl || '—'}`)}
       ${rr('Pozos: suelo y napa', `f = ${n2(PZ.f, 1)} mm/h${st.poz.ff ? ` (${esc(st.poz.ff)})` : ''}; napa máx. estacional ${isFinite(PZ.napa) ? n2(PZ.napa, 2) + ' m' : 'no indicada'}; recubrimiento ${n2(PZ.rec, 2)} m`)}
       ${rr('Pozos: relleno y seguridad', `cubos de drenaje BAEX 0,745 × 0,395 × 0,425 m (+0,405 m por nivel); p = ${n2(PZ.p, 2)}${st.poz.pf ? ` (${esc(st.poz.pf)})` : ''}; Cs = ${PZ.Cs ? n2(PZ.Cs, 2) : 'no instalar'} (agua de buena calidad: ${st.poz.cal}; tratamiento: ${st.poz.trat}; mantención regular: ${st.poz.mant})`)}` : ''}
     </tbody></table>`;
@@ -59591,7 +59626,7 @@ function renderAguasLluvias(container) {
     if (tCol) secs.push(['EVACUACIÓN AÉREA — COLECTORES', tCol]);
     let tPoz = '';
     if (PZ && PZ.res.length) {
-      const ll = PZ.lluvia ? [PZ.lluvia.slice(0, 6), PZ.lluvia.slice(6)].map((fl, i) => `<table class="xlsx-table xlsx-calc-table"><tr><th>t</th>${fl.map(r => `<th>${r.lab}</th>`).join('')}</tr><tr><td>${i ? 'CD<sub>t</sub><sup>24</sup>' : 'CD<sub>t</sub><sup>1</sup>'} (–)</td>${fl.map(r => `<td>${n2(r.cd, 3)}</td>`).join('')}</tr><tr><td>P<sub>t</sub><sup>T</sup> (mm)</td>${fl.map(r => `<td>${n2(r.P, 1)}</td>`).join('')}</tr></table>`).join('') : '';
+      const ll = PZ.lluvia ? [PZ.lluvia.slice(0, 5), PZ.lluvia.slice(5)].map((fl, i) => `<table class="xlsx-table xlsx-calc-table"><tr><th>t</th>${fl.map(r => `<th>${r.lab}</th>`).join('')}</tr><tr><td>${i ? 'CD<sub>t</sub><sup>24</sup>' : 'CD<sub>t</sub><sup>1</sup>'} (–)</td>${fl.map(r => `<td>${n2(r.cd, 3)}</td>`).join('')}</tr><tr><td>P<sub>t</sub><sup>T</sup> (mm)</td>${fl.map(r => `<td>${n2(r.P, 1)}</td>`).join('')}</tr></table>`).join('') : '';
       const t1 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Pozo</th><th>Bajadas</th><th>A (m²)</th><th>Niveles</th><th>nx × ny</th><th>Módulos</th><th>Lx × Ly × H (m)</th><th>Fondo (m)</th></tr>${PZ.res.map(o => `<tr><td>P${o.i + 1}</td><td>${o.bjs.map(x => 'B' + (x.ib + 1)).join(', ') || '—'}</td><td>${n2(o.A, 1)}</td><td>${o.niv}</td><td>${o.geo ? o.geo.nx + ' × ' + o.geo.ny : '—'}</td><td>${o.geo ? o.geo.n : '—'}</td><td>${o.geo ? `${n2(o.geo.Lx, 2)} × ${n2(o.geo.Ly, 2)} × ${n2(o.geo.H, 3)}` : '—'}</td><td>${o.geo ? n2(o.fondo, 2) : '—'}</td></tr>`).join('')}</table>`;
       const t2 = `<table class="xlsx-table xlsx-calc-table"><tr><th>Pozo</th><th>S (m²)</th><th>Qi máx (m³/h)</th><th>t ll (h)</th><th>Vafl (m³)</th><th>Valm (m³)</th><th>Valm/p (m³)</th><th>Vpozo (m³)</th><th>Uso</th></tr>${PZ.res.map(o => { const b = o.b; return `<tr><td>P${o.i + 1}</td><td>${b ? n2(b.S, 2) : '—'}</td><td>${b ? n2(b.Qi, 3) : '—'}</td><td>${b ? n2(b.tll, 2) : '—'}</td><td>${b ? n2(b.Vll, 2) : '—'}</td><td>${b ? n2(b.Valm, 2) : '—'}</td><td>${b ? n2(b.Vreq, 2) : '—'}</td><td>${b ? n2(b.Vpozo, 2) : '—'}</td><td>${o.err.length ? o.err.join('; ') : b ? `${b.Vreq > 0 ? n2(b.Vreq / b.Vpozo * 100, 0) + ' % ' : ''}${b.ok ? 'cumple' : 'NO CUMPLE'}` : '—'}</td></tr>`; }).join('')}</table>`;
       const dec = st.poz.trat === 'si' && PZ.res.some(o => o.b) ? `<p style="font-size:.85em">Decantador previo (Guía p. 174, primera aproximación 0,5·Valm): ${PZ.res.filter(o => o.b).map(o => `P${o.i + 1}: ${n2(0.5 * o.b.Valm, 2)} m³`).join('; ')}.</p>` : '';
@@ -59636,7 +59671,7 @@ function renderAguasLluvias(container) {
       <li>Perfiles de catálogo: capacidades de Marley Alutec, Product Brochure, «Gutter flow rates», pp. 54–55, con salida en el extremo (aporte por un lado) o al centro (aporte por ambos lados); la bajada indicada es la del catálogo.</li>
       <li>No se verifica la capacidad de la boca de salida de la canaleta hacia la bajada (salvo en perfiles de catálogo, donde la tabla la incluye). Canaletas trapezoidales y con quiebres > 10° no están consideradas.</li>
       ${st.poz.list.length ? `<li>Pozos de infiltración: MINVU, «Técnicas Alternativas para Soluciones de Aguas Lluvias en Sectores Urbanos. Guía de Diseño» (1996, aprobada por D.S. N° 3 V. y U. de 1997), §4.2.3. Volumen afluente acumulado V<sub>afl</sub>(t) = 0,00125·C·A·P<sub>t</sub><sup>T</sup>, que incluye el factor 1,25 (ec. 4.2.3.1); caudal infiltrado Q<sub>i</sub> = 0,001·C<sub>s</sub>·f·S, con S la superficie de paredes sin el fondo (ec. 4.2.3.3, p. 171); tiempo de llenado cuando Q<sub>e</sub> = Q<sub>i máx</sub>, interpolando linealmente como en el ejemplo de la p. 181 (ec. 4.2.3.8 y 4.2.3.9); V<sub>alm</sub> = V<sub>afl</sub>(t<sub>ll</sub>) − 0,5·Q<sub>i máx</sub>·t<sub>ll</sub> (ec. 4.2.3.10); V<sub>pozo</sub> = V<sub>alm</sub>/p (ec. 4.2.3.11). Factor C<sub>s</sub> según Azzout y otros (1994), p. 172.</li>
-      <li>Lluvia acumulada (Guía ec. 4.2.3.13): P<sub>t</sub><sup>T</sup> = 1,1·CD<sub>t</sub><sup>24</sup>·CF<sub>T</sub>·P<sub>24</sub><sup>10</sup> para 1 h ≤ t ≤ 24 h, y P<sub>t</sub><sup>T</sup> = P<sub>1</sub><sup>T</sup>·CD<sub>t</sub><sup>1</sup> para t &lt; 1 h. Período de retorno: 5 años si aguas abajo hay red de drenaje desarrollada, 10 años si no la hay (p. 169).</li>
+      <li>Lluvia acumulada (Guía ec. 4.2.3.13): P<sub>t</sub><sup>T</sup> = 1,1·CD<sub>t</sub><sup>24</sup>·CF<sub>T</sub>·P<sub>24</sub><sup>10</sup> para 1 h ≤ t ≤ 24 h, y P<sub>t</sub><sup>T</sup> = P<sub>1</sub><sup>T</sup>·CD<sub>t</sub><sup>1</sup> para t &lt; 1 h (Guía ec. 3.1.2.1; CD de 1 a 24 h de la Tabla 3.1.2.3, Varas y Sánchez 1984; CD menor de 1 h de la Tabla 3.1.2.5; CF de la Tabla 3.1.2.4; P<sub>24</sub><sup>10</sup> de la Tabla 3.1.2.2, DGA 1994, o de los mapas DGA). Período de retorno: 5 años si aguas abajo hay red de drenaje desarrollada, 10 años si no la hay (p. 169).</li>
       <li>Condiciones de la Guía (pp. 168 y 170): tasa de infiltración ≥ 20 mm/h (o permeabilidad ≥ 10⁻⁵ m/s) y sin estrato impermeable a menos de 1 m bajo el fondo; distancia mínima de 1 m entre el fondo y el nivel máximo estacional de la napa (si es menor, es pozo de inyección y no se calcula aquí). La tasa f se obtiene con el ensayo del cilindro excavado, a la profundidad del fondo (p. 169). El relleno debe envolverse con geotextil de permeabilidad ≥ 10 veces la del terreno (p. 171). Se recomienda una cámara de rebase antes del pozo (p. 173).</li>
       <li>Cubos de drenaje: dimensiones y apilamiento según la ficha técnica del Cubo BAEX (módulo simple 0,745 × 0,395 × 0,425 m; 0,405 m por cada nivel adicional). La resistencia de los módulos y el recubrimiento mínimo deben verificarse con la ficha del fabricante para las cargas del lugar.</li>` : ''}</ul>`;
     guardar();
