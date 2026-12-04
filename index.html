@@ -3045,7 +3045,7 @@ const TOOLS = [
     desc:'Cargue el .zip del modelo RAM Elements, elija el nudo o el punto de una barra donde cae el cuerpo y dé su masa M y la altura H: la planilla calcula la rigidez del punto con el modelo completo (análisis matricial 3D validado contra los resultados de RAM del mismo archivo), la fuerza de impacto en tf y el desplazamiento máximo.',
     tag:'Conservación de la energía · rigidez del modelo RAM', calc:'impactoCaida' },
   { id:'fuerzas-correa', cat:'Cargas', name:'Fuerzas de Correa sobre el Eje del Motorreductor', file:'Fuerzas_Correa_Motorreductor.xlsx',
-    desc:'Transmisión por correa abierta entre dos poleas coplanares: componentes Fx y Fy, con signo, de la fuerza que la correa ejerce sobre el eje de salida del motorreductor, con O2 en cualquier cuadrante y poleas iguales o distintas. Tres modos de carga (tensiones conocidas; torque y ramal flojo; torque y relación de tensiones), ramal tenso A/B, esquema a escala y casos de control.',
+    desc:'Transmisión por correa abierta entre dos poleas coplanares: componentes Fx y Fy, con signo, de la fuerza que la correa ejerce sobre el eje de salida del motorreductor, con O2 en cualquier cuadrante y poleas iguales o distintas. Cuatro modos de carga (tensiones conocidas; torque y ramal flojo; torque y relación de tensiones; datos de placa P y n₂ con Euler-Eytelwein), ramal tenso A/B, esquema a escala y casos de control.',
     tag:'Correa abierta · equilibrio de tensiones de ramal', calc:'fuerzasCorrea' },
 
   { id:'aguas-lluvias', cat:'Hidráulica y pavimentación', name:'Aguas Lluvias de Techos — Canaletas, Bajadas y Evacuación Aérea', file:null,
@@ -66603,7 +66603,11 @@ const FC_MODOS = [
   { id: '1', nom: '1. Tensiones conocidas (Tt, Tf)' },
   { id: '2', nom: '2. Torque y tensión del ramal flojo (M, Tf)' },
   { id: '3', nom: '3. Torque y relación de tensiones (M, q)' },
+  { id: '4', nom: '4. Datos de placa: potencia y rpm de salida (P, n₂) — Euler' },
 ];
+/* Modo 4: q en el límite de deslizamiento, Euler-Eytelwein (F1 − Fc)/(F2 − Fc) = exp(f·θ), θ de la polea menor
+   θ = π − 2·arcsen(|D2 − D1|/(2C)). Correa en V: f = 0,5123 (relación de Gates usada en Shigley, Cap. 17). */
+const FC_FV = 0.5123;
 
 function calcFuerzasCorrea(s) {
   const r = { falta: [], invalido: [] };
@@ -66612,6 +66616,7 @@ function calcFuerzasCorrea(s) {
   if (s.modo === '1') { F(s.Tt, 'Tt'); F(s.Tf, 'Tf'); }
   else if (s.modo === '2') { F(s.M, 'M'); F(s.Tf, 'Tf'); }
   else if (s.modo === '3') { F(s.M, 'M'); F(s.q, 'q'); }
+  else if (s.modo === '4') { F(s.P, 'P'); F(s.n, 'n₂'); F(s.f, 'f'); }
   else r.falta.push('modo de cálculo');
   if (s.ramal !== 'A' && s.ramal !== 'B') r.falta.push('ramal tenso');
   if (isFinite(s.D1) && !(s.D1 > 0)) r.invalido.push('D1 debe ser mayor que 0 mm');
@@ -66635,12 +66640,23 @@ function calcFuerzasCorrea(s) {
     if (isFinite(s.M) && !(s.M > 0)) r.invalido.push('M debe ser > 0');
     if (isFinite(s.q) && !(s.q > 1)) r.invalido.push('q debe ser > 1');
   }
+  if (s.modo === '4') {
+    if (isFinite(s.P) && !(s.P > 0)) r.invalido.push('P debe ser > 0');
+    if (isFinite(s.n) && !(s.n > 0)) r.invalido.push('n₂ debe ser > 0');
+    if (isFinite(s.f) && !(s.f > 0)) r.invalido.push('f debe ser > 0');
+  }
   r.ok = !r.falta.length && !r.invalido.length;
   if (!r.ok) return r;
+  if (s.modo === '4') {
+    r.M4 = 60000 * s.P / (2 * Math.PI * s.n);
+    r.theta = Math.PI - 2 * Math.asin(Math.abs(s.D2 - s.D1) / (2 * r.C));
+    r.q4 = Math.exp(s.f * r.theta);
+  }
   // tensiones por modo
   if (s.modo === '1') { r.Tt = s.Tt; r.Tf = s.Tf; r.dT = s.Tt - s.Tf; r.Mcalc = r.dT * s.D1 / 2; }
   else if (s.modo === '2') { r.dT = 2 * s.M / s.D1; r.Tf = s.Tf; r.Tt = s.Tf + r.dT; r.Mcalc = s.M; }
-  else { r.dT = 2 * s.M / s.D1; r.Tf = r.dT / (s.q - 1); r.Tt = s.q * r.Tf; r.Mcalc = s.M; }
+  else if (s.modo === '3') { r.dT = 2 * s.M / s.D1; r.Tf = r.dT / (s.q - 1); r.Tt = s.q * r.Tf; r.Mcalc = s.M; }
+  else { r.dT = 2 * r.M4 / s.D1; r.Tf = r.dT / (r.q4 - 1); r.Tt = r.q4 * r.Tf; r.Mcalc = r.M4; }
   // geometría
   r.ux = s.dx / r.C; r.uy = s.dy / r.C;
   r.s = (s.D2 - s.D1) / (2 * r.C); r.c = Math.sqrt(1 - r.s * r.s);
@@ -66662,6 +66678,7 @@ const FC_VER = [
   { nom: 'Misma geometría, B tenso (modo 1)', s: { dx: 1000, dy: 0, D1: 200, D2: 400, modo: '1', ramal: 'B', Tt: 6, Tf: 2 }, Fx: 7.960, Fy: -0.400 },
   { nom: 'Caso 2 en modo 2: M = 400 N·m, Tf = 2 kN', s: { dx: 1000, dy: 0, D1: 200, D2: 400, modo: '2', ramal: 'A', M: 400, Tf: 2 }, Fx: 7.960, Fy: 0.400 },
   { nom: 'Caso 2 en modo 3: M = 400 N·m, q = 3', s: { dx: 1000, dy: 0, D1: 200, D2: 400, modo: '3', ramal: 'A', M: 400, q: 3 }, Fx: 7.960, Fy: 0.400 },
+  { nom: 'Modo 4: P = 1 kW, n₂ = 60 rpm, correa en V (f = 0,5123), D2 = 400 mm, A tenso', s: { dx: 1000, dy: 0, D1: 200, D2: 400, modo: '4', ramal: 'A', P: 1, n: 60, f: 0.5123 }, Fx: 2.485, Fy: 0.159 },
   { nom: 'Caso 2 con ΔX = −1.000 mm, A tenso (signos invertidos)', s: { dx: -1000, dy: 0, D1: 200, D2: 400, modo: '1', ramal: 'A', Tt: 6, Tf: 2 }, Fx: -7.960, Fy: -0.400 },
 ];
 
@@ -66763,7 +66780,12 @@ function renderFuerzasCorrea(container) {
         ${fld('fc_Tt', 'T<sub>t</sub> — tensión del ramal tenso, total del conjunto [kN]')}
         ${fld('fc_Tf', 'T<sub>f</sub> — tensión del ramal flojo EN OPERACIÓN, total del conjunto [kN]')}
         ${fld('fc_q', 'q = T<sub>t</sub>/T<sub>f</sub> — relación de tensiones en operación [–]')}
+        ${fld('fc_P4', 'P — potencia de placa del motorreductor [kW]')}
+        ${fld('fc_n4', 'n₂ — velocidad de salida del reductor, de placa [rpm]')}
+        <div class="field" id="fc_ft_f"><label>Tipo de correa (coeficiente de roce f)</label><select id="fc_ft"><option value="v">Correa en V — f = 0,5123 (Shigley, Cap. 17; Gates)</option><option value="manual">Otro: ingresar f</option></select></div>
+        ${fld('fc_f', 'f — coeficiente de roce efectivo correa-polea [–]')}
       </div>
+      <div id="fc_m4nota" class="note" style="display:none">Modo 4: M = 60.000·P/(2π·n₂) y la relación de tensiones en el límite de deslizamiento por Euler-Eytelwein, (T<sub>t</sub> − F<sub>c</sub>)/(T<sub>f</sub> − F<sub>c</sub>) = e<sup>f·θ</sup>, con θ el ángulo de abrace de la polea menor, θ = π − 2·arcsen(|D<sub>2</sub> − D<sub>1</sub>|/(2C)) (Shigley, Mechanical Engineering Design, Cap. 17; para correas en V usa f = 0,5123). La tensión centrífuga F<sub>c</sub> no carga el eje, por lo que T<sub>t</sub> y T<sub>f</sub> aquí son las partes que sí lo cargan. <b>Es la tensión MÍNIMA para transmitir P sin deslizar</b>: si la correa se montó más tensa, la carga real sobre el eje es mayor. Con potencia de placa, el resultado corresponde a la potencia nominal.</div>
       <p class="note">T<sub>f</sub> es la tensión del ramal flojo en operación, no la pretensión de montaje. Con varias correas en paralelo, T<sub>t</sub> y T<sub>f</sub> son el total del conjunto por ramal y M corresponde a ese mismo conjunto. q no tiene valor por defecto: debe venir del fabricante de la correa o del cálculo de la transmisión.<br>
       Con la polea del motorreductor como motriz, el ramal tenso es el que la polea enrolla: si el eje gira en sentido antihorario en la vista del esquema, el tenso es A; si gira en sentido horario, es B.</p>
       <details style="margin-top:.4rem;font-size:.8rem"><summary>M desde la potencia y la velocidad del eje de salida (opcional)</summary>
@@ -66796,12 +66818,16 @@ function renderFuerzasCorrea(container) {
 
   function recalc() {
     const modo = $('fc_modo').value;
-    const vis = { fc_M: modo !== '1', fc_Tt: modo === '1', fc_Tf: modo !== '3', fc_q: modo === '3' };
+    const m4 = modo === '4', fman = $('fc_ft').value === 'manual';
+    if (m4 && !fman) $('fc_f').value = '0,5123';
+    const vis = { fc_M: modo === '2' || modo === '3', fc_Tt: modo === '1', fc_Tf: modo === '1' || modo === '2', fc_q: modo === '3', fc_P4: m4, fc_n4: m4, fc_ft: m4, fc_f: m4 };
+    $('fc_f').readOnly = m4 && !fman; $('fc_m4nota').style.display = m4 ? '' : 'none';
     Object.entries(vis).forEach(([k, v]) => { $(k + '_f').style.display = v ? '' : 'none'; });
     const s = { dx: num('fc_dx'), dy: num('fc_dy'), D1: num('fc_D1'), D2: num('fc_D2'), modo, ramal: $('fc_ramal').value,
-      M: vis.fc_M ? num('fc_M') : NaN, Tt: vis.fc_Tt ? num('fc_Tt') : NaN, Tf: vis.fc_Tf ? num('fc_Tf') : NaN, q: vis.fc_q ? num('fc_q') : NaN };
+      M: vis.fc_M ? num('fc_M') : NaN, Tt: vis.fc_Tt ? num('fc_Tt') : NaN, Tf: vis.fc_Tf ? num('fc_Tf') : NaN, q: vis.fc_q ? num('fc_q') : NaN,
+      P: m4 ? num('fc_P4') : NaN, n: m4 ? num('fc_n4') : NaN, f: m4 ? num('fc_f') : NaN, ftipo: $('fc_ft').value };
     const r = calcFuerzasCorrea(s);
-    const mal = ['fc_dx', 'fc_dy', 'fc_D1', 'fc_D2', 'fc_M', 'fc_Tt', 'fc_Tf', 'fc_q'].filter(k => (vis[k] !== false) && malEscrito(k));
+    const mal = ['fc_dx', 'fc_dy', 'fc_D1', 'fc_D2', 'fc_M', 'fc_Tt', 'fc_Tf', 'fc_q', 'fc_P4', 'fc_n4', 'fc_f'].filter(k => (vis[k] !== false) && malEscrito(k));
     const Paux = num('fc_P'), naux = num('fc_n');
     $('fc_Maux').innerHTML = (Paux > 0 && naux > 0) ? `<b>${N(60000 * Paux / (2 * Math.PI * naux), 1)}</b>` : '—';
     window.FC_LAST = { s, r };
@@ -66826,15 +66852,19 @@ function renderFuerzasCorrea(container) {
 
     if (!r.ok) { ['fc_ten', 'fc_geo', 'fc_tab'].forEach(k => { $(k).innerHTML = '<p class="note">Sin resultado: ver el motivo en «Resultado».</p>'; }); fcPrint(s, r); fcVer(); return; }
     const modoTxt = { '1': `ΔT = T<sub>t</sub> − T<sub>f</sub>; comprobación M<sub>calc</sub> = (T<sub>t</sub> − T<sub>f</sub>)·D<sub>1</sub>/2`,
-      '2': `ΔT = 2M/D<sub>1</sub>; T<sub>t</sub> = T<sub>f</sub> + ΔT`, '3': `ΔT = 2M/D<sub>1</sub>; T<sub>f</sub> = ΔT/(q − 1); T<sub>t</sub> = q·T<sub>f</sub>` }[s.modo];
+      '2': `ΔT = 2M/D<sub>1</sub>; T<sub>t</sub> = T<sub>f</sub> + ΔT`, '3': `ΔT = 2M/D<sub>1</sub>; T<sub>f</sub> = ΔT/(q − 1); T<sub>t</sub> = q·T<sub>f</sub>`,
+      '4': `M = 60.000·P/(2π·n₂); ΔT = 2M/D<sub>1</sub>; q = e<sup>f·θ</sup>; T<sub>f</sub> = ΔT/(q − 1); T<sub>t</sub> = q·T<sub>f</sub>` }[s.modo];
+    const m4f = s.modo === '4' ? `<tr><td>M = 60.000·P/(2π·n₂), con P = ${N(s.P, 2)} kW y n₂ = ${N(s.n, 1)} rpm [N·m]</td><td class="num">${N(r.M4, 1)}</td></tr>
+      <tr><td>θ = π − 2·arcsen(|D<sub>2</sub> − D<sub>1</sub>|/(2C)) — abrace de la polea menor [rad] (°)</td><td class="num">${N(r.theta, 4)} (${N(r.theta * 180 / Math.PI, 2)}°)</td></tr>
+      <tr><td>q = e<sup>f·θ</sup>, f = ${N(s.f, 4)} — límite de deslizamiento [–]</td><td class="num">${N(r.q4, 4)}</td></tr>` : '';
     $('fc_ten').innerHTML = `<table class="results">
-      <tr><td>Operación del modo ${esc(s.modo)}</td><td>${modoTxt}</td></tr>
+      <tr><td>Operación del modo ${esc(s.modo)}</td><td>${modoTxt}</td></tr>${m4f}
       <tr><td>ΔT — tensión efectiva [kN]</td><td class="num">${N(r.dT, 3)}</td></tr>
       <tr><td>T<sub>t</sub> — ramal tenso [kN]</td><td class="num">${N(r.Tt, 3)}</td></tr>
       <tr><td>T<sub>f</sub> — ramal flojo en operación [kN]</td><td class="num">${N(r.Tf, 3)}</td></tr>
-      <tr><td>${s.modo === '1' ? 'M<sub>calc</sub> = (T<sub>t</sub> − T<sub>f</sub>)·D<sub>1</sub>/2 — torque transmitido (comprobación)' : 'M — torque ingresado'} [N·m]</td><td class="num">${N(r.Mcalc, 1)} N·m = ${N(r.Mcalc / 1000 / FC_GN, 4)} tf·m</td></tr>
+      <tr><td>${s.modo === '1' ? 'M<sub>calc</sub> = (T<sub>t</sub> − T<sub>f</sub>)·D<sub>1</sub>/2 — torque transmitido (comprobación)' : s.modo === '4' ? 'M — torque desde la placa' : 'M — torque ingresado'} [N·m]</td><td class="num">${N(r.Mcalc, 1)} N·m = ${N(r.Mcalc / 1000 / FC_GN, 4)} tf·m</td></tr>
       <tr><td>Ramal tenso seleccionado → T<sub>A</sub>, T<sub>B</sub> [kN]</td><td class="num">${esc(s.ramal)} → T<sub>A</sub> = ${N(r.TA, 3)}; T<sub>B</sub> = ${N(r.TB, 3)}</td></tr></table>
-      <p class="note">Con M en N·m y D<sub>1</sub> en mm, 2M/D<sub>1</sub> resulta directamente en kN.</p>`;
+      <p class="note">Con M en N·m y D<sub>1</sub> en mm, 2M/D<sub>1</sub> resulta directamente en kN.${s.modo === '4' ? ' <b>Modo 4: tensiones mínimas sin deslizamiento; la carga real es mayor si el montaje dejó la correa más tensa.</b>' : ''}</p>`;
     $('fc_geo').innerHTML = `<table class="results">
       <tr><td>C = √(ΔX² + ΔY²) — distancia entre centros [mm]</td><td class="num">${N(r.C, 1)}</td></tr>
       <tr><td>(D<sub>1</sub> + D<sub>2</sub>)/2 — mínimo para poleas separadas [mm]</td><td class="num">${N(r.Cmin, 1)} <span class="chip ok">CUMPLE C &gt; ${N(r.Cmin, 1)}</span></td></tr>
@@ -66853,7 +66883,7 @@ function renderFuerzasCorrea(container) {
   }
   function fcVer() {
     const filas = FC_VER.map(v => {
-      const q = calcFuerzasCorrea(Object.assign({ M: NaN, Tt: NaN, Tf: NaN, q: NaN }, v.s));
+      const q = calcFuerzasCorrea(Object.assign({ M: NaN, Tt: NaN, Tf: NaN, q: NaN, P: NaN, n: NaN, f: NaN }, v.s));
       const ok = q.ok && Math.abs(Math.round(q.Fx * 1000) / 1000 - v.Fx) < 5e-4 && Math.abs(Math.round(q.Fy * 1000) / 1000 - v.Fy) < 5e-4;
       return `<tr><td>${esc(v.nom)}</td><td class="num">${N(v.Fx, 3)} ; ${N(v.Fy, 3)}</td><td class="num">${N(q.Fx, 3)} ; ${N(q.Fy, 3)}</td><td>${ok ? '<span class="chip ok">OK</span>' : '<span class="chip bad">REVISAR</span>'}</td></tr>`;
     }).join('');
@@ -66871,12 +66901,15 @@ function renderFuerzasCorrea(container) {
       ${isFinite(s.M) ? row('M — torque en el eje de salida del reductor [N·m]', N(s.M, 1)) : ''}
       ${isFinite(s.Tt) ? row('T<sub>t</sub> — tensión ramal tenso, total del conjunto [kN]', N(s.Tt, 3)) : ''}
       ${isFinite(s.Tf) ? row('T<sub>f</sub> — tensión ramal flojo en operación, total del conjunto [kN]', N(s.Tf, 3)) : ''}
-      ${isFinite(s.q) ? row('q = T<sub>t</sub>/T<sub>f</sub> — relación de tensiones en operación [–]', N(s.q, 3)) : ''}</tbody></table>`;
+      ${isFinite(s.q) ? row('q = T<sub>t</sub>/T<sub>f</sub> — relación de tensiones en operación [–]', N(s.q, 3)) : ''}
+      ${isFinite(s.P) ? row('P — potencia de placa [kW]', N(s.P, 2)) : ''}${isFinite(s.n) ? row('n₂ — velocidad de salida del reductor [rpm]', N(s.n, 1)) : ''}
+      ${isFinite(s.f) ? row('f — coeficiente de roce efectivo [–]', N(s.f, 4) + (s.ftipo === 'v' ? ' (correa en V; Shigley Cap. 17, Gates)' : ' (valor del proyectista)')) : ''}</tbody></table>`;
     const fig = `<div style="text-align:center;margin:.4rem 0">${svgFuerzasCorrea(s, r, { id: 'fcPrintFig' })}</div>`;
     let res;
     if (!r.ok) res = `<div class="xlsx-section">Resultado</div><table class="xlsx-table"><tbody>${tr('Sin resultado', esc([...(r.falta.length ? ['falta ' + r.falta.join(', ')] : []), ...r.invalido].join('; ')))}</tbody></table>`;
     else {
       res = `<div class="xlsx-section">Tensiones por ramal</div><table class="xlsx-table"><tbody>
+        ${s.modo === '4' ? tr('M = 60.000·P/(2π·n₂) [N·m]', N(r.M4, 1)) + tr('θ polea menor [rad]', N(r.theta, 4) + ' (' + N(r.theta * 180 / Math.PI, 2) + '°)') + tr('q = e<sup>f·θ</sup> (límite de deslizamiento, Euler-Eytelwein)', N(r.q4, 4)) : ''}
         ${tr('ΔT [kN]', N(r.dT, 3))}${tr('T<sub>t</sub> [kN]', N(r.Tt, 3))}${tr('T<sub>f</sub> [kN]', N(r.Tf, 3))}
         ${tr(s.modo === '1' ? 'M<sub>calc</sub> = (T<sub>t</sub> − T<sub>f</sub>)·D<sub>1</sub>/2 [N·m]' : 'M [N·m]', N(r.Mcalc, 1))}
         ${tr('T<sub>A</sub> ; T<sub>B</sub> [kN]', N(r.TA, 3) + ' ; ' + N(r.TB, 3))}</tbody></table>
@@ -66889,7 +66922,8 @@ function renderFuerzasCorrea(container) {
         ${tr('Ramal B: T<sub>B</sub>·b<sub>x</sub> ; T<sub>B</sub>·b<sub>y</sub>', N(r.FBx, 3) + ' ; ' + N(r.FBy, 3))}
         ${tr('<b>F<sub>x</sub> sobre el eje del motorreductor</b>', `<b>${N(r.Fx, 3)} kN = ${N(r.Fx / FC_GN, 3)} tf</b>`)}
         ${tr('<b>F<sub>y</sub> sobre el eje del motorreductor</b>', `<b>${N(r.Fy, 3)} kN = ${N(r.Fy / FC_GN, 3)} tf</b>`)}
-        ${tr('|F| ; ángulo desde +X', `${N(r.R, 3)} kN = ${N(r.R / FC_GN, 3)} tf ; ${N(r.th, 2)}°`)}</tbody></table>`;
+        ${tr('|F| ; ángulo desde +X', `${N(r.R, 3)} kN = ${N(r.R / FC_GN, 3)} tf ; ${N(r.th, 2)}°`)}</tbody></table>
+        ${s.modo === '4' ? '<p style="font-size:8pt">Modo 4: tensiones mínimas para transmitir la potencia sin deslizar (Shigley, Cap. 17); si la tensión de montaje es mayor, la carga sobre el eje es mayor.</p>' : ''}`;
     }
     const conv = `<div class="xlsx-section">Convención</div><table class="xlsx-table"><tbody>${tr('Ejes y ramales', 'Origen O<sub>1</sub> (eje del motorreductor); +X a la derecha, +Y hacia arriba; ramal A a la izquierda de O<sub>1</sub>→O<sub>2</sub>, B a la derecha. Ramales rectos de correa abierta con sen β = (D<sub>2</sub> − D<sub>1</sub>)/(2C).')}</tbody></table>`;
     xlsxSetPrintSheets(datos, fig + res + conv, fig + res);
