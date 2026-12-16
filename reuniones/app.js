@@ -22,7 +22,7 @@ const leer = id => q('reuniones', 'readonly', s => s.get(id)), guardar = r => q(
 const borrarRango = (st, id) => q(st, 'readwrite', s => s.delete(rango(id)));
 async function audioDe(r) { const t = await q('trozos', 'readonly', s => s.getAll(rango(r.id))); return t.length ? new Blob(t.map(x => x.buf), {type: r.mime}) : null; }
 const minutaVacia = () => ({resumen: '', temas: [], acuerdos: [], compromisos: [], pendientes: []});
-const nueva = o => Object.assign({id: crypto.randomUUID(), cliente: '', proyecto: '', nombre: '', lugar: '', participantes: [], tipo: 'presencial', inicio: new Date().toISOString(), dur: 0, mime: 'audio/webm', estado: 'lista', aviso: null, marcas: [], segs: [], trans: {hasta: 0, completa: false}, minuta: minutaVacia(), aprobada: null}, o);
+const nueva = o => Object.assign({id: crypto.randomUUID(), cliente: '', proyecto: '', nombre: '', lugar: '', participantes: [], tipo: 'presencial', inicio: new Date().toISOString(), dur: 0, mime: 'audio/webm', estado: 'lista', aviso: null, marcas: [], cortes: [], segs: [], trans: {hasta: 0, completa: false}, minuta: minutaVacia(), aprobada: null}, o);
 const partir = t => t.split(/[,;\n]/).map(x => x.trim()).filter(Boolean);
 function bajar(blob, nombre) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4); }
 const nomArch = r => ['MINUTA', limpio(r.cliente), limpio(r.nombre), local(new Date(r.inicio)).slice(0, 10)].filter(Boolean).join('_');
@@ -40,7 +40,8 @@ $$('[data-ir]').forEach(b => b.onclick = () => ir(b.dataset.ir));
 const distintos = a => [...new Set(a.filter(Boolean))].sort((x, y) => x.localeCompare(y, 'es'));
 
 /* ---------- nueva reunión ---------- */
-const puedeOnline = !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) && !/iPhone|iPad|Android/i.test(navigator.userAgent);
+const movil = /iPhone|iPad|Android/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1), apple = movil && !/Android/i.test(navigator.userAgent);
+const puedeOnline = !movil && !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 async function vNueva() {
   const T = await todas();
   $('#main').innerHTML = `<form class="card" id="fn"><h2>Nueva reunión</h2>
@@ -52,8 +53,8 @@ async function vNueva() {
   <datalist id="lc">${distintos(T.map(r => r.cliente)).map(c => `<option value="${esc(c)}">`).join('')}</datalist><datalist id="lp">${distintos(T.map(r => r.proyecto)).map(c => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="nota" id="ayuda"></div>
   <label class="chk"><input type="checkbox" name="aviso"> Avisé a los participantes que la reunión se graba</label>
-  <div class="fila" style="margin-top:16px"><button class="btn rojo">Comenzar a grabar</button><button type="button" class="btn" id="subir">Usar un audio ya grabado</button><input type="file" id="arch" accept="audio/*,video/mp4,video/webm,.m4a,.mp3,.wav" hidden></div></form>`;
-  const f = $('#fn'), ay = () => $('#ayuda').textContent = f.tipo.value === 'online' ? 'Al comenzar, el navegador pedirá qué compartir. Meet, Teams o Zoom en el navegador: elija la pestaña de la reunión. Teams o Zoom como programa: elija «Toda la pantalla». En ambos casos active «Compartir audio». La imagen no se graba.' : 'Deje el equipo al centro de la mesa. En iPhone o iPad, mantenga la app abierta y la pantalla encendida: si la bloquea, la grabación se detiene.';
+  ${movil ? `<div class="aviso"><b>Desde el celular, grabe con ${apple ? "Notas de Voz" : "la grabadora del teléfono"}</b><br>Sigue grabando con la pantalla bloqueada; esta página puede cortarse. Al terminar${apple ? ", en Notas de Voz elija Compartir → Guardar en Archivos" : ", guarde el audio en el teléfono"} y tráigalo aquí con «Usar un audio ya grabado».</div>` : ""}<div class="fila" style="margin-top:16px">${movil ? `<button type="button" class="btn pri" id="subir">Usar un audio ya grabado</button><button class="btn">Grabar aquí (reunión corta)</button>` : `<button class="btn rojo">Comenzar a grabar</button><button type="button" class="btn" id="subir">Usar un audio ya grabado</button>`}<input type="file" id="arch" accept="audio/*,video/mp4,video/webm,.m4a,.mp3,.wav" hidden></div></form>`;
+  const f = $('#fn'), ay = () => $('#ayuda').textContent = f.tipo.value === 'online' ? 'Al comenzar, el navegador pedirá qué compartir. Meet, Teams o Zoom en el navegador: elija la pestaña de la reunión. Teams o Zoom como programa: elija «Toda la pantalla». En ambos casos active «Compartir audio». La imagen no se graba.' : 'Deje el equipo al centro de la mesa. En iPhone o iPad, mantenga la app abierta y la pantalla encendida: si la bloquea o cambia de app, la grabación puede cortarse.';
   f.onchange = ay; ay();
   const datos = () => ({cliente: f.cliente.value.trim(), nombre: f.nombre.value.trim(), proyecto: f.proyecto.value.trim(), lugar: f.lugar.value.trim(), participantes: partir(f.participantes.value), tipo: f.tipo.value, aviso: f.aviso.checked ? new Date().toISOString() : null});
   f.onsubmit = e => { e.preventDefault(); grabar(nueva(datos())); };
@@ -83,7 +84,7 @@ async function grabar(r) {
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find(m => MediaRecorder.isTypeSupported(m)) || '';
     const mr = new MediaRecorder(salida, {...(mime && {mimeType: mime}), audioBitsPerSecond: on ? 48000 : 32000});
     r.mime = mr.mimeType || mime; r.estado = 'grabando'; r.inicio = new Date().toISOString(); await guardar(r);
-    G = {r, mr, ctx, c16: null, an, an2, soltar, n: 0, p: 0, base: 0, t0: performance.now(), pausa: false, cola: Promise.resolve(), falla: false};
+    G = {r, mr, ctx, c16: null, an, an2, soltar, n: 0, p: 0, base: 0, t0: performance.now(), pausa: false, cola: Promise.resolve(), falla: false, muestras: 0, mudo: 0};
     const enc = f => { G.cola = G.cola.then(f).catch(e => { if (!G.falla) { G.falla = true; $('#galerta').innerHTML = `<div class="aviso">No se está guardando el audio (${esc(e.message)}). Libere espacio en el equipo y termine la grabación.</div>`; } }); };
     const g = G;
     mr.ondataavailable = e => { if (e.data.size) { const n = g.n++; enc(async () => { const buf = await e.data.arrayBuffer(); await q('trozos', 'readwrite', s => s.put({id: r.id, n, buf})); r.dur = tiempo(g); if (n % 6 === 0) await guardar(r); }); } };
@@ -91,7 +92,7 @@ async function grabar(r) {
       c16 = new AudioContext({sampleRate: 16000}); await c16.audioWorklet.addModule('captura.js'); const w = new AudioWorkletNode(c16, 'captura', {numberOfInputs: 2, numberOfOutputs: 1});
       c16.createMediaStreamSource(mic).connect(w, 0, 0); if (on) c16.createMediaStreamSource(new MediaStream(pan.getAudioTracks())).connect(w, 0, 1);
       const z = c16.createGain(); z.gain.value = 0; w.connect(z).connect(c16.destination); await c16.resume(); G.w = w; G.c16 = c16;
-      w.port.onmessage = e => { if (e.data.fin) return g.finPcm && g.finPcm(); const n = g.p++, d = e.data; enc(() => q('pcm', 'readwrite', s => s.put({id: r.id, n, ...d}))); };
+      w.port.onmessage = e => { if (e.data.fin) return g.finPcm && g.finPcm(); const n = g.p++, d = e.data; g.muestras += d.pcm.length; vigilar(g, d); enc(() => q('pcm', 'readwrite', s => s.put({id: r.id, n, ...d}))); };
     } catch (_) { if (c16) c16.close(); c16 = null; G.w = null; }
     mr.start(5000); G.t0 = performance.now();
     if (on) pan.getAudioTracks()[0].onended = () => { if (G) $('#galerta').innerHTML = '<div class="aviso">Se dejó de compartir el audio de la reunión. Ahora solo se graba su micrófono. Para recuperarlo, termine y comience otra grabación.</div>'; };
@@ -99,6 +100,12 @@ async function grabar(r) {
     navigator.storage && navigator.storage.persist && navigator.storage.persist(); bloqueo(); pantallaGrab();
   } catch (e) { soltar(); G = null; if (r.estado === 'grabando') await q('reuniones', 'readwrite', s => s.delete(r.id));
     toast(e.name === 'NotAllowedError' ? 'El navegador no dio permiso para usar el micrófono o compartir el audio.' : e.name === 'NotFoundError' ? 'No se encontró un micrófono en este equipo.' : 'No se pudo grabar: ' + e.message); }
+}
+/* continuidad: compara el reloj con el audio realmente recibido, y avisa si falta o si el micrófono entrega silencio absoluto */
+const alerta = t => { const e = $('#galerta'); if (e) e.innerHTML = `<div class="aviso" role="alert">${t}</div>`; navigator.vibrate && navigator.vibrate([300, 150, 300]); };
+function vigilar(g, d) {
+  if (!g.pausa) { const falta = tiempo(g) - g.muestras / 16000; if (falta > 3) { const t = g.muestras / 16000 - d.pcm.length / 16000; g.base -= falta; g.r.cortes.push({t, s: Math.round(falta)}); alerta(`La grabación se interrumpió unos ${Math.round(falta)} s cerca de ${hms(t)}. Ya se reanudó. Mantenga esta pantalla abierta.`); } }
+  if (d.em.every(x => x === 0)) { if (++g.mudo === 1) { g.r.cortes.push({t: g.muestras / 16000 - d.pcm.length / 16000, s: 0}); alerta('El micrófono no está entregando sonido. Revise que no esté silenciado ni ocupado por otra aplicación.'); } } else g.mudo = 0;
 }
 const tiempo = g => g.base + (g.pausa ? 0 : (performance.now() - g.t0) / 1000);
 let wl; async function bloqueo() { try { wl = await navigator.wakeLock.request('screen'); } catch (_) {} }
@@ -146,7 +153,7 @@ async function vDet() {
   const a = await audioDe(r); if (a) urlAudio = URL.createObjectURL(a);
   $('#main').innerHTML = `<div class="card"><h2>${esc(r.nombre)}</h2><div class="campos"><label>Cliente<input data-c="cliente" value="${esc(r.cliente)}"></label><label>Nombre<input data-c="nombre" value="${esc(r.nombre)}"></label><label>Proyecto<input data-c="proyecto" value="${esc(r.proyecto)}"></label><label>Lugar o plataforma<input data-c="lugar" value="${esc(r.lugar)}"></label><label>Fecha y hora<input type="datetime-local" id="dfe" value="${local(new Date(r.inicio))}"></label></div>
   <label style="margin-top:12px">Participantes, separados por coma<textarea id="dpa" rows="2">${esc(r.participantes.join(', '))}</textarea></label>
-  <div class="nota">Duración ${hms(r.dur)}. ${r.tipo === 'archivo' ? 'Audio importado.' : r.aviso ? 'Aviso de grabación registrado el ' + fecha(r.aviso, 1) + '.' : 'Sin registro de aviso de grabación.'}</div></div>
+  <div class="nota">Duración ${hms(r.dur)}. ${r.tipo === 'archivo' ? 'Audio importado.' : r.aviso ? 'Aviso de grabación registrado el ' + fecha(r.aviso, 1) + '.' : 'Sin registro de aviso de grabación.'}</div>${(r.cortes || []).length ? `<div class="aviso">Interrupciones en la grabación: ${r.cortes.map(c => hms(c.t) + (c.s ? ` (faltan unos ${c.s} s)` : ' (micrófono sin sonido)')).join(' · ')}</div>` : ''}</div>
   ${a ? `<div id="rep"><audio controls src="${urlAudio}"></audio>${r.marcas.length ? `<div class="nota" style="margin:6px 0 0">Marcas: ${r.marcas.map(m => `<button class="min" data-t="${m.t}">${hms(m.t)}</button>`).join(' · ')}</div>` : ''}</div>` : '<div class="aviso">El audio de esta reunión ya fue eliminado.</div>'}
   <div class="card" id="min"></div><div class="card" id="tra"></div>
   <div class="card"><h2>Archivo</h2><div class="fila">${a ? '<button class="btn" id="da">Descargar audio</button><button class="btn" id="dp">Llevar a otro equipo</button><button class="btn peligro" id="ea">Eliminar solo el audio</button>' : ''}<button class="btn peligro" id="er">Eliminar reunión</button></div></div>`;
