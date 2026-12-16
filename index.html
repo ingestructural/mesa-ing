@@ -52937,7 +52937,7 @@ const mcmSlug = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').re
 let archLib = null;
 function archCargar() {
   if (window.INGArchivo) return Promise.resolve(window.INGArchivo);
-  if (!archLib) archLib = new Promise((ok, ko) => { const s = document.createElement('script'); s.src = 'archivo/archivo-api.js?v=5';
+  if (!archLib) archLib = new Promise((ok, ko) => { const s = document.createElement('script'); s.src = 'archivo/archivo-api.js?v=6';
     s.onload = () => window.INGArchivo ? ok(window.INGArchivo) : ko(new Error('módulo no disponible')); s.onerror = () => { archLib = null; s.remove(); ko(new Error('sin conexión')); }; document.head.appendChild(s); });
   return archLib;
 }
@@ -53457,6 +53457,61 @@ const INF_MIME = {pdf:'application/pdf', docx:'application/vnd.openxmlformats-of
 const INF_DESC = {pdf:'Documento PDF', docx:'Documento Word', xlsx:'Planilla Excel', dxf:'Dibujo DXF', csv:'Tabla CSV'};
 const INF_ORDEN_EXT = ['pdf', 'docx', 'xlsx', 'dxf', 'csv'];
 
+/* Listas «Por firmar» y «Firmados» (ING, 2026-12-16). Los informes hechos en un chat entran a Archivo ING por la Bandeja
+   con origen=chat en su ficha; aquí se ven y se firman sin abrirlos en la planilla. El PDF firmado reemplaza al mismo
+   documento en Archivo ING (POWER), así que sirve desde cualquier equipo. No hay copias: la lista se lee de Archivo ING. */
+function infPorFirmar(d) { return d.origen === 'chat' && !d.firmado && !d.sinFirma; }
+async function infFirmasPanel(panel, box) {
+  let A, L = [], ocupado = false, verTodos = false, abierto = false;
+  const vivo = () => document.body.contains(box), msg = (t) => { const m = box.querySelector('.inf-firMsg'); if (m) m.textContent = t || ''; };
+  const b = (acc, i, t, pri, tit) => `<button type="button" class="btn-add" data-fa="${acc}" data-fi="${i}" title="${esc(tit || '')}" style="margin-top:0${pri ? ';background:var(--accent, #0060C1);color:#fff;border-style:solid;font-weight:700' : ''}">${t}</button>`;
+  const fila = (d, firmado) => { const i = L.indexOf(d);
+    return `<div style="display:flex;gap:.5rem .8rem;flex-wrap:wrap;align-items:center;padding:.5rem 0;border-top:1px solid var(--line, #ddd)"><div style="flex:1 1 280px;min-width:0;overflow-wrap:anywhere"><b>${esc(d.titulo || d.archivo)}</b><br><span style="color:var(--ink-muted)">${esc([d.codigo, d.mandante, d.rev && 'Rev. ' + d.rev, d.fecha].filter(Boolean).join(' · '))}</span></div>`
+      + `<div style="display:flex;gap:.4rem;flex-wrap:wrap">${b('ver', i, 'Ver')}${firmado ? '' : b('firmar', i, '✍ Firmar', true, 'Pone su firma sobre el nombre del pie de firma y guarda el PDF firmado en Archivo ING')}${b('bajar', i, '⬇ PDF')}${firmado ? '' : b('no', i, 'No requiere firma', false, 'Lo saca de esta lista; sigue en Archivo ING')}</div></div>`; };
+  const pintar = () => {
+    if (!vivo()) return;
+    const P = L.filter(infPorFirmar), F = L.filter(d => d.firmado).sort((x, y) => String(y.firmado).localeCompare(String(x.firmado)));
+    panel.style.display = P.length || F.length ? '' : 'none';
+    box.innerHTML = `<div class="inf-firMsg" role="status" aria-live="polite" style="color:#b54708"></div><div style="font-weight:700;margin:.2rem 0 .4rem">Por firmar (${P.length})</div>`
+      + (P.length ? P.map(d => fila(d, false)).join('') : '<div style="color:var(--ink-muted)">No hay informes pendientes de firma.</div>')
+      + (F.length ? `<details class="inf-firDet"${abierto ? ' open' : ''} style="margin-top:.8rem"><summary style="cursor:pointer;font-weight:700">Firmados (${F.length})</summary>${(verTodos ? F : F.slice(0, 10)).map(d => fila(d, true)).join('')}${!verTodos && F.length > 10 ? `<button type="button" class="btn-add" data-fa="todos">Ver todos</button>` : ''}</details>` : '');
+    const det = box.querySelector('.inf-firDet'); if (det) det.ontoggle = () => { abierto = det.open; };
+  };
+  const leer = async () => {
+    if (ocupado || !vivo()) return;
+    try { A = await archCargar(); } catch (e) { return; }   // sin conexión: la planilla sigue igual
+    if (!A.conectado) { if (box.querySelector('.inf-firPass')) return; panel.style.display = '';
+      box.innerHTML = `<div class="inf-firMsg" role="status" style="color:#b42318"></div><form class="inf-firLog" style="display:flex;gap:.4rem;flex-wrap:wrap;align-items:center"><span style="flex-basis:100%">Para ver y firmar sus informes, inicie sesión con su cuenta de POWER.</span><input type="email" class="inf-firMail" data-noupper autocomplete="username" placeholder="correo" aria-label="Correo" style="width:14rem;text-align:left"><input type="password" class="inf-firPass" data-noupper autocomplete="current-password" placeholder="clave" aria-label="Clave" style="width:10rem;text-align:left"><button class="btn-add" style="margin-top:0">Entrar</button></form>`;
+      box.querySelector('form').onsubmit = e => { e.preventDefault(); A.login(box.querySelector('.inf-firMail').value.trim(), box.querySelector('.inf-firPass').value).then(() => { box.innerHTML = ''; leer(); }).catch(er => msg('No se pudo iniciar sesión: ' + ((er && er.message) || er))); };
+      return; }
+    try { const N = (await A.listar(['informes_pdf'])).filter(d => /\.pdf$/i.test(d.archivo || '')); if (ocupado) return; L = N; pintar(); }
+    catch (e) { if (e && e.code === 'auth') { if (!A.conectado) leer(); } }
+  };
+  box.addEventListener('click', async e => {
+    const x = e.target.closest('[data-fa]'); if (!x || ocupado) return; const acc = x.dataset.fa, d = L[+x.dataset.fi], t0 = x.textContent;
+    if (acc === 'todos') { verTodos = abierto = true; return pintar(); }
+    ocupado = true; x.disabled = true; x.textContent = '⏳'; msg('');
+    let aviso = '';
+    try {
+      if (acc === 'no') { Object.assign(d, await A.editarMeta(d.col, d.id, {sinFirma:true})); fsToast('Sacado de «Por firmar». Sigue en Archivo ING.'); }
+      else {
+        if (acc === 'firmar' && !(FIRMA_ING_IMG && FIRMA_ING_IMG.png) && !(await firmaIngTraer())) throw new Error('no hay firma guardada en su cuenta de POWER. Cárguela una vez en el Cotizador');
+        const blob = await A.obtener(d.col, d.id, 'application/pdf');
+        if (acc === 'ver') mcmVerPdf(blob, d.archivo);
+        else if (acc === 'bajar') await mcmGuardarArchivo(d.archivo, blob, 'application/pdf', 'Documento PDF', '.pdf');
+        else { const r = await infFirmarPdf(blob);
+          if (!r.blob && !r.ya) aviso = r.motivo + ' Para elegir el lugar con un clic, fírmelo en Archivo ING.';
+          else { const f = new Date().toISOString(); Object.assign(d, r.blob ? await A.reemplazar(d.col, d.id, r.blob, {firmado:f}) : await A.editarMeta(d.col, d.id, {firmado:f}));
+            abierto = true; fsToast('Informe firmado y guardado en Archivo ING.'); if (r.blob) mcmVerPdf(r.blob, d.archivo); } }
+      }
+    } catch (er) { aviso = 'No se pudo completar: ' + ((er && er.message) || er); }
+    ocupado = false; if (!vivo()) return; x.disabled = false; x.textContent = t0; pintar(); msg(aviso);
+  });
+  await leer();
+  // lo que llega desde el chat aparece solo
+  const t = setInterval(() => { if (!vivo()) return clearInterval(t); if (document.visibilityState === 'visible') leer(); }, 60000);
+}
+
 function renderInformes(container, interno) {
   let I = infLoad(), PROY = null, A = null, archivo = null, ACT = infActLoad();
   // sin memoria de cálculo: se ocultan Rediseño, Ver memoria PDF, Imprimir y Revisión y firma de la barra superior
@@ -53528,6 +53583,7 @@ function renderInformes(container, interno) {
       </div>
     </div>
     <div id="inf_aviso" style="display:none;margin:-.3rem 0 1rem;padding:.6rem .8rem;border:1px solid #f59e0b;background:#fffbeb;color:#78350f;border-radius:6px;font-size:.87rem;line-height:1.45"></div>
+    <div class="panel" id="inf_firPanel" style="display:none"><h3>Informes para firmar</h3><div id="inf_fir" style="max-width:820px;font-size:.88rem"></div></div>
     <div class="panel" id="inf_docsPanel" style="display:none">
       <h3>Informe elaborado</h3>
       <div id="inf_docs" style="max-width:720px;font-size:.86rem"></div>
@@ -53591,6 +53647,7 @@ function renderInformes(container, interno) {
       </details>
     </div>`;
   const $q = s => container.querySelector(s);
+  infFirmasPanel($q('#inf_firPanel'), $q('#inf_fir'));
   const pintarCab = () => {
     const n = nomInf(); $q('#inf_h1').textContent = n ? 'Informe: ' + n : 'Informes';
     const v = FS_ARCHIVO.informes; $q('.inf-archivo').textContent = v ? v.nombre : 'sin guardar';
