@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Firmar PDF — ING</title>
+<meta name="apple-mobile-web-app-title" content="Firmar ING">
+<meta name="theme-color" content="#1F3864">
+<link rel="apple-touch-icon" href="../archivo/pdfs-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="../archivo/pdfs-192.png">
+<style>
+:root{--azul:#1F3864;--fondo:#F1F3F6;--txt:#1d2433;--sub:#5b6577;--borde:#d9dee7;--warn:#b42318}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;font:15px/1.4 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;background:var(--fondo);color:var(--txt)}
+header{background:var(--azul);color:#fff;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header h1{font-size:19px;margin:0;flex:1}header a,header button{color:#fff;background:none;border:1px solid #8c9bb8;border-radius:6px;padding:6px 10px;font:inherit;font-size:13px;text-decoration:none;cursor:pointer}
+main{max-width:980px;margin:0 auto;padding:16px}
+.card{background:#fff;border:1px solid var(--borde);border-radius:8px;padding:16px}
+#soltar{display:block;border:2px dashed #9fb0cc;border-radius:8px;background:#fff;padding:44px 16px;text-align:center;cursor:pointer;color:var(--sub)}
+#soltar b{display:block;color:var(--azul);font-size:18px;margin-bottom:4px}#soltar.on{background:#eef3fb;border-color:var(--azul)}
+#soltar:focus-within{outline:3px solid #9fb0cc}
+#arch{position:absolute;opacity:0;width:1px;height:1px}
+.btn{font:inherit;background:#fff;border:1px solid var(--borde);border-radius:6px;padding:8px 12px;color:var(--txt);cursor:pointer}.btn.pri{background:var(--azul);border-color:var(--azul);color:#fff}.btn:disabled{opacity:.5;cursor:default}
+#barra{position:sticky;top:0;z-index:5;display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#eef3fb;border:1px solid #c9d6ee;border-radius:6px;padding:8px 10px;margin:0 0 10px}
+#barra span{flex:1 1 240px;color:var(--azul)}
+#nom{font-weight:600;margin:0 0 8px;overflow-wrap:anywhere}
+.pg{position:relative;margin:0 auto 12px;max-width:816px;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.2);overflow:hidden}.pg canvas{display:block;width:100%;height:auto}
+.poner .pg{cursor:crosshair}.fant{position:absolute;pointer-events:none;opacity:.65;left:-999px}
+#login{max-width:420px;margin:24px auto}#login h2{margin:0 0 6px;font-size:18px;color:var(--azul)}label{display:block;font-size:13px;color:var(--sub);margin:10px 0}input{font:inherit;width:100%;padding:8px;border:1px solid var(--borde);border-radius:6px}
+#msg{color:var(--warn);min-height:1.4em;margin:8px 0}
+</style>
+</head>
+<body>
+<header><h1>Firmar PDF</h1><a href="../archivo/">Archivo ING</a><button id="salir" hidden>Salir</button></header>
+<main>
+  <form id="login" class="card" hidden>
+    <h2>Cuenta de POWER</h2>
+    <div>La firma se lee de su cuenta. Es la misma del Cotizador y la Mesa.</div>
+    <label>Correo<input id="lEmail" type="email" autocomplete="username" required></label>
+    <label>Contraseña<input id="lPass" type="password" autocomplete="current-password" required></label>
+    <button class="btn pri" id="lOk">Entrar</button>
+  </form>
+  <div id="app" hidden>
+    <label id="soltar" for="arch"><b>Suelte aquí el PDF o haga clic para elegirlo</b>Informes, memorias, cartas o cualquier PDF. El archivo no sale de este equipo salvo que lo guarde en Archivo ING.<input id="arch" type="file" accept="application/pdf,.pdf"></label>
+  </div>
+  <div id="msg" role="status" aria-live="polite"></div>
+  <div id="trab" hidden><div id="nom"></div><div id="barra"></div><div id="hojas"></div></div>
+</main>
+<script src="../norma/ing-norma.js"></script>
+<script src="../archivo/archivo-api.js"></script>
+<script>
+/* Firmar PDF (ING, 16-12-2026): firma cualquier PDF, también los elaborados en un chat, sin pasar por otra app.
+   Misma imagen, tamaño y posición que Archivo, Mesa y Cotizador (POWER, cotizador_config/firma). */
+const $ = id => document.getElementById(id), A = window.INGArchivo, esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const MARCA = '/FirmaING', GEO = {alto: 4.7, top: -3.05}, MAXW = 7.5, CM = 72 / 2.54;
+let F = null, E = null, turno = 0;   // F: firma; E: {nombre, buf, firmado}
+const msg = t => { $('msg').textContent = t || ''; };
+const libs = {};
+function cargar(src, glob) { return libs[src] = libs[src] || new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = () => window[glob] ? ok(window[glob]) : ko(new Error('librería no disponible'));
+  s.onerror = () => { delete libs[src]; s.remove(); ko(new Error('no se pudo cargar una librería (¿sin conexión?)')); }; document.head.appendChild(s); }); }
+async function pdfjs() { const l = await cargar('../archivo/pdfjs.min.js', 'pdfjsLib'); l.GlobalWorkerOptions.workerSrc = '../archivo/pdfjs.worker.min.js'; return l; }
+function login(m) { $('login').hidden = false; $('app').hidden = true; $('trab').hidden = true; $('salir').hidden = true; msg(m && m !== 'Sin sesión' ? m : ''); }
+function inicio() { $('login').hidden = true; $('app').hidden = false; $('salir').hidden = false; msg(''); }
+async function firma() {
+  if (F) return F;
+  let f = null;
+  try { f = await A.configLeer('firma'); } catch (e) { if (e.code === 'auth') throw e;
+    try { f = JSON.parse(localStorage.getItem('mesa_firma') || 'null'); } catch (_) {} if (!f) throw e; }   // sin red: la copia que guarda la Mesa en este navegador
+  if (!f || !f.png) throw new Error('No hay firma guardada en su cuenta de POWER. Cárguela una vez en el Cotizador (Alt+clic en «Firmar»).');
+  return F = f;
+}
+function pts() { const u = F.ubic || {}, q = Object.assign({dx: 0, dy: 0, k: 1}, u.mesa || u.otros || {}), r = F.w / F.h; let h = GEO.alto * q.k, w = h * r; if (w > MAXW * q.k) { w = MAXW * q.k; h = w / r; } return {w: w * CM, h: h * CM, dy: q.dy}; }
+function contiene(buf, t) { const u = new Uint8Array(buf), m = [...t].map(c => c.charCodeAt(0)); o: for (let i = u.length - m.length; i >= 0; i--) { for (let j = 0; j < m.length; j++) if (u[i + j] !== m[j]) continue o; return true; } return false; }
+/* línea que contiene SOLO el nombre (pie de firma), desde la última hoja */
+async function buscar(buf) {
+  const pdf = await (await pdfjs()).getDocument({data: new Uint8Array(buf.slice(0))}).promise, RX = /^(j\.?\s*)?germ[aá]n\s+aguilera(\s+hafner)?$/i;
+  for (let p = pdf.numPages; p >= 1; p--) {
+    const tc = await (await pdf.getPage(p)).getTextContent(), L = [];
+    tc.items.forEach(it => { if (!String(it.str || '').trim()) return; const t = it.transform, fs = Math.hypot(t[2], t[3]) || 11; let l = L.find(x => Math.abs(x.y - t[5]) < fs * 0.4); if (!l) L.push(l = {y: t[5], fs, its: []}); l.its.push(it); });
+    L.forEach(l => { l.its.sort((a, b) => a.transform[4] - b.transform[4]); l.txt = l.its.map(x => x.str).join(' ').replace(/\s+/g, ' ').trim(); l.x0 = Math.min(...l.its.map(x => x.transform[4])); l.x1 = Math.max(...l.its.map(x => x.transform[4] + (x.width || 0))); });
+    const c = L.filter(l => RX.test(l.txt)).sort((a, b) => a.y - b.y)[0];
+    if (c) return {p: p - 1, cx: (c.x0 + c.x1) / 2, top: c.y + c.fs * 0.8};
+  }
+  return null;
+}
+async function estampar(pos) {
+  const PL = await cargar('../archivo/pdf-lib.min.js', 'PDFLib'), doc = await PL.PDFDocument.load(E.buf.slice(0)), z = pts();
+  doc.getPage(pos.p).drawImage(await doc.embedPng(F.png), {x: pos.x, y: pos.y, width: z.w, height: z.h});
+  doc.getInfoDict().set(PL.PDFName.of(MARCA.slice(1)), PL.PDFName.of('Firmar')); doc.setModificationDate(new Date());
+  return new Blob([await doc.save({useObjectStreams: false})], {type: 'application/pdf'});
+}
+async function dibujar(data) {
+  const n = ++turno, pdf = await (await pdfjs()).getDocument({data: new Uint8Array(data)}).promise; if (n !== turno) return false;
+  const box = $('hojas'); box.innerHTML = ''; box.classList.remove('poner');
+  for (let i = 1; i <= pdf.numPages; i++) { const pg = await pdf.getPage(i), vp = pg.getViewport({scale: 1.6}), w = document.createElement('div'), c = document.createElement('canvas'); if (n !== turno) return false;
+    w.className = 'pg'; w._vp = vp; w._n = i - 1; c.width = vp.width; c.height = vp.height; w.appendChild(c); box.appendChild(w); await pg.render({canvasContext: c.getContext('2d'), viewport: vp}).promise; }
+  return n === turno;
+}
+function barra(t, bs) { const b = $('barra'); b.innerHTML = '<span>' + esc(t) + '</span>'; bs.forEach(([tx, fn, pri]) => { const x = document.createElement('button'); x.type = 'button'; x.className = 'btn' + (pri ? ' pri' : ''); x.textContent = tx; x.onclick = () => fn(x); b.appendChild(x); }); }
+const otro = ['Otro PDF', () => { turno++; E = null; $('trab').hidden = true; $('app').hidden = false; msg(''); }];
+async function poner(t) {
+  barra('Cargando hojas…', [otro]); if (!await dibujar(E.buf.slice(0))) return;
+  barra(t, [otro]); const box = $('hojas'), z = pts(); box.classList.add('poner');
+  box.querySelectorAll('.pg').forEach(w => {
+    const im = document.createElement('img'); im.className = 'fant'; im.src = F.png; im.alt = ''; w.appendChild(im);
+    w.onpointermove = ev => { const r = w.getBoundingClientRect(), s = r.width / (w._vp.width / w._vp.scale); im.style.width = z.w * s + 'px'; im.style.height = z.h * s + 'px'; im.style.left = ev.clientX - r.left - z.w * s / 2 + 'px'; im.style.top = ev.clientY - r.top - z.h * s / 2 + 'px'; };
+    w.onpointerleave = () => { im.style.left = '-999px'; };
+    w.onclick = ev => { const r = w.getBoundingClientRect(), c = w.querySelector('canvas'), [x, y] = w._vp.convertToPdfPoint((ev.clientX - r.left) * c.width / r.width, (ev.clientY - r.top) * c.height / r.height); firmar({p: w._n, x: x - z.w / 2, y: y - z.h / 2}); };
+  });
+}
+async function firmar(pos) {
+  barra('Firmando…', []);
+  try {
+    E.firmado = await estampar(pos); if (!await dibujar(await E.firmado.arrayBuffer())) return;
+    const hoja = $('hojas').children[pos.p];   // deja la firma a la vista, bajo la barra
+    if (hoja) { const r = hoja.getBoundingClientRect(), hp = hoja._vp.height / hoja._vp.scale; scrollTo(0, scrollY + r.top + r.height * (1 - (pos.y + pts().h) / hp) - 140); }
+    barra('Vista con la firma. Revise y descargue.', [['Descargar firmado', bajar, true], ['Guardar en Archivo ING', archivar], ['Mover firma', () => poner('Haga clic en la hoja donde va la firma.')], otro]);
+  } catch (e) { barra('No se pudo firmar: ' + (/encrypt/i.test(e.message) ? 'el PDF está protegido.' : e.message), [otro]); }
+}
+const nomF = () => E.nombre.replace(/\.pdf$/i, '') + '_firmado.pdf';
+function bajar() { const u = URL.createObjectURL(E.firmado), a = document.createElement('a'); a.href = u; a.download = nomF(); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); }
+async function archivar(b) {
+  b.disabled = true; b.textContent = 'Guardando…';
+  const base = E.nombre.replace(/\.pdf$/i, ''), cod = (base.match(/^[A-Za-z]{2,4}-\d{2}-\d{3}-\d{2}/) || [''])[0].toUpperCase(), rev = (base.match(/_Rev\.?\s*([0-9A-Z]{1,2})$/i) || ['', ''])[1], d = new Date(), p2 = n => String(n).padStart(2, '0');
+  try { await A.subir('informes_pdf', {titulo: base.replace(cod, '').replace(/_Rev\.?\s*[0-9A-Z]{1,2}$/i, '').replace(/_/g, ' ').trim() || base, codigo: cod, rev, fecha: `${p2(d.getDate())}-${p2(d.getMonth() + 1)}-${d.getFullYear()}`, archivo: nomF(), firmado: d.toISOString(), origen: 'firmar'}, E.firmado); b.textContent = '✓ Guardado en Archivo ING'; msg(''); }
+  catch (e) { b.disabled = false; b.textContent = 'Guardar en Archivo ING'; msg('No se pudo guardar: ' + e.message + ' Puede descargar el PDF firmado.'); }
+}
+async function abrir(f) {
+  if (!f) return; msg('');
+  try {
+    const buf = await f.arrayBuffer(); if (!contiene(buf.slice(0, 1024), '%PDF')) return msg('El archivo no es un PDF. Si es un Word, guárdelo primero como PDF.');
+    await firma(); E = {nombre: f.name, buf, firmado: null}; $('app').hidden = true; $('trab').hidden = false; $('nom').textContent = f.name; $('hojas').innerHTML = '';
+    if (contiene(buf, '/ByteRange')) { barra('Este PDF tiene una firma electrónica. Agregar otra firma la invalidaría, así que no se modificó.', [otro]); return dibujar(buf.slice(0)); }
+    if (contiene(buf, MARCA)) { barra('Este PDF ya tiene la firma ING.', [otro]); return dibujar(buf.slice(0)); }
+    barra('Buscando el pie de firma…', []); const pos = await buscar(buf);
+    if (!pos) return poner('Este PDF no tiene el pie con su nombre. Haga clic en la hoja donde va la firma.');
+    const z = pts(); await firmar({p: pos.p, x: pos.cx - z.w / 2, y: pos.top - (GEO.top + z.dy) * CM - z.h});
+  } catch (e) { if (e.code === 'auth') return login(e.message); $('trab').hidden = true; $('app').hidden = false; msg('No se pudo abrir: ' + e.message); }
+}
+$('arch').onchange = e => { const f = e.target.files[0]; abrir(f); e.target.value = ''; };
+['dragover', 'drop', 'dragleave'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); $('soltar').classList.toggle('on', t === 'dragover'); if (t === 'drop' && !$('app').hidden) abrir(e.dataTransfer.files[0]); }));
+$('login').onsubmit = async e => { e.preventDefault(); $('lOk').disabled = true; try { await A.login($('lEmail').value.trim(), $('lPass').value); $('lPass').value = ''; inicio(); } catch (x) { msg('No se pudo entrar: ' + x.message); } $('lOk').disabled = false; };
+$('salir').onclick = () => { A.logout(); F = E = null; turno++; login(); };
+A.conectado ? inicio() : login();
+</script>
+</body>
+</html>
