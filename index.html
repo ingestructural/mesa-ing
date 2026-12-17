@@ -371,6 +371,8 @@
   .calc-power .cp-chip{flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
   .calc-power .cp-chip b{color:#0b4a8f; font-size:.95rem;}
   .calc-power .cp-man{color:var(--ink-muted, #5b6573);}
+  .calc-power .cp-dir{flex:1 1 100%; font-size:.8rem; color:#0b4a8f; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  #powerSel .ps-paso{display:flex; align-items:center; gap:.5rem; padding:.45rem .2rem; font-size:.85rem; color:var(--ink-muted, #5b6573); border-bottom:1px solid var(--line, #e3e7ee);}
   .calc-power .cp-nada{flex:1 1 14rem; color:#7a5a00;}
   .cp-btn{font:inherit; font-size:.8rem; padding:.25rem .6rem; border:1px solid #9fb6d3; border-radius:5px; background:#fff; color:#0b4a8f; cursor:pointer;}
   .cp-btn:hover{background:#eef4fb;} .cp-btn.cp-main{background:#0060c1; border-color:#0060c1; color:#fff;}
@@ -960,6 +962,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     try { if (p) localStorage.setItem(POWER_LS, JSON.stringify(p)); else localStorage.removeItem(POWER_LS); } catch (e) {}
     if (p) PROYECTO_META.proyecto = powerTexto(p);
     else if (antes && PROYECTO_META.proyecto === powerTexto(antes)) PROYECTO_META.proyecto = '';
+    if (!p || (POWER_DIR && POWER_DIR.codigo !== String(p.codigo))) POWER_DIR = null;
     if (p || antes) powerCopiarADocumentos(p);
     var main = document.getElementById('mainView');
     if (main) powerAplicar(main, true);
@@ -987,8 +990,9 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       ? '<span class="cp-lbl">Proyecto POWER</span><span class="cp-chip" title="' + escapeHtmlAttr([p.codigo, p.mandante, p.proyecto].filter(Boolean).join(' · ')) + '"><b>' + escapeHtmlAttr(p.codigo) + '</b>'
         + (p.proyecto ? ' · ' + escapeHtmlAttr(p.proyecto) : '') + (p.mandante ? ' <span class="cp-man">· ' + escapeHtmlAttr(p.mandante) + '</span>' : '') + '</span>'
         + '<button type="button" class="cp-btn" data-cp="elegir">Cambiar</button><button type="button" class="cp-btn" data-cp="soltar" title="Soltar el proyecto de POWER (el título del proyecto vuelve a ser libre)">✕</button>'
-      : '<span class="cp-lbl">Proyecto POWER</span><span class="cp-nada">Planilla sin proyecto: fíjela a un proyecto de POWER para que tome su código.</span>'
-        + '<button type="button" class="cp-btn cp-main" data-cp="elegir">📁 Fijar proyecto</button>';
+        + '<span class="cp-dir">' + powerCarpetaHtml() + '</span>'
+      : '<span class="cp-lbl">Proyecto POWER</span><span class="cp-nada">Elija primero el cliente y el proyecto de POWER de este cálculo: todo lo que guarde quedará en su carpeta «' + POWER_DIR_MESA + '».</span>'
+        + '<button type="button" class="cp-btn cp-main" data-cp="elegir">📁 Elegir cliente y proyecto</button>';
   }
   function powerBarra(main){
     var head = main.querySelector('.calc-head'), meta = head && head.querySelector('.calc-meta');
@@ -999,10 +1003,20 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     bar.addEventListener('click', function(e){
       var b = e.target.closest('[data-cp]'); if (!b) return;
       if (b.dataset.cp === 'soltar') { powerFijar(null); fsToast('Planilla sin proyecto de POWER.'); }
+      else if (b.dataset.cp === 'carpeta') { if (PROYECTO_POWER) powerCarpetaPreparar(PROYECTO_POWER, true); }
+      else if (b.dataset.cp === 'base') { if (typeof fsAbrirSoltarBase === 'function') fsAbrirSoltarBase(); }
       else powerSelector(b);
     });
+    bar.addEventListener('dragover', function(e){ if (!FS_ROOT_OK()) e.preventDefault(); });
+    bar.addEventListener('drop', function(e){ if (FS_ROOT_OK()) return; e.preventDefault(); fsTomarBaseArrastrada(e.dataTransfer).then(function(ok){ if (ok && PROYECTO_POWER) powerCarpetaPreparar(PROYECTO_POWER, true); }); });
     powerAplicar(main);
+    // al entrar a una planilla sin proyecto, lo primero es elegir cliente y proyecto de POWER
+    var hash = location.hash;
+    if (!PROYECTO_POWER && POWER_AUTO_HASH !== hash) { POWER_AUTO_HASH = hash; setTimeout(function(){ if (!PROYECTO_POWER && location.hash === hash && !document.getElementById('powerSel')) powerSelector(); }, 0); }
+    else if (PROYECTO_POWER && POWER_AUTO_HASH !== hash) { POWER_AUTO_HASH = hash; powerCarpetaPreparar(PROYECTO_POWER, false); }
   }
+  var POWER_AUTO_HASH = null;
+  function FS_ROOT_OK(){ return typeof FS_ROOT !== 'undefined' && !!FS_ROOT; }
   function powerOrden(L){
     return L.filter(function(p){ return p && p.codigo; }).sort(function(a, b){
       return String(b.creado || '').localeCompare(String(a.creado || '')) || String(b.codigo).localeCompare(String(a.codigo)); });
@@ -1012,8 +1026,8 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
   function powerSelector(){
     var v = document.getElementById('powerSel'); if (v) v.remove();
     v = document.createElement('div'); v.id = 'powerSel';
-    v.innerHTML = '<div class="ps-box" role="dialog" aria-label="Proyecto de POWER"><div class="ps-top"><b>Fijar la planilla a un proyecto de POWER</b><button type="button" class="ps-x" title="Cerrar">✕</button></div>'
-      + '<input type="search" class="ps-q" data-noupper placeholder="Buscar por código, mandante o proyecto">'
+    v.innerHTML = '<div class="ps-box" role="dialog" aria-label="Proyecto de POWER"><div class="ps-top"><b>Proyecto de POWER de este cálculo</b><button type="button" class="ps-x" title="Cerrar">✕</button></div>'
+      + '<input type="search" class="ps-q" data-noupper placeholder="Buscar cliente">'
       + '<div class="ps-est"></div><div class="ps-lista"></div></div>';
     document.body.appendChild(v);
     var q = v.querySelector('.ps-q'), est = v.querySelector('.ps-est'), lista = v.querySelector('.ps-lista'), L = [];
@@ -1022,12 +1036,44 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     document.addEventListener('keydown', tecla);
     v.addEventListener('click', function(e){
       if (e.target === v || e.target.closest('.ps-x')) { cerrar(); return; }
+      var vc = e.target.closest('[data-volver]'); if (vc) { cli = null; q.value = ''; pintar(); try { q.focus(); } catch (er) {} return; }
+      var ic = e.target.closest('[data-cli]'); if (ic) { cli = ic.dataset.cli; q.value = ''; pintar(); try { q.focus(); } catch (er) {} return; }
       var it = e.target.closest('[data-cod]'); if (!it) return;
       var p = L.find(function(x){ return String(x.codigo) === it.dataset.cod; });
-      if (p) { powerFijar(p); cerrar(); fsToast('Planilla fijada al proyecto ' + powerTexto(p) + '.'); }
+      if (p) {
+        var cambio = !PROYECTO_POWER || String(PROYECTO_POWER.codigo) !== String(p.codigo);
+        if (cambio && typeof FS_ARCHIVO !== 'undefined') { FS_ARCHIVO = {}; if (typeof fsUpdateSaveBarLabel === 'function') fsUpdateSaveBarLabel(); }   // el archivo vinculado era de otro proyecto
+        powerFijar(p); cerrar(); fsToast('Planilla fijada al proyecto ' + powerTexto(p) + '.');
+        powerCarpetaPreparar(p, true);
+      }
     });
+    // paso 1: cliente (mandante de POWER); paso 2: proyecto de ese cliente
+    var cli = (PROYECTO_POWER && PROYECTO_POWER.mandante) ? powerCliente(PROYECTO_POWER) : null;
     function pintar(){
       var w = powerNorm(q.value).split(/\s+/).filter(Boolean);
+      if (cli === null) {
+        q.placeholder = 'Buscar cliente';
+        var G = {};
+        L.forEach(function(p){ var c = powerCliente(p); (G[c] = G[c] || []).push(p); });
+        var C = Object.keys(G).sort(function(a, b){ return powerNorm(a).localeCompare(powerNorm(b)); })
+          .filter(function(c){ var t = powerNorm(c); return w.every(function(x){ return t.indexOf(x) >= 0; }); });
+        lista.innerHTML = '<div class="ps-paso">1. Elija el <b>cliente</b></div>' + (C.length ? C.map(function(c){
+          var sel = PROYECTO_POWER && powerCliente(PROYECTO_POWER) === c;
+          return '<button type="button" class="ps-it' + (sel ? ' sel' : '') + '" data-cli="' + escapeHtmlAttr(c) + '"><b>' + escapeHtmlAttr(c) + '</b>'
+            + '<span><small>' + G[c].length + (G[c].length === 1 ? ' proyecto' : ' proyectos') + '</small></span></button>';
+        }).join('') : (L.length ? '<div class="ps-vacio">Ningún cliente coincide con la búsqueda.</div>' : ''));
+        return;
+      }
+      q.placeholder = 'Buscar proyecto de ' + cli;
+      var P = L.filter(function(p){ return powerCliente(p) === cli; });
+      var F0 = P.filter(function(p){ var t = powerNorm([p.codigo, p.proyecto].join(' ')); return w.every(function(x){ return t.indexOf(x) >= 0; }); });
+      lista.innerHTML = '<div class="ps-paso"><button type="button" class="cp-btn" data-volver="1">← Clientes</button> 2. Elija el <b>proyecto</b> de <b>' + escapeHtmlAttr(cli) + '</b></div>'
+        + (F0.length ? F0.map(function(p){
+          var sel = PROYECTO_POWER && String(PROYECTO_POWER.codigo) === String(p.codigo);
+          return '<button type="button" class="ps-it' + (sel ? ' sel' : '') + '" data-cod="' + escapeHtmlAttr(p.codigo) + '"><b>' + escapeHtmlAttr(p.codigo) + '</b>'
+            + '<span>' + escapeHtmlAttr(p.proyecto || '') + '</span></button>';
+        }).join('') : '<div class="ps-vacio">' + (P.length ? 'Ningún proyecto coincide con la búsqueda.' : 'Este cliente no tiene proyectos en POWER.') + '</div>');
+      return;
       var F = L.filter(function(p){ var t = powerNorm([p.codigo, p.mandante, p.proyecto].join(' ')); return w.every(function(x){ return t.indexOf(x) >= 0; }); });
       lista.innerHTML = F.length ? F.slice(0, 300).map(function(p){
         var sel = PROYECTO_POWER && String(PROYECTO_POWER.codigo) === String(p.codigo);
@@ -1058,6 +1104,94 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       }
       if (!A.conectado) login(); else leer();
     }).catch(function(){ est.textContent = 'Sin conexión con POWER' + (L.length ? ': se muestra la última lista leída.' : '.'); });
+  }
+
+  /* ---------- carpeta del proyecto (ING, 2026-12-17) ----------
+     La carpeta base de la Mesa es «Documentos ING» (Dropbox\00_Proyectos ING\Documentos ING; Chrome 157 solo la acepta
+     arrastrándola). Al fijar el proyecto de POWER se usa  <Cliente>_Doc \ <Proyecto> \ Mesa de cálculo :
+     - cliente: carpeta del primer nivel cuyo nombre, sin «00_» ni «_Doc», coincide con el mandante de POWER;
+     - proyecto: subcarpeta del cliente (o de una planta dentro del cliente) con el mismo nombre del proyecto de POWER;
+     - si no existen se crean («<Mandante>_Doc» y «<Proyecto>»), y dentro siempre «Mesa de cálculo».
+     La ruta queda recordada por código (localStorage mesa_power_carpetas) y pasa a ser la carpeta activa: ahí escriben
+     «Guardar cálculo», «Guardar como…», PDF, Word, Excel y paquetes de revisión. */
+  var POWER_DIR_MESA = 'Mesa de cálculo', POWER_DIRS_LS = 'mesa_power_carpetas', POWER_BASE_NOMBRE = 'Documentos ING';
+  var POWER_DIR = null;   // {codigo, ruta:[...]} de la carpeta lista para escribir
+  function powerCliente(p){ return String((p && p.mandante) || '').trim() || '(Sin cliente)'; }
+  function powerNomCarpeta(s){ return String(s || '').replace(/[\\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/[ .]+$/g, '').trim().slice(0, 100); }
+  function powerClaveCarpeta(s){ return powerNorm(String(s || '').trim()).replace(/^0+_+/, '').replace(/_doc$/, '').replace(/[^a-z0-9]+/g, ''); }
+  // nombre parecido: una sola carpeta cuyo nombre (≥ 5 letras) está contenido en el de POWER o lo contiene
+  // («Arauco» ↔ «Celulosa Arauco y Constitución»); si hay más de una candidata no se adivina
+  function powerUnicaParecida(L, k){
+    var C = L.filter(function(h){ var x = powerClaveCarpeta(h.name); return x.length >= 5 && k.length >= 5 && (k.indexOf(x) >= 0 || x.indexOf(k) >= 0); });
+    return C.length === 1 ? C[0] : null;
+  }
+  function powerDirsLeer(){ try { return JSON.parse(localStorage.getItem(POWER_DIRS_LS) || '{}') || {}; } catch (e) { return {}; } }
+  function powerCarpetaHtml(){
+    var p = PROYECTO_POWER; if (!p) return '';
+    if (!FS_ROOT_OK()) return '<button type="button" class="cp-btn cp-main" data-cp="base" title="Arrastre la carpeta «' + POWER_BASE_NOMBRE + '» desde el Explorador de Windows">📂 Arrastre aquí «' + POWER_BASE_NOMBRE + '»</button>';
+    if (POWER_DIR && POWER_DIR.codigo === String(p.codigo)) return '📁 ' + escapeHtmlAttr(POWER_DIR.ruta.join(' \\ '));
+    return '<button type="button" class="cp-btn" data-cp="carpeta">📁 Preparar carpeta del proyecto</button>';
+  }
+  function powerRepintar(){ document.querySelectorAll('.calc-power').forEach(function(b){ powerPintarBarra(b); }); }
+  async function powerSubdirs(dir){
+    var out = [];
+    try { for await (var h of dir.values()) if (h.kind === 'directory') out.push(h); } catch (e) {}
+    return out;
+  }
+  // busca (o crea, si crear) la carpeta del proyecto; deja FS_ACTIVE_PATH en «…\Mesa de cálculo»
+  async function powerCarpetaPreparar(p, gesto){
+    if (!p || !p.codigo) return null;
+    if (!FS_ROOT_OK()) { try { await fsTryReconnect(); } catch (e) {} }
+    if (!FS_ROOT_OK() && gesto) { try { await fsReconnectWithGesture(); } catch (e) {} }
+    if (!FS_ROOT_OK()) { powerRepintar(); if (gesto) fsToast('Arrastre la carpeta «' + POWER_BASE_NOMBRE + '» desde el Explorador de Windows sobre la barra del proyecto (o en «📁 Carpetas de cálculos»).'); return null; }
+    if (FS_ROOT.name !== POWER_BASE_NOMBRE) { powerRepintar(); if (gesto) fsToast('La carpeta base es «' + FS_ROOT.name + '», no «' + POWER_BASE_NOMBRE + '». Arrastre «' + POWER_BASE_NOMBRE + '» (Dropbox\\00_Proyectos ING) para guardar en la carpeta del proyecto.'); return null; }
+    var cod = String(p.codigo), ruta = null, recordada = powerDirsLeer()[cod];
+    if (recordada && recordada.length) { try { if (await fsResolveDir(recordada, false)) ruta = recordada.slice(); } catch (e) {} }
+    var permiso = 'granted';
+    try { permiso = await FS_ROOT.queryPermission({mode:'readwrite'}); } catch (e) {}
+    if (permiso !== 'granted') {
+      if (!gesto) { powerRepintar(); return null; }
+      if (!(await fsAsegurarEscritura())) { powerRepintar(); fsToast('Chrome no dio permiso para escribir en «' + FS_ROOT.name + '». Presione «📁 Preparar carpeta del proyecto» y elija «Editar archivos» / «Permitir».'); return null; }
+    }
+    if (!ruta) {
+      if (!gesto) { powerRepintar(); return null; }   // crear carpetas solo por un clic de ING
+      var kc = powerClaveCarpeta(p.mandante), kp = powerClaveCarpeta(p.proyecto), dirCli = null, rutaProy = null;
+      var nivel1 = await powerSubdirs(FS_ROOT);
+      if (kc) dirCli = nivel1.find(function(h){ return powerClaveCarpeta(h.name) === kc; }) || powerUnicaParecida(nivel1, kc);
+      if (!dirCli) dirCli = await FS_ROOT.getDirectoryHandle(powerNomCarpeta(p.mandante || 'Sin cliente') + '_Doc', {create:true});
+      if (kp) {
+        var n2 = await powerSubdirs(dirCli), h2 = n2.find(function(h){ return powerClaveCarpeta(h.name) === kp; }) || powerUnicaParecida(n2, kp);
+        if (h2) rutaProy = [dirCli.name, h2.name];
+        else for (var i = 0; i < n2.length && !rutaProy; i++) {   // cliente con plantas: Cliente_Doc \ Planta \ Proyecto
+          var n3 = await powerSubdirs(n2[i]), h3 = n3.find(function(h){ return powerClaveCarpeta(h.name) === kp; });
+          if (h3) rutaProy = [dirCli.name, n2[i].name, h3.name];
+        }
+      }
+      if (!rutaProy) rutaProy = [dirCli.name, powerNomCarpeta(p.proyecto || cod)];
+      ruta = rutaProy.concat([POWER_DIR_MESA]);
+      if (!(await fsResolveDir(ruta, true))) { fsToast('No se pudo crear la carpeta ' + ruta.join(' \\ ') + '.'); return null; }
+      var M = powerDirsLeer(); M[cod] = ruta; try { localStorage.setItem(POWER_DIRS_LS, JSON.stringify(M)); } catch (e) {}
+      fsToast('Carpeta del proyecto: ' + POWER_BASE_NOMBRE + ' \\ ' + ruta.join(' \\ '));
+    }
+    POWER_DIR = {codigo: cod, ruta: ruta};
+    FS_ACTIVE_PATH = ruta.slice(); fsSaveActivePath(); fsUpdateRootLabel(); fsUpdateSaveBarLabel();
+    if (typeof fsPanelIsOpen === 'function' && fsPanelIsOpen()) fsRenderTree();
+    powerRepintar();
+    return ruta;
+  }
+  // carpeta «Mesa de cálculo» del proyecto fijado, lista para escribir (o null)
+  async function powerCarpetaDir(){
+    if (!PROYECTO_POWER || !POWER_DIR || POWER_DIR.codigo !== String(PROYECTO_POWER.codigo) || !FS_ROOT_OK()) return null;
+    try { if ((await FS_ROOT.queryPermission({mode:'readwrite'})) !== 'granted' && !(await fsAsegurarEscritura())) return null; } catch (e) { return null; }
+    try { return await fsResolveDir(POWER_DIR.ruta, true); } catch (e) { return null; }
+  }
+  // escribe un archivo en la carpeta del proyecto (lo reemplaza si existe: sin copias). true si quedó escrito.
+  async function powerGuardarEnCarpeta(nombre, data){
+    var dir = await powerCarpetaDir(); if (!dir) return false;
+    try { var fh = await dir.getFileHandle(nombre, {create:true}); var w = await fh.createWritable(); await w.write(data); await w.close(); }
+    catch (e) { console.error('carpeta del proyecto', e); return false; }
+    fsToast('Guardado en ' + POWER_DIR.ruta.join(' \\ ') + ' \\ ' + nombre);
+    return fh;
   }
 
   // Resumen de una hoja: conserva paneles con inputs, paneles de resumen/veredicto, y los marcados data-resumen="force".
@@ -2145,6 +2279,14 @@ async function fsSaveAsCurrentCalc(){
   var record = fsBuildRecord(tool);
   var sugerido = fsNombreSugerido(tool);
   var texto = JSON.stringify(record, null, 1);
+  if (typeof powerCarpetaDir === 'function' && await powerCarpetaDir()) {   // proyecto fijado: el archivo nuevo va a su carpeta «Mesa de cálculo»
+    var nom0 = await fsAskFilename(sugerido); if (!nom0) return;
+    if (!/\.json$/i.test(nom0)) nom0 += '.json';
+    var dir0 = await powerCarpetaDir(), guard0 = 5;
+    while (dir0 && await fsFileExists(dir0, nom0) && guard0-- > 0) { var r0 = await fsPreguntarReemplazo(nom0, POWER_DIR.ruta.join(' \\ ')); if (!r0) return; if (r0 === 'reemplazar') break; nom0 = r0.nombre; }
+    var fh0 = await powerGuardarEnCarpeta(nom0, texto);
+    if (fh0) { fsVincular(tool.id, fh0, nom0, POWER_DIR.ruta.slice()); if (fsPanelIsOpen()) fsRenderTree(); return; }
+  }
   if (!window.ING_GUARDAR_DESCARGA && typeof window.showSaveFilePicker === 'function') {
     try {
       var opts = { suggestedName: sugerido, types: [{ description: 'Cálculo de la Mesa de Cálculo (.json)', accept: {'application/json': ['.json']} }] };
@@ -2246,6 +2388,9 @@ async function fsSaveCurrentCalc(){
     return;
   }
   // 3) cálculo nuevo: se crea UNA vez en la carpeta activa y desde ahí «Guardar» lo sobrescribe
+  //    (con proyecto de POWER fijado, la carpeta activa es su «Mesa de cálculo»: se prepara aquí si aún no lo está)
+  if (typeof PROYECTO_POWER !== 'undefined' && PROYECTO_POWER && typeof powerCarpetaPreparar === 'function' &&
+      !(POWER_DIR && POWER_DIR.codigo === String(PROYECTO_POWER.codigo))) await powerCarpetaPreparar(PROYECTO_POWER, true);
   if (!FS_ROOT) {
     var ok = await fsTryReconnect();
     if (!ok) ok = await fsReconnectWithGesture();
@@ -52886,6 +53031,10 @@ async function mcmDocx(S, Bx, R) {
 // Sin archivo previo: lo crea una vez en la carpeta activa de la Mesa. «Guardar como»: siempre un archivo nuevo.
 async function mcmGuardarEn(fh, nombre, data, mime, desc, ext, como) {
   const esH = !!(fh && typeof fh.createWritable === 'function');
+  if (como && typeof powerCarpetaDir === 'function' && await powerCarpetaDir()) {   // «Guardar como» con proyecto: nombre nuevo, en la carpeta del proyecto
+    const nom = await fsAskFilename(nombre); if (!nom) return fh;
+    const h = await powerGuardarEnCarpeta(/\.[a-z0-9]+$/i.test(nom) ? nom : nom + ext, data); if (h) return h;
+  }
   if (esH && !como) {
     let ok = false; try { ok = await fsEscribirArchivo(fh, data); } catch (e) { ok = false; }
     if (ok) { fsToast('Guardado en ' + fh.name + '.'); return fh; }
@@ -52921,6 +53070,7 @@ async function mcmAbrirJson(desc, inputEl) {
   return new Promise(res => { inputEl.onchange = () => { const f = inputEl.files[0]; inputEl.value = ''; if (!f) return res(null); f.text().then(t => res({fh:null, name:f.name, text:t})); }; inputEl.click(); });
 }
 async function mcmGuardarArchivo(nombre, data, mime, desc, ext) {
+  if (typeof powerGuardarEnCarpeta === 'function' && await powerGuardarEnCarpeta(nombre, data)) return;   // carpeta «Mesa de cálculo» del proyecto
   if (!window.ING_GUARDAR_DESCARGA && typeof window.showSaveFilePicker === 'function') {
     try { const o = {suggestedName:nombre, types:[{description:desc, accept:{[mime]:[ext]}}]}; { const si0 = typeof fsStartIn === 'function' ? await fsStartIn() : null; if (si0) o.startIn = si0; }
       const fh = await window.showSaveFilePicker(o); const w = await fh.createWritable(); await w.write(data); await w.close(); fsToast('Guardado: ' + fh.name); return; }
