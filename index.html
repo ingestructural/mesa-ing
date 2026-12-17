@@ -2387,8 +2387,10 @@ async function fsSaveCurrentCalc(){
   }
   // 3) cálculo nuevo: se crea UNA vez en la carpeta activa y desde ahí «Guardar» lo sobrescribe
   //    (con proyecto de POWER fijado, la carpeta activa es su «Mesa de cálculo»: se prepara aquí si aún no lo está)
-  if (typeof PROYECTO_POWER !== 'undefined' && PROYECTO_POWER && typeof powerCarpetaPreparar === 'function' &&
-      !(POWER_DIR && POWER_DIR.codigo === String(PROYECTO_POWER.codigo))) await powerCarpetaPreparar(PROYECTO_POWER, true);
+  if (typeof PROYECTO_POWER !== 'undefined') {
+    if (!PROYECTO_POWER) { fsToast('Elija primero el cliente y el proyecto de POWER: el cálculo se guarda en su carpeta «Mesa de cálculo».'); powerSelector(); return; }
+    if (!(POWER_DIR && POWER_DIR.codigo === String(PROYECTO_POWER.codigo))) { if (!(await powerCarpetaPreparar(PROYECTO_POWER, true))) return; }
+  }
   if (!FS_ROOT) {
     var ok = await fsTryReconnect();
     if (!ok) ok = await fsReconnectWithGesture();
@@ -2741,7 +2743,6 @@ function injectSaveBar(main){
     return;
   }
   bar.innerHTML =
-    '<span>Carpeta: <span class="fs-active-path"></span></span>' +
     '<span>Archivo: <span class="fs-archivo"></span></span>' +
     '<button type="button" id="fsSaveBtn" title="Guardar en el mismo archivo abierto o guardado (lo sobrescribe, sin crear copias). Si el cálculo es nuevo, lo crea en la carpeta activa.">💾 Guardar cálculo</button>' +
     '<button type="button" id="fsSaveAsBtn" title="Guardar en un archivo nuevo, eligiendo nombre y ubicación">💾 Guardar como…</button>' +
@@ -53040,7 +53041,7 @@ async function mcmGuardarEn(fh, nombre, data, mime, desc, ext, como) {
     if (await fsDescargarTexto(fh.nombre, data, mime)) fsToast('Guardando «' + fh.nombre + '»: en el diálogo de Windows elija la carpeta del archivo y confirme «Sí» para reemplazarlo.');
     return fh;
   }
-  if (!como && typeof FS_ROOT !== 'undefined' && FS_ROOT && typeof fsResolveDir === 'function') {
+  if (!como && typeof FS_ROOT !== 'undefined' && FS_ROOT && typeof fsResolveDir === 'function' && typeof powerCarpetaDir === 'function' && await powerCarpetaDir()) {   // solo en la carpeta del proyecto
     try { if (typeof fsAsegurarEscritura !== 'function' || await fsAsegurarEscritura()) { const dir = await fsResolveDir(FS_ACTIVE_PATH, true);
       if (dir) {
         let nom = nombre, guard = 5;
