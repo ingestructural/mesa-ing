@@ -1074,10 +1074,11 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
         z.addEventListener('drop', async function(ev){
           ev.preventDefault(); z.classList.remove('sobre');
           var it0 = ev.dataTransfer && ev.dataTransfer.items && ev.dataTransfer.items[0], h = null;
-          try { h = it0 && await it0.getAsFileSystemHandle(); } catch (er) { h = null; }
+          var ph = (it0 && it0.kind === 'file' && it0.getAsFileSystemHandle) ? it0.getAsFileSystemHandle() : null;   // se pide en el mismo instante del drop
+          try { h = ph && await ph; } catch (er) { h = null; }
           if (!h || h.kind !== 'directory') { fsToast('Arrastre la carpeta (no un archivo).'); return; }
           if (h.name !== POWER_BASE_NOMBRE) { fsToast('Esa carpeta es «' + h.name + '». Arrastre la carpeta «' + POWER_BASE_NOMBRE + '».'); return; }
-          if (!(await fsTomarBaseArrastrada(ev.dataTransfer))) return;
+          if (!(await fsTomarBaseArrastrada(null, h))) { fsToast('No se pudo usar esa carpeta.'); return; }
           carpeta(p);   // con la carpeta ya entregada: si Chrome pide permiso de escritura, aparece «Permitir»
         });
       }
@@ -2983,11 +2984,12 @@ document.getElementById('fsReconnectBtn').addEventListener('click', async functi
 
 // carpeta base por arrastre (sin el selector de Chrome): DataTransferItem.getAsFileSystemHandle()
 var FS_DROP_OK = !!(window.DataTransferItem && DataTransferItem.prototype.getAsFileSystemHandle);
-async function fsTomarBaseArrastrada(dt){
-  var it = dt && dt.items && dt.items[0];
-  if (!it || it.kind !== 'file') { fsEstadoBase('No cambió — arrastre una carpeta (no un archivo).', true); return false; }
+async function fsTomarBaseArrastrada(dt, h0){
+  // h0: carpeta ya leída del arrastre (la lista dt.items deja de valer después del primer await del evento drop)
+  var it = h0 ? null : (dt && dt.items && dt.items[0]);
+  if (!h0 && (!it || it.kind !== 'file')) { fsEstadoBase('No cambió — arrastre una carpeta (no un archivo).', true); return false; }
   try {
-    var h = await it.getAsFileSystemHandle();
+    var h = h0 || await it.getAsFileSystemHandle();
     if (!h || h.kind !== 'directory') { fsEstadoBase('No cambió — lo arrastrado no es una carpeta.', true); return false; }
     FS_ROOT = h; FS_STORED_NAME = h.name || ''; FS_ACTIVE_PATH = []; fsSaveActivePath();
     try { await fsDbSet('root', h); } catch(err) { console.error(err); }
