@@ -372,6 +372,11 @@
   .calc-power .cp-chip b{color:#0b4a8f; font-size:.95rem;}
   .calc-power .cp-man{color:var(--ink-muted, #5b6573);}
   .calc-power .cp-dir{flex:1 1 100%; font-size:.8rem; color:#0b4a8f; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  #powerSel .ps-carp{padding:1rem .6rem; text-align:center; font-size:.92rem;}
+  #powerSel .ps-soltar{border:3px dashed #0060c1; border-radius:10px; margin:.6rem 0; padding:1.4rem .8rem; background:rgba(0,96,193,.04);}
+  #powerSel .ps-soltar.sobre{background:rgba(0,96,193,.14);}
+  #powerSel .ps-aviso{color:#9a3412; font-size:.85rem;}
+  .calc-power .cp-falta{color:#9a3412;}
   #powerSel .ps-paso{display:flex; align-items:center; gap:.5rem; padding:.45rem .2rem; font-size:.85rem; color:var(--ink-muted, #5b6573); border-bottom:1px solid var(--line, #e3e7ee);}
   .calc-power .cp-nada{flex:1 1 14rem; color:#7a5a00;}
   .cp-btn{font:inherit; font-size:.8rem; padding:.25rem .6rem; border:1px solid #9fb6d3; border-radius:5px; background:#fff; color:#0b4a8f; cursor:pointer;}
@@ -1010,8 +1015,8 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     powerAplicar(main);
     // al entrar a una planilla sin proyecto, lo primero es elegir cliente y proyecto de POWER
     var hash = location.hash;
-    if (!PROYECTO_POWER && POWER_AUTO_HASH !== hash) { POWER_AUTO_HASH = hash; setTimeout(function(){ if (!PROYECTO_POWER && location.hash === hash && !document.getElementById('powerSel')) powerSelector(); }, 0); }
-    else if (PROYECTO_POWER && POWER_AUTO_HASH !== hash) { POWER_AUTO_HASH = hash; powerCarpetaPreparar(PROYECTO_POWER, false); }
+    // cada vez que se entra a una planilla se pregunta el cliente y el proyecto (con «Seguir con…» si ya hay uno) (ING, 2026-12-17)
+    if (POWER_AUTO_HASH !== hash) { POWER_AUTO_HASH = hash; setTimeout(function(){ if (location.hash === hash && !document.getElementById('powerSel')) powerSelector(); }, 0); }
   }
   var POWER_AUTO_HASH = null;
   function FS_ROOT_OK(){ return typeof FS_ROOT !== 'undefined' && !!FS_ROOT; }
@@ -1036,18 +1041,51 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       if (e.target === v || e.target.closest('.ps-x')) { cerrar(); return; }
       var vc = e.target.closest('[data-volver]'); if (vc) { cli = null; q.value = ''; pintar(); try { q.focus(); } catch (er) {} return; }
       var ic = e.target.closest('[data-cli]'); if (ic) { cli = ic.dataset.cli; q.value = ''; pintar(); try { q.focus(); } catch (er) {} return; }
+      if (e.target.closest('[data-seguir]')) { if (PROYECTO_POWER) carpeta(PROYECTO_POWER); return; }
+      if (e.target.closest('[data-permitir]')) { if (PROYECTO_POWER) carpeta(PROYECTO_POWER); return; }
       var it = e.target.closest('[data-cod]'); if (!it) return;
       var p = L.find(function(x){ return String(x.codigo) === it.dataset.cod; });
       if (p) {
         var cambio = !PROYECTO_POWER || String(PROYECTO_POWER.codigo) !== String(p.codigo);
         if (cambio && typeof FS_ARCHIVO !== 'undefined') { FS_ARCHIVO = {}; if (typeof fsUpdateSaveBarLabel === 'function') fsUpdateSaveBarLabel(); }   // el archivo vinculado era de otro proyecto
-        powerFijar(p); cerrar(); fsToast('Planilla fijada al proyecto ' + powerTexto(p) + '.');
-        powerCarpetaPreparar(p, true);
+        powerFijar(p);
+        carpeta(p);
       }
     });
+    // paso 3: la carpeta «Mesa de cálculo» del proyecto. Si Chrome aún no tiene «Documentos ING» (primera vez) o perdió
+    // el permiso, se pide aquí mismo, sin otros botones fuera de esta ventana.
+    var enCarpeta = false;
+    async function carpeta(p){
+      enCarpeta = true; q.style.display = 'none'; est.style.display = 'none';
+      lista.innerHTML = '<div class="ps-paso">Preparando la carpeta del proyecto…</div>';
+      var ruta = null; try { ruta = await powerCarpetaPreparar(p, true, true); } catch (er) { console.error(er); }
+      if (ruta) { cerrar(); fsToast('Proyecto ' + powerTexto(p) + ' · se guarda en ' + ruta.join(' \\ ')); return; }
+      var otra = FS_ROOT_OK() && FS_ROOT.name !== POWER_BASE_NOMBRE;
+      var permiso = (FS_ROOT_OK() && !otra) || (!FS_ROOT_OK() && FS_STORED_NAME === POWER_BASE_NOMBRE);
+      lista.innerHTML = '<div class="ps-paso">3. Carpeta de <b>' + escapeHtmlAttr(powerTexto(p)) + '</b></div>'
+        + (permiso
+          ? '<div class="ps-carp"><p>Chrome pide permiso para guardar en <b>' + POWER_BASE_NOMBRE + '</b>.</p><button type="button" class="cp-btn cp-main" data-permitir="1">🔓 Permitir</button></div>'
+          : '<div class="ps-carp ps-soltar"><div style="font-size:2rem">📂</div><p><b>Solo la primera vez:</b> arrastre aquí la carpeta <b>' + POWER_BASE_NOMBRE + '</b> desde el Explorador de Windows<br><small>(Dropbox \\ 00_Proyectos ING \\ ' + POWER_BASE_NOMBRE + ')</small></p>'
+            + (otra ? '<p class="ps-aviso">Hoy está conectada «' + escapeHtmlAttr(FS_ROOT.name) + '», que no es ' + POWER_BASE_NOMBRE + '.</p>' : '') + '</div>');
+      var z = lista.querySelector('.ps-soltar');
+      if (z) {
+        ['dragenter', 'dragover'].forEach(function(t){ z.addEventListener(t, function(ev){ ev.preventDefault(); z.classList.add('sobre'); }); });
+        z.addEventListener('dragleave', function(){ z.classList.remove('sobre'); });
+        z.addEventListener('drop', async function(ev){
+          ev.preventDefault(); z.classList.remove('sobre');
+          var it0 = ev.dataTransfer && ev.dataTransfer.items && ev.dataTransfer.items[0], h = null;
+          try { h = it0 && await it0.getAsFileSystemHandle(); } catch (er) { h = null; }
+          if (!h || h.kind !== 'directory') { fsToast('Arrastre la carpeta (no un archivo).'); return; }
+          if (h.name !== POWER_BASE_NOMBRE) { fsToast('Esa carpeta es «' + h.name + '». Arrastre la carpeta «' + POWER_BASE_NOMBRE + '».'); return; }
+          if (!(await fsTomarBaseArrastrada(ev.dataTransfer))) return;
+          carpeta(p);   // con la carpeta ya entregada: si Chrome pide permiso de escritura, aparece «Permitir»
+        });
+      }
+    }
     // paso 1: cliente (mandante de POWER); paso 2: proyecto de ese cliente
-    var cli = (PROYECTO_POWER && PROYECTO_POWER.mandante) ? powerCliente(PROYECTO_POWER) : null;
+    var cli = null;
     function pintar(){
+      if (enCarpeta) return;
       var w = powerNorm(q.value).split(/\s+/).filter(Boolean);
       if (cli === null) {
         q.placeholder = 'Buscar cliente';
@@ -1055,7 +1093,8 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
         L.forEach(function(p){ var c = powerCliente(p); (G[c] = G[c] || []).push(p); });
         var C = Object.keys(G).sort(function(a, b){ return powerNorm(a).localeCompare(powerNorm(b)); })
           .filter(function(c){ var t = powerNorm(c); return w.every(function(x){ return t.indexOf(x) >= 0; }); });
-        lista.innerHTML = '<div class="ps-paso">1. Elija el <b>cliente</b></div>' + (C.length ? C.map(function(c){
+        lista.innerHTML = (PROYECTO_POWER ? '<div class="ps-paso"><button type="button" class="cp-btn cp-main" data-seguir="1">✓ Seguir con ' + escapeHtmlAttr(powerTexto(PROYECTO_POWER)) + '</button></div>' : '')
+          + '<div class="ps-paso">1. Elija el <b>cliente</b></div>' + (C.length ? C.map(function(c){
           var sel = PROYECTO_POWER && powerCliente(PROYECTO_POWER) === c;
           return '<button type="button" class="ps-it' + (sel ? ' sel' : '') + '" data-cli="' + escapeHtmlAttr(c) + '"><b>' + escapeHtmlAttr(c) + '</b>'
             + '<span><small>' + G[c].length + (G[c].length === 1 ? ' proyecto' : ' proyectos') + '</small></span></button>';
@@ -1127,6 +1166,8 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
   function powerDirsLeer(){ try { return JSON.parse(localStorage.getItem(POWER_DIRS_LS) || '{}') || {}; } catch (e) { return {}; } }
   function powerCarpetaHtml(){
     var p = PROYECTO_POWER; if (!p) return '';
+    if (POWER_DIR && POWER_DIR.codigo === String(p.codigo)) return '📁 ' + escapeHtmlAttr(POWER_DIR.ruta.join(' \\ '));
+    return '<span class="cp-falta">Sin carpeta: presione «Cambiar» para elegir el proyecto y su carpeta.</span>';
     var conectar = '<button type="button" class="cp-btn cp-main" data-cp="base" title="Abre el panel «📁 Documentos ING»: arrastre ahí la carpeta desde el Explorador">📂 Conectar «' + POWER_BASE_NOMBRE + '»</button>';
     var permitir = '<button type="button" class="cp-btn cp-main" data-cp="carpeta" title="Chrome pide permiso de nuevo después de cerrar el navegador">🔓 Permitir acceso a «' + POWER_BASE_NOMBRE + '»</button>';
     if (!FS_ROOT_OK()) return FS_STORED_NAME === POWER_BASE_NOMBRE ? permitir : conectar;
@@ -1142,7 +1183,9 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     return out;
   }
   // busca (o crea, si crear) la carpeta del proyecto; deja FS_ACTIVE_PATH en «…\Mesa de cálculo»
-  async function powerCarpetaPreparar(p, gesto){
+  async function powerCarpetaPreparar(p, gesto, silencioso){
+    if (silencioso) { var t0 = fsToast, o0 = window.fsOpenPanel; fsToast = function(){}; window.fsOpenPanel = function(){};
+      try { return await powerCarpetaPreparar(p, gesto, false); } finally { fsToast = t0; window.fsOpenPanel = o0; } }
     if (!p || !p.codigo) return null;
     if (!FS_ROOT_OK()) { try { await fsTryReconnect(); } catch (e) {} }
     if (!FS_ROOT_OK() && gesto) { try { await fsReconnectWithGesture(); } catch (e) {} }
