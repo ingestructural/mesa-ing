@@ -748,17 +748,17 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     </div>
     <div class="fs-panel-body">
       <div class="fs-root-row">
-        <span id="fsRootLabel">Sin carpeta base elegida</span> <small style="opacity:.55">v13-11 19:50</small>
-        <button type="button" class="fs-toggle-btn" style="width:auto" id="fsChooseRootBtn">Elegir carpeta base…</button>
+        <span id="fsRootLabel">Documentos ING sin conectar</span> <small style="opacity:.55">v13-11 19:50</small>
+        <button type="button" class="fs-toggle-btn" style="width:auto;display:none" id="fsChooseRootBtn">Elegir carpeta base…</button>
       </div>
-      <div id="fsDropBase" style="border:2px dashed var(--line);border-radius:6px;padding:.55rem .7rem;margin:0 0 .7rem;font-size:.8rem;color:var(--ink-muted);text-align:center">o arrastre aquí la carpeta desde el Explorador de Windows para usarla como carpeta base</div>
+      <div id="fsDropBase" style="border:2px dashed var(--line);border-radius:6px;padding:.55rem .7rem;margin:0 0 .7rem;font-size:.8rem;color:var(--ink-muted);text-align:center">Arrastre aquí la carpeta <b>Documentos ING</b> desde el Explorador de Windows<br><small>(Dropbox \ 00_Proyectos ING \ Documentos ING). Se hace una sola vez.</small></div>
       <div id="fsEstadoBase" style="font-size:.78rem;margin:-.3rem 0 .7rem;color:var(--ink-muted)"></div>
       <div id="fsReconnectRow" style="display:none; margin-bottom:.8rem;">
         <button type="button" class="fs-toggle-btn" id="fsReconnectBtn">🔓 Reconectar carpeta</button>
       </div>
-      <div class="fs-tree" id="fsTreeRoot"><div class="note">Elige una carpeta base para empezar a organizar tus cálculos en carpetas y subcarpetas.</div></div>
+      <div class="fs-tree" id="fsTreeRoot"><div class="note">Conecte Documentos ING arrastrándola al recuadro de arriba.</div></div>
     </div>
-    <div class="fs-panel-foot">Las carpetas y los cálculos guardados son archivos reales dentro de la carpeta que elijas en tu computador — se ven en el Explorador de Windows o Finder, se pueden respaldar, mover o compartir como cualquier archivo. Haz clic en el nombre de una carpeta para elegirla como destino de guardado; haz clic en un cálculo guardado para reabrirlo.</div>
+    <div class="fs-panel-foot">Las carpetas y los cálculos guardados son archivos reales dentro de la carpeta que elijas en tu computador — se ven en el Explorador de Windows o Finder, se pueden respaldar, mover o compartir como cualquier archivo. El destino de guardado lo fija el proyecto de POWER de cada planilla (su carpeta «Mesa de cálculo»); aquí se recorren las carpetas y se reabre un cálculo guardado con un clic.</div>
   </div>
 </div>
 <script>
@@ -1004,11 +1004,9 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       var b = e.target.closest('[data-cp]'); if (!b) return;
       if (b.dataset.cp === 'soltar') { powerFijar(null); fsToast('Planilla sin proyecto de POWER.'); }
       else if (b.dataset.cp === 'carpeta') { if (PROYECTO_POWER) powerCarpetaPreparar(PROYECTO_POWER, true); }
-      else if (b.dataset.cp === 'base') { if (typeof fsAbrirSoltarBase === 'function') fsAbrirSoltarBase(); }
+      else if (b.dataset.cp === 'base') { if (typeof fsOpenPanel === 'function') fsOpenPanel(); }   // un solo lugar para conectar Documentos ING: el panel
       else powerSelector(b);
     });
-    bar.addEventListener('dragover', function(e){ if (!FS_ROOT_OK()) e.preventDefault(); });
-    bar.addEventListener('drop', function(e){ if (FS_ROOT_OK()) return; e.preventDefault(); fsTomarBaseArrastrada(e.dataTransfer).then(function(ok){ if (ok && PROYECTO_POWER) powerCarpetaPreparar(PROYECTO_POWER, true); }); });
     powerAplicar(main);
     // al entrar a una planilla sin proyecto, lo primero es elegir cliente y proyecto de POWER
     var hash = location.hash;
@@ -1128,7 +1126,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
   function powerDirsLeer(){ try { return JSON.parse(localStorage.getItem(POWER_DIRS_LS) || '{}') || {}; } catch (e) { return {}; } }
   function powerCarpetaHtml(){
     var p = PROYECTO_POWER; if (!p) return '';
-    if (!FS_ROOT_OK()) return '<button type="button" class="cp-btn cp-main" data-cp="base" title="Arrastre la carpeta «' + POWER_BASE_NOMBRE + '» desde el Explorador de Windows">📂 Arrastre aquí «' + POWER_BASE_NOMBRE + '»</button>';
+    if (!FS_ROOT_OK()) return '<button type="button" class="cp-btn cp-main" data-cp="base" title="Abre el panel «📁 Documentos ING» para conectarla">📂 Conectar «' + POWER_BASE_NOMBRE + '»</button>';
     if (POWER_DIR && POWER_DIR.codigo === String(p.codigo)) return '📁 ' + escapeHtmlAttr(POWER_DIR.ruta.join(' \\ '));
     return '<button type="button" class="cp-btn" data-cp="carpeta">📁 Preparar carpeta del proyecto</button>';
   }
@@ -1143,8 +1141,8 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     if (!p || !p.codigo) return null;
     if (!FS_ROOT_OK()) { try { await fsTryReconnect(); } catch (e) {} }
     if (!FS_ROOT_OK() && gesto) { try { await fsReconnectWithGesture(); } catch (e) {} }
-    if (!FS_ROOT_OK()) { powerRepintar(); if (gesto) fsToast('Arrastre la carpeta «' + POWER_BASE_NOMBRE + '» desde el Explorador de Windows sobre la barra del proyecto (o en «📁 Documentos ING»).'); return null; }
-    if (FS_ROOT.name !== POWER_BASE_NOMBRE) { powerRepintar(); if (gesto) fsToast('La carpeta base es «' + FS_ROOT.name + '», no «' + POWER_BASE_NOMBRE + '». Arrastre «' + POWER_BASE_NOMBRE + '» (Dropbox\\00_Proyectos ING) para guardar en la carpeta del proyecto.'); return null; }
+    if (!FS_ROOT_OK()) { powerRepintar(); if (gesto) { fsToast('Conecte «' + POWER_BASE_NOMBRE + '»: arrástrela desde el Explorador de Windows al recuadro del panel.'); if (typeof fsOpenPanel === 'function') fsOpenPanel(); } return null; }
+    if (FS_ROOT.name !== POWER_BASE_NOMBRE) { powerRepintar(); if (gesto) fsToast('La carpeta base es «' + FS_ROOT.name + '», no «' + POWER_BASE_NOMBRE + '». Arrastre «' + POWER_BASE_NOMBRE + '» (Dropbox\\00_Proyectos ING) al recuadro del panel «📁 Documentos ING».'); if (gesto && typeof fsOpenPanel === 'function') fsOpenPanel(); return null; }
     var cod = String(p.codigo), ruta = null, recordada = powerDirsLeer()[cod];
     if (recordada && recordada.length) { try { if (await fsResolveDir(recordada, false)) ruta = recordada.slice(); } catch (e) {} }
     var permiso = 'granted';
@@ -2395,7 +2393,7 @@ async function fsSaveCurrentCalc(){
     var ok = await fsTryReconnect();
     if (!ok) ok = await fsReconnectWithGesture();
     if (ok) { var rr = document.getElementById('fsReconnectRow'); if (rr) rr.style.display = 'none'; fsUpdateRootLabel(); fsUpdateSaveBarLabel(); }
-    if (!ok) { fsOpenPanel(); fsToast('Elige una carpeta base para poder guardar cálculos.'); return; }
+    if (!ok) { fsOpenPanel(); fsToast('Conecte Documentos ING (arrástrela al recuadro del panel) para poder guardar cálculos.'); return; }
   }
   if (!(await fsAsegurarEscritura())) { fsToast('Chrome no dio permiso para guardar en «' + FS_ROOT.name + '». Presione de nuevo «Guardar cálculo» y elija «Editar archivos» / «Permitir».'); return; }
   var dir = await fsResolveDir(FS_ACTIVE_PATH, true);
@@ -2440,14 +2438,14 @@ async function fsOpenSavedFile(path, filename){
 function fsPanelIsOpen(){ var p = document.getElementById('fsPanel'); return !!(p && p.classList.contains('open')); }
 function fsUpdateRootLabel(){
   var el = document.getElementById('fsRootLabel');
-  if (el) el.textContent = FS_ROOT ? ('Carpeta base: ' + (FS_ROOT.name || '(elegida)')) : (FS_STORED_NAME ? ('Carpeta base: ' + FS_STORED_NAME + ' (se reconecta al primer clic)') : 'Sin carpeta base elegida');
+  if (el) el.textContent = FS_ROOT ? ('Conectada: ' + (FS_ROOT.name || '(elegida)')) : (FS_STORED_NAME ? ('Conectada: ' + FS_STORED_NAME + ' (se reconecta al primer clic)') : 'Documentos ING sin conectar');
 }
 function fsUpdateSaveBarLabel(){
   var ia = document.querySelector('.inf-save-bar .inf-archivo');   // planilla Informes (barra propia)
   if (ia) { var vi = FS_ARCHIVO.informes; ia.textContent = vi ? vi.nombre : 'sin guardar'; }
   var el = document.querySelector('.calc-save-bar .fs-active-path');
   var base = FS_ROOT ? (FS_ROOT.name || 'carpeta base') : (FS_STORED_NAME || '');
-  if (el) el.textContent = base ? [base].concat(FS_ACTIVE_PATH).join(' / ') : 'ninguna — elige una carpeta';
+  if (el) el.textContent = base ? [base].concat(FS_ACTIVE_PATH).join(' / ') : 'Documentos ING sin conectar';
   var ea = document.querySelector('.calc-save-bar .fs-archivo');
   if (ea) {
     var tid = location.hash.replace('#',''), v = (typeof FS_ARCHIVO !== 'undefined') ? FS_ARCHIVO[tid] : null;
@@ -2502,10 +2500,10 @@ async function fsFolderNodeHtml(path){
 async function fsRenderTree(){
   var container = document.getElementById('fsTreeRoot');
   if (!container) return;
-  if (!FS_ROOT) { container.innerHTML = '<div class="note">Todavía no eliges una carpeta base.</div>'; return; }
+  if (!FS_ROOT) { container.innerHTML = '<div class="note">Documentos ING todavía no está conectada.</div>'; return; }
   container.innerHTML = '<div class="note">Cargando…</div>';
   try { container.innerHTML = await fsFolderNodeHtml([]); }
-  catch(e) { container.innerHTML = '<div class="note">No se pudo leer la carpeta (¿se movió, se renombró o se borró?). Vuelve a elegirla con "Elegir carpeta base…".</div>'; }
+  catch(e) { container.innerHTML = '<div class="note">No se pudo leer la carpeta (¿se movió, se renombró o se borró?). Vuelva a conectarla arrastrándola al recuadro de arriba.</div>'; }
 }
 function fsOpenPanel(){
   document.getElementById('fsOverlay').classList.add('open');
@@ -2743,7 +2741,7 @@ function injectSaveBar(main){
     return;
   }
   bar.innerHTML =
-    '<span>Carpeta activa: <span class="fs-active-path"></span></span>' +
+    '<span>Carpeta: <span class="fs-active-path"></span></span>' +
     '<span>Archivo: <span class="fs-archivo"></span></span>' +
     '<button type="button" id="fsSaveBtn" title="Guardar en el mismo archivo abierto o guardado (lo sobrescribe, sin crear copias). Si el cálculo es nuevo, lo crea en la carpeta activa.">💾 Guardar cálculo</button>' +
     '<button type="button" id="fsSaveAsBtn" title="Guardar en un archivo nuevo, eligiendo nombre y ubicación">💾 Guardar como…</button>' +
@@ -2863,10 +2861,8 @@ document.getElementById('fsTreeRoot').addEventListener('click', async function(e
   if (!nodeEl) return;
   var path = JSON.parse(decodeURIComponent(nodeEl.dataset.path));
   if (action === 'select-folder') {
-    FS_ACTIVE_PATH = path;
-    fsSaveActivePath();
-    fsUpdateSaveBarLabel();
-    fsRenderTree();
+    // el destino de guardado ya no se elige aquí: lo fija el proyecto de POWER (carpeta «Mesa de cálculo») (ING, 2026-12-17)
+    fsToast('El destino de guardado lo fija el proyecto de POWER de la planilla (su carpeta «Mesa de cálculo»).');
   } else if (action === 'new-folder') {
     var name = prompt('Nombre de la nueva subcarpeta:');
     if (name && name.trim()) {
@@ -2932,7 +2928,7 @@ document.getElementById('fsChooseRootBtn').addEventListener('click', async funct
 document.getElementById('fsReconnectBtn').addEventListener('click', async function(){
   var ok = await fsReconnectWithGesture();
   if (ok) { document.getElementById('fsReconnectRow').style.display = 'none'; fsUpdateRootLabel(); fsRenderTree(); fsUpdateSaveBarLabel(); }
-  else fsToast('No se pudo reconectar la carpeta — elígela de nuevo con "Elegir carpeta base…".');
+  else fsToast('No se pudo reconectar la carpeta: arrástrela de nuevo al recuadro del panel.');
 });
 
 // carpeta base por arrastre (sin el selector de Chrome): DataTransferItem.getAsFileSystemHandle()
