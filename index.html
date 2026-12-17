@@ -1114,6 +1114,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
      «Guardar cálculo», «Guardar como…», PDF, Word, Excel y paquetes de revisión. */
   var POWER_DIR_MESA = 'Mesa de cálculo', POWER_DIRS_LS = 'mesa_power_carpetas', POWER_BASE_NOMBRE = 'Documentos ING';
   var POWER_DIR = null;   // {codigo, ruta:[...]} de la carpeta lista para escribir
+  var POWER_FALTA = '';   // 'permiso' si Chrome aún no da permiso de escritura (se pide con un clic)
   function powerCliente(p){ return String((p && p.mandante) || '').trim() || '(Sin cliente)'; }
   function powerNomCarpeta(s){ return String(s || '').replace(/[\\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').replace(/[ .]+$/g, '').trim().slice(0, 100); }
   function powerClaveCarpeta(s){ return powerNorm(String(s || '').trim()).replace(/^0+_+/, '').replace(/_doc$/, '').replace(/[^a-z0-9]+/g, ''); }
@@ -1126,9 +1127,13 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
   function powerDirsLeer(){ try { return JSON.parse(localStorage.getItem(POWER_DIRS_LS) || '{}') || {}; } catch (e) { return {}; } }
   function powerCarpetaHtml(){
     var p = PROYECTO_POWER; if (!p) return '';
-    if (!FS_ROOT_OK()) return '<button type="button" class="cp-btn cp-main" data-cp="base" title="Abre el panel «📁 Documentos ING» para conectarla">📂 Conectar «' + POWER_BASE_NOMBRE + '»</button>';
+    var conectar = '<button type="button" class="cp-btn cp-main" data-cp="base" title="Abre el panel «📁 Documentos ING»: arrastre ahí la carpeta desde el Explorador">📂 Conectar «' + POWER_BASE_NOMBRE + '»</button>';
+    var permitir = '<button type="button" class="cp-btn cp-main" data-cp="carpeta" title="Chrome pide permiso de nuevo después de cerrar el navegador">🔓 Permitir acceso a «' + POWER_BASE_NOMBRE + '»</button>';
+    if (!FS_ROOT_OK()) return FS_STORED_NAME === POWER_BASE_NOMBRE ? permitir : conectar;
+    if (FS_ROOT.name !== POWER_BASE_NOMBRE) return conectar + ' <small>(conectada hoy: ' + escapeHtmlAttr(FS_ROOT.name) + ')</small>';
     if (POWER_DIR && POWER_DIR.codigo === String(p.codigo)) return '📁 ' + escapeHtmlAttr(POWER_DIR.ruta.join(' \\ '));
-    return '<button type="button" class="cp-btn" data-cp="carpeta">📁 Preparar carpeta del proyecto</button>';
+    if (POWER_FALTA === 'permiso') return permitir;
+    return '<button type="button" class="cp-btn cp-main" data-cp="carpeta" title="Busca o crea ' + escapeHtmlAttr(powerCliente(p)) + '_Doc \\ ' + escapeHtmlAttr(p.proyecto || '') + ' \\ ' + POWER_DIR_MESA + '">📁 Crear carpeta «' + POWER_DIR_MESA + '» del proyecto</button>';
   }
   function powerRepintar(){ document.querySelectorAll('.calc-power').forEach(function(b){ powerPintarBarra(b); }); }
   async function powerSubdirs(dir){
@@ -1147,6 +1152,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     if (recordada && recordada.length) { try { if (await fsResolveDir(recordada, false)) ruta = recordada.slice(); } catch (e) {} }
     var permiso = 'granted';
     try { permiso = await FS_ROOT.queryPermission({mode:'readwrite'}); } catch (e) {}
+    POWER_FALTA = permiso === 'granted' ? '' : 'permiso';
     if (permiso !== 'granted') {
       if (!gesto) { powerRepintar(); return null; }
       if (!(await fsAsegurarEscritura())) { powerRepintar(); fsToast('Chrome no dio permiso para escribir en «' + FS_ROOT.name + '». Presione «📁 Preparar carpeta del proyecto» y elija «Editar archivos» / «Permitir».'); return null; }
@@ -1171,7 +1177,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       var M = powerDirsLeer(); M[cod] = ruta; try { localStorage.setItem(POWER_DIRS_LS, JSON.stringify(M)); } catch (e) {}
       fsToast('Carpeta del proyecto: ' + POWER_BASE_NOMBRE + ' \\ ' + ruta.join(' \\ '));
     }
-    POWER_DIR = {codigo: cod, ruta: ruta};
+    POWER_DIR = {codigo: cod, ruta: ruta}; POWER_FALTA = '';
     FS_ACTIVE_PATH = ruta.slice(); fsSaveActivePath(); fsUpdateRootLabel(); fsUpdateSaveBarLabel();
     if (typeof fsPanelIsOpen === 'function' && fsPanelIsOpen()) fsRenderTree();
     powerRepintar();
