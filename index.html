@@ -379,6 +379,9 @@
   .calc-power .cp-falta{color:#9a3412;}
   #powerSel .ps-paso{display:flex; align-items:center; gap:.5rem; padding:.45rem .2rem; font-size:.85rem; color:var(--ink-muted, #5b6573); border-bottom:1px solid var(--line, #e3e7ee);}
   .calc-power .cp-nada{flex:1 1 14rem; color:#7a5a00;}
+  .calc-power.indep{border-color:#c9ced6; border-left-color:#5b6573; background:rgba(91,101,115,.06);}
+  .calc-power.indep .cp-nada{color:var(--ink-muted, #5b6573);}
+  #powerSel .ps-indep{display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .6rem; padding:.5rem .2rem; border-bottom:1px solid var(--line, #e3e7ee); font-size:.8rem; color:var(--ink-muted, #5b6573);}
   .cp-btn{font:inherit; font-size:.8rem; padding:.25rem .6rem; border:1px solid #9fb6d3; border-radius:5px; background:#fff; color:#0b4a8f; cursor:pointer;}
   .cp-btn:hover{background:#eef4fb;} .cp-btn.cp-main{background:#0060c1; border-color:#0060c1; color:#fff;}
   .field.mem-proy-f{display:block;} .field.mem-proy-f > label{display:block; margin-bottom:.3rem;}
@@ -935,6 +938,14 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
   var POWER_PROY = null;   // lista leída de POWER en esta sesión
   function powerLeer(){ try { var p = JSON.parse(localStorage.getItem(POWER_LS) || 'null'); return p && p.codigo ? p : null; } catch (e) { return null; } }
   var PROYECTO_POWER = powerLeer();
+  // cálculo independiente: planilla sin proyecto de POWER, elegido a propósito (ING, 2026-12-21). El título del proyecto
+  // queda libre y «Guardar cálculo» abre el «Guardar como» de Windows para elegir la carpeta.
+  var POWER_INDEP_LS = 'mesa_calculo_independiente';
+  var POWER_INDEP = !PROYECTO_POWER && (function(){ try { return localStorage.getItem(POWER_INDEP_LS) === '1'; } catch (e) { return false; } })();
+  function powerIndependiente(si){
+    POWER_INDEP = !!si;
+    try { if (si) localStorage.setItem(POWER_INDEP_LS, '1'); else localStorage.removeItem(POWER_INDEP_LS); } catch (e) {}
+  }
   function powerTexto(p){
     if (!p || !p.codigo) return '';
     var nom = String(p.proyecto || p.mandante || '').trim();
@@ -965,6 +976,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     p = p && p.codigo ? {codigo: String(p.codigo), mandante: p.mandante || '', proyecto: p.proyecto || ''} : null;
     var antes = PROYECTO_POWER;
     PROYECTO_POWER = p;
+    if (p) powerIndependiente(false);
     try { if (p) localStorage.setItem(POWER_LS, JSON.stringify(p)); else localStorage.removeItem(POWER_LS); } catch (e) {}
     if (p) PROYECTO_META.proyecto = powerTexto(p);
     else if (antes && PROYECTO_META.proyecto === powerTexto(antes)) PROYECTO_META.proyecto = '';
@@ -991,14 +1003,19 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
   }
   function powerPintarBarra(bar){
     var p = PROYECTO_POWER;
-    bar.classList.toggle('sin', !p);
+    bar.classList.toggle('sin', !p && !POWER_INDEP);
+    bar.classList.toggle('indep', !p && POWER_INDEP);
     bar.innerHTML = p
       ? '<span class="cp-lbl">Proyecto POWER</span><span class="cp-chip" title="' + escapeHtmlAttr([p.codigo, p.mandante, p.proyecto].filter(Boolean).join(' · ')) + '"><b>' + escapeHtmlAttr(p.codigo) + '</b>'
         + (p.proyecto ? ' · ' + escapeHtmlAttr(p.proyecto) : '') + (p.mandante ? ' <span class="cp-man">· ' + escapeHtmlAttr(p.mandante) + '</span>' : '') + '</span>'
         + '<button type="button" class="cp-btn" data-cp="elegir">Cambiar</button><button type="button" class="cp-btn" data-cp="soltar" title="Soltar el proyecto de POWER (el título del proyecto vuelve a ser libre)">✕</button>'
         + '<span class="cp-dir">' + powerCarpetaHtml() + '</span>'
+      : POWER_INDEP
+      ? '<span class="cp-lbl">Cálculo independiente</span><span class="cp-nada">Sin proyecto de POWER. «Guardar cálculo» abre el diálogo de Windows para elegir dónde guardarlo.</span>'
+        + '<button type="button" class="cp-btn" data-cp="elegir">📁 Asociar a un proyecto</button>'
       : '<span class="cp-lbl">Proyecto POWER</span><span class="cp-nada">Elija primero el cliente y el proyecto de POWER de este cálculo: todo lo que guarde quedará en su carpeta «' + POWER_DIR_MESA + '».</span>'
-        + '<button type="button" class="cp-btn cp-main" data-cp="elegir">📁 Elegir cliente y proyecto</button>';
+        + '<button type="button" class="cp-btn cp-main" data-cp="elegir">📁 Elegir cliente y proyecto</button>'
+        + '<button type="button" class="cp-btn" data-cp="indep">Cálculo independiente (sin proyecto)</button>';
   }
   function powerBarra(main){
     var head = main.querySelector('.calc-head'), meta = head && head.querySelector('.calc-meta');
@@ -1008,7 +1025,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     head.insertBefore(bar, meta);
     bar.addEventListener('click', function(e){
       var b = e.target.closest('[data-cp]'); if (!b) return;
-      if (b.dataset.cp === 'soltar') { powerFijar(null); fsToast('Planilla sin proyecto de POWER.'); }
+      if (b.dataset.cp === 'soltar' || b.dataset.cp === 'indep') { powerSinProyecto(); }
       else if (b.dataset.cp === 'carpeta') { if (PROYECTO_POWER) powerCarpetaPreparar(PROYECTO_POWER, true); }
       else if (b.dataset.cp === 'base') { if (typeof fsOpenPanel === 'function') fsOpenPanel(); }   // un solo lugar para conectar Documentos ING: el panel
       else powerSelector(b);
@@ -1020,6 +1037,14 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     if (POWER_AUTO_HASH !== hash) { POWER_AUTO_HASH = hash; setTimeout(function(){ if (location.hash === hash && !document.getElementById('powerSel')) powerSelector(); }, 0); }
   }
   var POWER_AUTO_HASH = null;
+  // deja la planilla como cálculo independiente (sin proyecto de POWER)
+  function powerSinProyecto(){
+    if (PROYECTO_POWER && typeof FS_ARCHIVO !== 'undefined') { FS_ARCHIVO = {}; if (typeof fsUpdateSaveBarLabel === 'function') fsUpdateSaveBarLabel(); }   // el archivo vinculado era del proyecto
+    powerIndependiente(true);
+    powerFijar(null);
+    powerRepintar();
+    fsToast('Cálculo independiente: sin proyecto de POWER. El título del proyecto queda libre.');
+  }
   function FS_ROOT_OK(){ return typeof FS_ROOT !== 'undefined' && !!FS_ROOT; }
   function powerOrden(L){
     return L.filter(function(p){ return p && p.codigo; }).sort(function(a, b){
@@ -1031,6 +1056,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     var v = document.getElementById('powerSel'); if (v) v.remove();
     v = document.createElement('div'); v.id = 'powerSel';
     v.innerHTML = '<div class="ps-box" role="dialog" aria-label="Proyecto de POWER"><div class="ps-top"><b>Proyecto de POWER de este cálculo</b><button type="button" class="ps-x" title="Cerrar">✕</button></div>'
+      + '<div class="ps-indep"><button type="button" class="cp-btn' + (!PROYECTO_POWER && POWER_INDEP ? ' cp-main' : '') + '" data-indep="1">' + (!PROYECTO_POWER && POWER_INDEP ? '✓ Seguir como cálculo independiente' : 'Cálculo independiente (sin proyecto)') + '</button><span>Para cálculos que no pertenecen a ningún proyecto de POWER.</span></div>'
       + '<input type="search" class="ps-q" data-noupper placeholder="Buscar cliente">'
       + '<div class="ps-est"></div><div class="ps-lista"></div></div>';
     document.body.appendChild(v);
@@ -1043,6 +1069,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       var vc = e.target.closest('[data-volver]'); if (vc) { cli = null; q.value = ''; pintar(); try { q.focus(); } catch (er) {} return; }
       var ic = e.target.closest('[data-cli]'); if (ic) { cli = ic.dataset.cli; q.value = ''; pintar(); try { q.focus(); } catch (er) {} return; }
       if (e.target.closest('[data-seguir]')) { if (PROYECTO_POWER) carpeta(PROYECTO_POWER); return; }
+      if (e.target.closest('[data-indep]')) { cerrar(); powerSinProyecto(); return; }
       if (e.target.closest('[data-permitir]')) { if (PROYECTO_POWER) carpeta(PROYECTO_POWER); return; }
       var it = e.target.closest('[data-cod]'); if (!it) return;
       var p = L.find(function(x){ return String(x.codigo) === it.dataset.cod; });
@@ -1057,7 +1084,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     // el permiso, se pide aquí mismo, sin otros botones fuera de esta ventana.
     var enCarpeta = false;
     async function carpeta(p){
-      enCarpeta = true; q.style.display = 'none'; est.style.display = 'none';
+      enCarpeta = true; q.style.display = 'none'; est.style.display = 'none'; var ind0 = v.querySelector('.ps-indep'); if (ind0) ind0.style.display = 'none';
       lista.innerHTML = '<div class="ps-paso">Preparando la carpeta del proyecto…</div>';
       var ruta = null; try { ruta = await powerCarpetaPreparar(p, true, true); } catch (er) { console.error(er); }
       if (ruta) { cerrar(); fsToast('Proyecto ' + powerTexto(p) + ' · se guarda en ' + ruta.join(' \\ ')); return; }
@@ -2439,7 +2466,8 @@ async function fsSaveCurrentCalc(){
   // 3) cálculo nuevo: se crea UNA vez en la carpeta activa y desde ahí «Guardar» lo sobrescribe
   //    (con proyecto de POWER fijado, la carpeta activa es su «Mesa de cálculo»: se prepara aquí si aún no lo está)
   if (typeof PROYECTO_POWER !== 'undefined') {
-    if (!PROYECTO_POWER) { fsToast('Elija primero el cliente y el proyecto de POWER: el cálculo se guarda en su carpeta «Mesa de cálculo».'); powerSelector(); return; }
+    if (!PROYECTO_POWER && POWER_INDEP) { await fsSaveAsCurrentCalc(); return; }   // cálculo independiente: el usuario elige la carpeta en Windows
+    if (!PROYECTO_POWER) { fsToast('Elija el cliente y el proyecto de POWER, o «Cálculo independiente (sin proyecto)».'); powerSelector(); return; }
     if (!(POWER_DIR && POWER_DIR.codigo === String(PROYECTO_POWER.codigo))) { if (!(await powerCarpetaPreparar(PROYECTO_POWER, true))) return; }
   }
   if (!FS_ROOT) {
