@@ -99,6 +99,22 @@ footer{color:var(--mut);font-size:.8rem}
 .proy input{font-family:var(--sans);font-size:.9rem;min-width:9rem}
 .proy input#pyNom{min-width:16rem}
 .proy .pyb{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.proy .pyw{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:.88rem}
+.proy .pyw span b{color:var(--y);font-size:.72rem;letter-spacing:.04em;text-transform:uppercase;margin-right:4px}
+.proy .pyw span span{color:var(--mut)}
+.proy.indep{border-left-color:#5b6573}
+.proy input[readonly]{background:rgba(0,96,193,.06);color:#0b4a8f;font-weight:600;cursor:default}
+#pwSel{position:fixed;inset:0;z-index:60;background:rgba(22,33,45,.45);display:flex;align-items:flex-start;justify-content:center;padding:6vh 12px}
+#pwSel .ps-box{background:var(--surface);border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.25);width:min(640px,100%);max-height:84vh;overflow:auto;padding:14px 16px}
+#pwSel .ps-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:1rem}
+#pwSel .ps-ind,#pwSel .ps-paso{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:.82rem;color:var(--mut)}
+#pwSel .ps-q{width:100%;margin:10px 0 6px;font-family:var(--sans)}
+#pwSel .ps-est{font-size:.8rem;color:var(--mut);margin-bottom:6px}
+#pwSel .ps-login{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+#pwSel .ps-it{display:flex;width:100%;justify-content:space-between;gap:10px;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;color:var(--ink);font-weight:400;padding:.45rem .3rem}
+#pwSel .ps-it:hover,#pwSel .ps-it.sel{background:var(--surface-alt)}
+#pwSel .ps-it b{color:#0b4a8f}#pwSel .ps-it small,#pwSel .ps-it span{color:var(--mut)}
+#pwSel .ps-vacio{padding:10px;color:var(--mut);font-size:.85rem}
 .proy .pyf{flex:1 1 100%;font-size:.78rem;color:var(--mut)}
 .h2row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px}
 .h2row button{white-space:nowrap}
@@ -154,6 +170,7 @@ footer{color:var(--mut);font-size:.8rem}
 <header class="band"><div class="wrap">
 <div class="brand"><div class="brand-logo-wrap"><img class="brand-logo" src="logo-ing.png" alt="ING Estructural — Proyectos Civiles e Industriales"></div><div class="brand-txt"><h1>Cubicación y presupuesto ING</h1><span>Angol 47, of. 404, Concepción · +56 9 9884 7164</span></div></div>
 <div class="proy" id="proy">
+<div class="pyw"><span id="pwEst"></span><button id="pwElegir" title="Proyecto de POWER o independiente">📁 Elegir proyecto (POWER o independiente)</button></div>
 <label>Proyecto<input id="pyNom" data-py="nombre" placeholder="Nombre del proyecto"></label>
 <label>Mandante<input data-py="mandante" placeholder="Cliente"></label>
 <label>Código<input data-py="codigo" placeholder="Ej.: ING-CMPC-001"></label>
@@ -349,7 +366,7 @@ $('imp').onchange=async e=>{const f=e.target.files[0];if(!f)return;const msg=$('
  }catch(err){msg.textContent='No se pudo importar: '+err.message}};
 function sync(){$('kgF').value=S.kg;$('pMode').value=S.pm;$('gg').value=S.gg;$('ut').value=S.ut;$('sup').value=S.sup;$('cont').value=S.cont;$('pq').value=S.pq;$('bq').value=S.bq}
 function snap(){window.claude?.hot?.snapshot?.(()=>S);try{localStorage.setItem('ing-ppto-v1',JSON.stringify(S))}catch(e){}}
-function start(d){if(d&&d.b&&d.f)S=d;S.proy=Object.assign({nombre:'Ampliación Nave Drymill',mandante:'CMPC',codigo:'',ubicacion:'',rev:'0'},S.proy||{});pySync();sync();drawCub();drawBud();drawP();show();snap()}
+function start(d){if(d&&d.b&&d.f)S=d;S.proy=Object.assign({nombre:'Ampliación Nave Drymill',mandante:'CMPC',codigo:'',ubicacion:'',rev:'0'},S.proy||{});pySync();if(typeof pwPintar==='function')pwPintar();sync();drawCub();drawBud();drawP();show();snap()}
 let LS={};try{LS=JSON.parse(localStorage.getItem('ing-ppto-v1')||'{}')}catch(e){}
 window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??LS);
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
@@ -382,8 +399,57 @@ $('pyNuevo').onclick=()=>{
  if(!confirm('¿Empezar un proyecto nuevo? Lo que no haya guardado del proyecto actual se pierde.'))return;
  PYF={nombre:'',fh:null};
  start({f:[],a:[],b:B0.map(x=>x.t==='it'?{...x,q:0}:{...x}),kg:'0.0062',pm:'adj',gg:12,ut:20,sup:0,cont:0,pq:'',bq:'',proy:{nombre:'',mandante:'',codigo:'',ubicacion:'',rev:'A'}});
- pyFileLbl();$('pyNom').focus()};
+ pyFileLbl();pwSelector()};
 pyFileLbl();
+
+/* ---------- PROYECTO DE POWER o independiente (como en las planillas de la Mesa) ----------
+   Lista: colección «proyectos» de POWER ({codigo, mandante, proyecto}) leída con la sesión de Archivo ING
+   (../archivo/archivo-api.js). Con proyecto de POWER, nombre, mandante y código quedan fijos; independiente: libres. */
+let ARCH=null;
+function archCargar(){if(window.INGArchivo)return Promise.resolve(window.INGArchivo);if(!ARCH)ARCH=new Promise((ok,ko)=>{const s=document.createElement('script');s.src='../archivo/archivo-api.js?v=6';
+ s.onload=()=>window.INGArchivo?ok(window.INGArchivo):ko(new Error('módulo no disponible'));s.onerror=()=>{ARCH=null;s.remove();ko(new Error('sin conexión'))};document.head.appendChild(s)});return ARCH}
+const pwNorm=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+const pwCli=p=>String(p.mandante||'').trim()||'(Sin cliente)';
+function pwPintar(){const P=S.proy,pw=!!P.power;
+ document.querySelectorAll('[data-py="nombre"],[data-py="mandante"],[data-py="codigo"]').forEach(i=>{i.readOnly=pw;i.title=pw?'Lo fija el proyecto de POWER':''});
+ $('pwEst').innerHTML=pw?`<b>Proyecto POWER</b> ${esc(P.codigo)} · ${esc(P.nombre)} <span>· ${esc(P.mandante)}</span>`:(P.power===false?'<b>Proyecto independiente</b> (sin proyecto de POWER: datos libres)':'<b>Sin proyecto elegido</b>');
+ $('proy').classList.toggle('pw',pw);$('proy').classList.toggle('indep',P.power===false)}
+function pwFijar(p){Object.assign(S.proy,p?{power:true,codigo:String(p.codigo),mandante:p.mandante||'',nombre:p.proyecto||''}:{power:false});pySync();pwPintar();snap()}
+function pwSelector(){
+ let v=$('pwSel');if(v)v.remove();v=document.createElement('div');v.id='pwSel';
+ const P=S.proy;
+ v.innerHTML=`<div class="ps-box" role="dialog" aria-label="Proyecto de POWER"><div class="ps-top"><b>Proyecto de este presupuesto</b><button type="button" class="x ps-x" title="Cerrar">✕</button></div>
+ <div class="ps-ind"><button type="button" data-ind="1"${P.power===false?' class="pri"':''}>${P.power===false?'✓ Seguir como proyecto independiente':'Proyecto independiente (sin POWER)'}</button><span>Para presupuestos que no pertenecen a ningún proyecto de POWER.</span></div>
+ ${P.power?`<div class="ps-paso"><button type="button" class="pri" data-seguir="1">✓ Seguir con ${esc(P.codigo)} — ${esc(P.nombre)}</button></div>`:''}
+ <input type="search" class="ps-q" placeholder="Buscar cliente"><div class="ps-est"></div><div class="ps-lista"></div></div>`;
+ document.body.appendChild(v);
+ const q=v.querySelector('.ps-q'),est=v.querySelector('.ps-est'),lista=v.querySelector('.ps-lista');let L=[],cli=null;
+ const cerrar=()=>{v.remove();document.removeEventListener('keydown',tecla)},tecla=e=>{if(e.key==='Escape')cerrar()};document.addEventListener('keydown',tecla);
+ v.addEventListener('click',e=>{const t=e.target;
+  if(t===v||t.closest('.ps-x')||t.closest('[data-seguir]'))return cerrar();
+  if(t.closest('[data-ind]')){pwFijar(null);cerrar();return}
+  if(t.closest('[data-volver]')){cli=null;q.value='';pintar();return}
+  const c=t.closest('[data-cli]');if(c){cli=c.dataset.cli;q.value='';pintar();q.focus();return}
+  const it=t.closest('[data-cod]');if(it){const p=L.find(x=>String(x.codigo)===it.dataset.cod);if(p){pwFijar(p);cerrar()}}});
+ function pintar(){const w=pwNorm(q.value).split(/\s+/).filter(Boolean),ok=t=>w.every(x=>pwNorm(t).includes(x));
+  if(cli===null){q.placeholder='Buscar cliente';const G={};L.forEach(p=>{(G[pwCli(p)]=G[pwCli(p)]||[]).push(p)});
+   const C=Object.keys(G).sort((a,b)=>pwNorm(a).localeCompare(pwNorm(b))).filter(ok);
+   lista.innerHTML='<div class="ps-paso">1. Elija el <b>cliente</b></div>'+(C.map(c=>`<button type="button" class="ps-it${P.power&&P.mandante===c?' sel':''}" data-cli="${esc(c)}"><b>${esc(c)}</b><small>${G[c].length} proyecto${G[c].length>1?'s':''}</small></button>`).join('')||(L.length?'<div class="ps-vacio">Ningún cliente coincide.</div>':''));return}
+  q.placeholder='Buscar proyecto de '+cli;const F=L.filter(p=>pwCli(p)===cli&&ok(p.codigo+' '+(p.proyecto||'')));
+  lista.innerHTML=`<div class="ps-paso"><button type="button" class="x" data-volver="1">← Clientes</button> 2. Elija el <b>proyecto</b> de <b>${esc(cli)}</b></div>`+(F.map(p=>`<button type="button" class="ps-it${P.power&&P.codigo===String(p.codigo)?' sel':''}" data-cod="${esc(p.codigo)}"><b>${esc(p.codigo)}</b><span>${esc(p.proyecto||'')}</span></button>`).join('')||'<div class="ps-vacio">Ningún proyecto coincide.</div>')}
+ q.addEventListener('input',pintar);
+ const usar=(l,aviso)=>{L=l.filter(p=>p&&p.codigo).sort((a,b)=>String(b.creado||'').localeCompare(String(a.creado||''))||String(b.codigo).localeCompare(String(a.codigo)));est.textContent=aviso||'';pintar()};
+ let cache=null;try{cache=JSON.parse(localStorage.getItem('mesa_power_proyectos')||'null')}catch(e){}
+ if(cache&&cache.length)usar(cache,'Leyendo POWER…');else est.textContent='Leyendo POWER…';
+ archCargar().then(A=>{
+  const leer=()=>{A.proyectos().then(l=>{try{localStorage.setItem('mesa_power_proyectos',JSON.stringify(l.map(p=>({codigo:p.codigo,mandante:p.mandante||'',proyecto:p.proyecto||'',creado:p.creado||''}))))}catch(e){}usar(l,(A.email?'Cuenta '+A.email+' · ':'')+l.length+' proyectos.')})
+   .catch(e=>{if(e&&e.code==='auth')login(e.message);else est.textContent='No se pudo leer POWER: '+((e&&e.message)||e)+(L.length?' (lista guardada)':'')})};
+  const login=msg=>{est.innerHTML=(msg&&msg!=='Sin sesión'?esc(msg)+'. ':'')+'Inicie sesión con su cuenta de POWER (la misma de Archivo ING):<span class="ps-login"><input type="email" class="t ps-mail" placeholder="correo"><input type="password" class="t ps-pass" placeholder="contraseña"><button type="button" class="pri ps-entrar">Entrar</button></span>';
+   const entrar=()=>A.login(est.querySelector('.ps-mail').value.trim(),est.querySelector('.ps-pass').value).then(leer).catch(e=>alert('No se pudo iniciar sesión: '+((e&&e.message)||e)));
+   est.querySelector('.ps-entrar').onclick=entrar;est.querySelector('.ps-pass').addEventListener('keydown',e=>{if(e.key==='Enter')entrar()})};
+  if(!A.conectado)login();else leer()}).catch(()=>{est.textContent='Sin conexión con POWER'+(L.length?': se muestra la última lista leída.':'.')});
+ setTimeout(()=>q.focus(),0)}
+$('pwElegir').onclick=pwSelector;
 
 /* ---------- DOCUMENTO OFICIAL (hoja ING): cubicación, presupuesto, CAPEX y consolidado ---------- */
 const N=window.ING_NORMA||{empresa:'ING ESTRUCTURAL — Proyectos Civiles e Industriales',direccion:'Angol 47, of. 404, Concepción · +56 9 9884 7164',firma:['J. GERMÁN AGUILERA HAFNER','Ingeniero Civil','ING Estructural']};
