@@ -139,7 +139,10 @@ const RX_TIT = /^(PLANTA|FUNDACI[OÓ]N|CORTE|SECCI[OÓ]N|ELEVACI[OÓ]N|DETALLE|M
 const RX_EXIST = /EXIST|DEMOL/i;
 
 function preparar(M) {
-  const T = [], D = [], P = [], B = [];
+  const T = [], D = [], P = [], B = [], SG = [];
+  const seg = (x1, y1, x2, y2, capa) => { const l = Math.hypot(x2 - x1, y2 - y1); if (l < 200) return;
+    const h = Math.abs(y2 - y1) < 1, vv = Math.abs(x2 - x1) < 1; if (!h && !vv) return;
+    SG.push(h ? { o: 'h', c: (y1 + y2) / 2, a: Math.min(x1, x2), b: Math.max(x1, x2), capa } : { o: 'v', c: (x1 + x2) / 2, a: Math.min(y1, y2), b: Math.max(y1, y2), capa }); };
   M.ms.forEach(e => {
     switch (e.t) {
       case 'TEXT': T.push({ s: limpiarTexto(e.txt).trim(), x: e.x, y: e.y, h: e.h40 || 0, capa: e.capa }); break;
@@ -157,8 +160,11 @@ function preparar(M) {
         D.push({ med, forzada, txt, ang, x: e.x2 ?? (a[0] + b[0]) / 2, y: e.y2 ?? (a[1] + b[1]) / 2, a, b, capa: e.capa });
         break;
       }
+      case 'LINE': seg(e.x, e.y, e.x2, e.y2, e.capa); break;
       case 'LWPOLYLINE': case 'POLYLINE': {
-        const p = e.p; if (p.length < 3) break;
+        const p = e.p; for (let k = 1; k < p.length; k++) seg(p[k - 1][0], p[k - 1][1], p[k][0], p[k][1], e.capa);
+        if (p.length > 2 && (e.f70 & 1)) seg(p[p.length - 1][0], p[p.length - 1][1], p[0][0], p[0][1], e.capa);
+        if (p.length < 3) break;
         const cerr = (e.f70 & 1) || (Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) < 1);
         if (!cerr) break;
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -204,6 +210,7 @@ function preparar(M) {
     v.D = D.filter(d => dentro(d, v));
     v.P = P.filter(p => dentroR(p, v));
     v.B = B.filter(b => dentro(b, v));
+    v.SG = SG.filter(g => (g.o === 'h' ? (g.c >= v.y0 && g.c <= v.y1 && g.a >= v.x0 && g.b <= v.x1) : (g.c >= v.x0 && g.c <= v.x1 && g.a >= v.y0 && g.b <= v.y1)));
     // títulos: atributos de bloques de título y textos que parten como título
     const tit = [];
     v.B.forEach(b => Object.values(b.at).forEach(s => { s = limpiarTexto(s).trim(); if (RX_TIT.test(s)) tit.push(s); }));
@@ -215,6 +222,36 @@ function preparar(M) {
     v.llamados = v.B.filter(b => !/secci|corte|titulo|nivel/i.test(b.bloque)).flatMap(b => Object.values(b.at)).map(s => String(s).trim()).filter(s => /^[A-Z]{1,2}\d?$|^\d{1,2}$/.test(s));
   });
   return { M, T, D, P, B, V, dup };
+}
+
+// Contorno de un corte (polilínea ortogonal): banda inferior y torres sobre ella
+function perfilCorte(poly) {
+  const ys = [...new Set(poly.p.map(q => Math.round(q[1])))].sort((a, b) => a - b);
+  if (ys.length < 2) return null;
+  const base = ys[0], top = ys[ys.length - 1];
+  const W = poly.w, h1 = ys[1] - base;
+  const arriba = poly.p.filter(q => Math.round(q[1]) === top).map(q => q[0]).sort((a, b) => a - b);
+  const torres = []; for (let k = 0; k + 1 < arriba.length; k += 2) torres.push(arriba[k + 1] - arriba[k]);
+  return { W, h1, h2: top - base - h1, torres };
+}
+// Tramos de elementos lineales en planta: pares de líneas paralelas separadas W (± 5 mm) que se traslapan
+function tramosBanda(SG, W, excl) {
+  const out = [];
+  ['h', 'v'].forEach(o => {
+    const L = SG.filter(g => g.o === o && !excl(g)).sort((a, b) => a.c - b.c);
+    for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
+      const d = L[j].c - L[i].c; if (d > W + 5) break; if (d < W - 5) continue;
+      const a = Math.max(L[i].a, L[j].a), b = Math.min(L[i].b, L[j].b);
+      if (b - a > 300) out.push({ o, c: (L[i].c + L[j].c) / 2, a, b, l: b - a });
+    }
+  });
+  // un mismo tramo puede salir dos veces (líneas repetidas o partidas): se fusionan los traslapos
+  const res = [];
+  out.sort((x, y) => x.o.localeCompare(y.o) || x.c - y.c || x.a - y.a).forEach(t => {
+    const u = res.find(r => r.o === t.o && Math.abs(r.c - t.c) < 5 && t.a < r.b - 1 && t.b > r.a + 1);
+    if (u) { u.a = Math.min(u.a, t.a); u.b = Math.max(u.b, t.b); u.l = u.b - u.a; } else res.push(Object.assign({}, t));
+  });
+  return res;
 }
 
 // ---------- 3. Cubicación de fundaciones ----------
@@ -348,7 +385,53 @@ function cubicar(M) {
     }
     if (!vistos.size) avisos.push({ g: 'media', s: `${F.marca}: no se ubicaron las mallas de la zapata (texto «Ø..@..; largo»).` });
   });
-  return { fundaciones: fund, barras, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
+  // Elementos lineales: muros y vigas de fundación (corrida + muro o viga sobre ella)
+  const lineales = [];
+  const vistosL = new Set();
+  V.forEach(v => v.titulos.forEach(t => {
+    const m = t.match(/^MURO\s+(M[\w.]*)/i) || t.match(/^VIGA\s+(?:DE\s+)?FUNDACI[OÓ]N\s+([\w.\/-]+)/i); if (!m) return;
+    const marca = m[1].toUpperCase(); if (vistosL.has(marca)) return; vistosL.add(marca);
+    const cont = v.P.filter(p => !p.ex && p.p.length >= 6).sort((a, b) => b.w * b.hh - a.w * a.hh)[0];
+    const pc = cont && perfilCorte(cont);
+    const E = { marca, tipo: /^MURO/i.test(t) ? 'Muro' : 'Viga de fundación', hoja: v.hoja, escala: v.esc, W: null, h1: null, e: null, h2: null, tramos: [], notas: [] };
+    if (pc && pc.torres.length === 1) { E.W = pc.W / 1000; E.h1 = pc.h1 / 1000; E.e = pc.torres[0] / 1000; E.h2 = pc.h2 / 1000; }
+    else if (pc) { E.W = pc.W / 1000; E.h1 = (pc.h1 + pc.h2) / 1000; E.notas.push('corte sin muro o viga sobre la corrida'); }
+    else avisos.push({ g: 'alta', s: `${marca}: no se ubicó el contorno del corte en la vista «${t}».` });
+    E.vf = v.T.map(x => x.s.match(/V\.?\s?F\.?\s*\|?\s*\|?\s*(\d{2,4})\s*\/\s*(\d{2,4})/)).find(Boolean) || null;
+    lineales.push(E);
+  }));
+  // especificación «V.F. ancho/alto» escrita en los detalles (viga de fundación sobre corrida)
+  const vfTxt = V.flatMap(v => v.T).map(x => x.s.match(/V\.?\s?F\.?\s*\|?\s*\|?\s*(\d{2,4})\s*\/\s*(\d{2,4})/)).find(Boolean);
+  if (lineales.length && plantas.length) {
+    const etiquetas = plantas.flatMap(pv => pv.T).filter(t => !RX_EXIST.test(t.capa)).map(t => {
+      const m = t.s.match(/^MURO\s+(M[\w.]*)/i) || t.s.match(/^V\.?\s?F\.?\s*([\w.\/-]+)/i); return m ? { x: t.x, y: t.y, k: m[1].toUpperCase() } : null; }).filter(Boolean);
+    const anchos = [...new Set(lineales.filter(E => E.W).map(E => Math.round(E.W * 1000)))];
+    anchos.forEach(W => {
+      const mios = lineales.filter(E => E.W && Math.round(E.W * 1000) === W);
+      const tr = plantas.flatMap(pv => tramosBanda(pv.SG, W, g => RX_EXIST.test(g.capa)));
+      let vfE = null, cortos = 0;
+      tr.forEach(t => {
+        if (t.l < 1000) { cortos++; return; }
+        const cx = t.o === 'h' ? (t.a + t.b) / 2 : t.c, cy = t.o === 'h' ? t.c : (t.a + t.b) / 2;
+        // la marca debe quedar al costado del tramo: dentro de su largo (± 0,5 m) y a menos de 1,5 m de su eje
+        const cand = etiquetas.filter(e => mios.some(E => E.marca === e.k)).map(e => { const u = t.o === 'h' ? e.x : e.y, w = t.o === 'h' ? e.y : e.x;
+          return { e, d: (u >= t.a - 500 && u <= t.b + 500) ? Math.abs(w - t.c) : Infinity }; }).sort((a, b) => a.d - b.d)[0];
+        let E = cand && cand.d < 1500 ? mios.find(E => E.marca === cand.e.k) : null;
+        if (!E && vfTxt) {
+          // tramo sin marca: viga de fundación según la especificación V.F. del plano, con la corrida del elemento que la usa
+          if (!vfE) { const base = mios.find(x => x.vf) || mios[0];
+            vfE = { marca: 'V.F. ' + vfTxt[1] + '/' + vfTxt[2], tipo: 'Viga de fundación', hoja: base.hoja, escala: base.escala, W: W / 1000, h1: base.h1, e: +vfTxt[1] / 1000, h2: +vfTxt[2] / 1000, tramos: [],
+              notas: [`tramos de ${W} mm sin marca en planta: se cubican como viga de fundación ${vfTxt[1]}/${vfTxt[2]} sobre corrida de ${W} × ${Math.round(base.h1 * 1000)} mm (la de ${base.marca}); confirmar`], deducida: true };
+            lineales.push(vfE); }
+          E = vfE;
+        }
+        if (E) E.tramos.push(Math.round(t.l)); else avisos.push({ g: 'media', s: `Tramo de ${Math.round(t.l)} mm con ancho ${W} mm en planta sin marca de muro o viga cercana: no se cubicó.` });
+      });
+      if (cortos) lecturas.push(`${cortos} pares de líneas de ${W} mm de separación con menos de 1 m de largo no se tomaron como muro ni viga.`);
+    });
+    lineales.forEach(E => { E.L = E.tramos.reduce((a, b) => a + b, 0) / 1000; if (!E.tramos.length) avisos.push({ g: 'alta', s: `${E.marca}: no se ubicaron sus tramos en la planta de fundaciones.` }); });
+  }
+  return { fundaciones: fund, lineales, barras, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
 }
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
