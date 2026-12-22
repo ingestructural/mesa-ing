@@ -140,13 +140,15 @@ const RX_EXIST = /EXIST|DEMOL/i;
 
 function preparar(M) {
   const T = [], D = [], P = [], B = [], SG = [];
+  const SA = [];
   const seg = (x1, y1, x2, y2, capa) => { const l = Math.hypot(x2 - x1, y2 - y1); if (l < 200) return;
+    if (l >= 1000) SA.push({ x1, y1, x2, y2, l, ang: ((Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI) + 180) % 180, capa });
     const h = Math.abs(y2 - y1) < 1, vv = Math.abs(x2 - x1) < 1; if (!h && !vv) return;
     SG.push(h ? { o: 'h', c: (y1 + y2) / 2, a: Math.min(x1, x2), b: Math.max(x1, x2), capa } : { o: 'v', c: (x1 + x2) / 2, a: Math.min(y1, y2), b: Math.max(y1, y2), capa }); };
   M.ms.forEach(e => {
     switch (e.t) {
-      case 'TEXT': T.push({ s: limpiarTexto(e.txt).trim(), x: e.x, y: e.y, h: e.h40 || 0, capa: e.capa }); break;
-      case 'MTEXT': T.push({ s: limpiarMText(e.txt), x: e.x, y: e.y, h: e.h40 || 0, capa: e.capa }); break;
+      case 'TEXT': T.push({ s: limpiarTexto(e.txt).trim(), x: e.x, y: e.y, h: e.h40 || 0, capa: e.capa, rot: e.ang || 0 }); break;
+      case 'MTEXT': T.push({ s: limpiarMText(e.txt), x: e.x, y: e.y, h: e.h40 || 0, capa: e.capa, rot: e.x2 != null && e.y2 != null && (e.x2 || e.y2) ? Math.atan2(e.y2, e.x2) * 180 / Math.PI : (e.ang || 0) }); break;
       case 'DIMENSION': {
         const tipo = (e.f70 || 0) & 7;
         if (tipo > 1) break;                      // solo cotas lineales y alineadas
@@ -210,6 +212,10 @@ function preparar(M) {
     v.D = D.filter(d => dentro(d, v));
     v.P = P.filter(p => dentroR(p, v));
     v.B = B.filter(b => dentro(b, v));
+    v.SA = SA.filter(g => g.x1 >= v.x0 && g.x1 <= v.x1 && g.y1 >= v.y0 && g.y1 <= v.y1 && g.x2 >= v.x0 && g.x2 <= v.x1 && g.y2 >= v.y0 && g.y2 <= v.y1);
+    // posición de cada título (para separar varias vistas dentro de una misma ventana)
+    v.posTit = [];
+    v.B.forEach(b => Object.values(b.at).forEach(s0 => { const s1 = limpiarTexto(s0).trim(); if (RX_TIT.test(s1)) v.posTit.push({ s: s1, x: b.x, y: b.y }); }));
     v.SG = SG.filter(g => (g.o === 'h' ? (g.c >= v.y0 && g.c <= v.y1 && g.a >= v.x0 && g.b <= v.x1) : (g.c >= v.x0 && g.c <= v.x1 && g.a >= v.y0 && g.b <= v.y1)));
     // títulos: atributos de bloques de título y textos que parten como título
     const tit = [];
@@ -458,7 +464,46 @@ function cubicar(M) {
   const cols = Object.values(columnas);
   cols.forEach(C => { if (C.L == null) avisos.push({ g: 'alta', s: `Columna ${C.marca}: no hay vista «COLUMNA ${C.marca}» con su largo.` });
     if (!C.N) avisos.push({ g: 'media', s: `Columna ${C.marca}: dibujada, pero ninguna zapata la nombra en su planta.` }); });
-  return { fundaciones: fund, lineales, columnas: cols, barras, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
+  // Perfiles de acero en elevaciones: cada texto de perfil se asocia a la línea paralela más cercana (su largo es el de la barra)
+  const RX_PERFIL = /\b(TB|TUB|CA|CAJ\.?|OC|IN|IPE|IPB|HEA|HEB|W~?|L|C|PL)\s?\d{1,4}(?:\s?[xX×]\s?\d+(?:[.,]\d+)?){1,4}\b/;
+  const perfiles = [];
+  V.filter(v => v.titulos.some(t => /^ELEVACI[OÓ]N/i.test(t))).forEach(v => {
+    const tits = v.posTit.filter(t => /^ELEVACI[OÓ]N/i.test(t.s));
+    v.T.forEach(t => {
+      const m = t.s.match(RX_PERFIL); if (!m || /^COLUMNA/i.test(t.s)) return;
+      // vista a la que pertenece: el título más cercano que queda bajo el texto
+      const ti = tits.filter(q => q.y < t.y).sort((a, b) => (t.y - a.y) + Math.abs(t.x - a.x) * 0.3 - ((t.y - b.y) + Math.abs(t.x - b.x) * 0.3))[0] || tits[0];
+      if (!ti) return;
+      const ejes = (ti.s.match(/EJES?\s+(.+)$/i) || [])[1] || '';
+      const nEjes = Math.max(1, ejes.split(/,|\by\b/).map(x => x.trim()).filter(Boolean).length);
+      const th = ((t.rot % 180) + 180) % 180;
+      const perfil = m[0].replace(/\s+/g, ' '), tip = /TIP/i.test(t.s);
+      // rótulo con directriz (texto con varias líneas o con palabras): la barra está en la punta de la directriz, no junto al texto
+      const desnudo = t.s.replace(/\(?TIP\.?\)?/i, '').trim() === m[0].trim();
+      if (!desnudo) { perfiles.push({ vista: ti.s, perfil, texto: t.s, L: null, n: nEjes, tip, hoja: v.hoja, nota: 'rótulo con directriz: largo no medido' }); return; }
+      const cand = v.SA.filter(g => !/EJE|AXIS|COTA|DIM|TEXT|ACHUR|SIMB|REF|DEFPOINT/i.test(g.capa)).map(g => {
+        let da = Math.abs(g.ang - th); da = Math.min(da, 180 - da); if (da > 3) return null;
+        const ux = (g.x2 - g.x1) / g.l, uy = (g.y2 - g.y1) / g.l, px = t.x - g.x1, py = t.y - g.y1;
+        const u = px * ux + py * uy, d = Math.abs(px * uy - py * ux);
+        if (u < -0.1 * g.l || u > 1.1 * g.l || d > 8 * (t.h || 100)) return null;
+        return { g, d };
+      }).filter(Boolean).sort((a, b) => a.d - b.d);
+      if (!cand.length) { perfiles.push({ vista: ti.s, perfil, texto: t.s, L: null, n: nEjes, tip, hoja: v.hoja, nota: 'no se ubicó la barra junto al texto' }); return; }
+      // entre las líneas paralelas más cercanas (alas del perfil) se toma la más larga
+      const d0 = cand[0].d, grupo = cand.filter(c => c.d <= d0 + 3 * (t.h || 100));
+      const best = grupo.sort((a, b) => b.g.l - a.g.l)[0].g, L = best.l;
+      let rep = 1, nota = '';
+      if (tip) {
+        // típico: barras iguales y paralelas en la misma vista (misma capa y largo ± 1 %), cada una dibujada con varias líneas
+        const iguales = v.SA.filter(g => g.capa === best.capa && Math.abs(g.l - L) <= 0.01 * L && Math.min(Math.abs(g.ang - best.ang), 180 - Math.abs(g.ang - best.ang)) < 1 && Math.hypot(g.x1 - best.x1, g.y1 - best.y1) < 30 * L);
+        const porBarra = Math.max(1, grupo.filter(c => Math.abs(c.g.l - L) <= 0.01 * L).length);
+        rep = Math.max(1, Math.round(iguales.length / porBarra)); nota = `típico: ${rep} barras iguales contadas en la vista (revisar)`;
+      }
+      if (L > 30000) { perfiles.push({ vista: ti.s, perfil, texto: t.s, L: Math.round(L) / 1000, n: nEjes * rep, tip, hoja: v.hoja, nota: 'la línea junto al texto mide más de 30 m: puede ser una línea de referencia', revisar: true }); return; }
+      perfiles.push({ vista: ti.s, perfil, texto: t.s, L: Math.round(L) / 1000, n: nEjes * rep, tip, hoja: v.hoja, nota, revisar: tip });
+    });
+  });
+  return { fundaciones: fund, lineales, columnas: cols, perfiles, barras, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
 }
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
