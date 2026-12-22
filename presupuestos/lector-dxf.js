@@ -345,6 +345,20 @@ function cubicar(M) {
         F.ped.push({ tipo: 'Pedestal', l: Math.max(ext.w, ext.h) / 1000, b: Math.min(ext.w, ext.h) / 1000, h: Hp / 1000, son: nPed });
       }
     } else if (Hp) F.notas.push(`el corte muestra ${Math.round(Hp)} mm de pedestal, pero su contorno no se ubicó en la planta del tipo`);
+    // columnas que recibe la zapata (texto «COLUMNA Cx 500x550» en su planta) y cuántas (contornos del tamaño de la columna)
+    const colTxt = v.T.map(t => t.s.match(/COLUMNA\s+(C[\w.]*)\s*\|?\s*(\d{3,4})\s*[xX]\s*(\d{3,4})/i)).filter(Boolean);
+    if (!colTxt.length) {
+      // contorno de columna dentro del cáliz sin texto que la nombre
+      const cz = F.ped.find(p => p.tipo === 'Cáliz');
+      const chico = cz && rect.filter(p => enCaja(p) && p.w < 900 && p.hh < 900).sort((a, b) => a.w * a.hh - b.w * b.hh)[0];
+      if (chico) { F.columnas = { marca: 'C?', a: Math.round(chico.w), b: Math.round(chico.hh), n: rect.filter(p => enCaja(p) && cerca(p.w, chico.w, 5) && cerca(p.hh, chico.hh, 5)).length || 1 };
+        F.notas.push(`recibe columna de ${Math.round(chico.w)} × ${Math.round(chico.hh)} mm sin marca en su planta`); }
+    }
+    if (colTxt.length) {
+      const cw = +colTxt[0][2], chh = +colTxt[0][3];
+      const nCol = rect.filter(p => enCaja(p) && ((cerca(p.w, cw, 5) && cerca(p.hh, chh, 5)) || (cerca(p.w, chh, 5) && cerca(p.hh, cw, 5)))).length || 1;
+      F.columnas = { marca: colTxt[0][1].toUpperCase(), a: cw, b: chh, n: nCol };
+    }
     if (!F.N) avisos.push({ g: 'alta', s: `${marca}: no aparece en la planta de fundaciones (N° = 0).` });
     if (!(F.L > 0 && F.B > 0)) avisos.push({ g: 'alta', s: `${marca}: no se pudieron leer L y B en la planta del tipo.` });
     if (F.H == null) avisos.push({ g: 'alta', s: `${marca}: no se pudo leer la altura H en sus cortes (${F.cortes.join(', ') || 'sin cortes'}).` });
@@ -431,7 +445,20 @@ function cubicar(M) {
     });
     lineales.forEach(E => { E.L = E.tramos.reduce((a, b) => a + b, 0) / 1000; if (!E.tramos.length) avisos.push({ g: 'alta', s: `${E.marca}: no se ubicaron sus tramos en la planta de fundaciones.` }); });
   }
-  return { fundaciones: fund, lineales, barras, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
+  // Columnas (prefabricadas o in situ): vista «COLUMNA Cx»; largo = cota vertical mayor (vale el texto escrito si la cota está acortada)
+  const columnas = {};
+  fund.forEach(F => { if (!F.columnas) return; const c = F.columnas; const k = c.marca;
+    columnas[k] = columnas[k] || { marca: k, a: c.a / 1000, b: c.b / 1000, L: null, N: 0, de: [], notas: [] };
+    columnas[k].N += c.n * F.N; columnas[k].de.push(`${F.marca} (${c.n} × ${F.N})`); });
+  V.forEach(v => v.titulos.forEach(t => { const m = t.match(/^COLUMNA\s+(C[\w.]*)$/i); if (!m || !(v.esc > 0 && v.esc <= 50)) return; const k = m[1].toUpperCase();
+    const C = columnas[k] = columnas[k] || { marca: k, a: null, b: null, L: null, N: 0, de: [], notas: [] };
+    const vs = v.D.filter(d => d.ang === 90).map(d => ({ val: d.forzada != null ? d.forzada : d.med, f: d.forzada != null })).sort((a, b) => b.val - a.val);
+    if (vs[0] && (C.L == null || vs[0].val / 1000 > C.L)) { C.L = vs[0].val / 1000; C.hoja = v.hoja; C.notas = C.notas.filter(n => !/^largo/.test(n)); if (vs[0].f) C.notas.push(`largo ${vs[0].val} mm tomado del texto de la cota (el dibujo está acortado)`); }
+    if (/PREFABRIC/i.test(v.titulos.join(' '))) C.prefabricada = true; }));
+  const cols = Object.values(columnas);
+  cols.forEach(C => { if (C.L == null) avisos.push({ g: 'alta', s: `Columna ${C.marca}: no hay vista «COLUMNA ${C.marca}» con su largo.` });
+    if (!C.N) avisos.push({ g: 'media', s: `Columna ${C.marca}: dibujada, pero ninguna zapata la nombra en su planta.` }); });
+  return { fundaciones: fund, lineales, columnas: cols, barras, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
 }
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
