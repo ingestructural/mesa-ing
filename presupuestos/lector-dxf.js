@@ -225,7 +225,7 @@ function preparar(M) {
     // letra de sección/corte dibujada en la vista (bloque de título de sección)
     v.secciones = v.B.filter(b => /secci|corte/i.test(b.bloque)).map(b => String(Object.values(b.at)[0] || '').trim()).filter(Boolean);
     // llamados de corte (bloques con una letra o número corto) que NO son títulos de sección
-    v.llamados = v.B.filter(b => !/secci|corte|titulo|nivel/i.test(b.bloque)).flatMap(b => Object.values(b.at)).map(s => String(s).trim()).filter(s => /^[A-Z]{1,2}\d?$|^\d{1,2}$/.test(s));
+    v.llamados = v.B.filter(b => !/secci|corte|titulo|nivel|eje|^vert-|^hor-|detalle|vista/i.test(b.bloque)).flatMap(b => Object.values(b.at)).map(s => String(s).trim()).filter(s => /^[A-Z]{1,2}\d?$|^\d{1,2}$/.test(s));
   });
   return { M, T, D, P, B, V, dup };
 }
@@ -503,7 +503,22 @@ function cubicar(M) {
       perfiles.push({ vista: ti.s, perfil, texto: t.s, L: Math.round(L) / 1000, n: nEjes * rep, tip, hoja: v.hoja, nota, revisar: tip });
     });
   });
-  return { fundaciones: fund, lineales, columnas: cols, perfiles, barras, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
+  // Revisión del set: cortes llamados y dibujados, cotas con texto escrito a mano
+  const revision = [];
+  const llam = new Set(), dib = new Set();
+  V.forEach(v => { v.llamados.forEach(l => llam.add(l)); v.secciones.forEach(l => dib.add(l)); v.B.filter(x => /detalle|vista/i.test(x.bloque) && !/ref/i.test(x.bloque)).forEach(x => dib.add(String(Object.values(x.at)[0] || '').trim())); });
+  const sinDibujo = [...llam].filter(l => !dib.has(l)).sort(), sinLlamado = [...dib].filter(l => !llam.has(l)).sort();
+  if (sinDibujo.length) revision.push({ g: 'media', s: `Cortes llamados en las vistas sin su dibujo: ${sinDibujo.join(', ')}.` });
+  if (sinLlamado.length) revision.push({ g: 'baja', s: `Cortes dibujados que no se llaman desde ninguna vista: ${sinLlamado.join(', ')}.` });
+  const dupSec = {}; V.forEach(v => v.secciones.forEach(l => { (dupSec[l] = dupSec[l] || new Set()).add(v.hoja); }));
+  const forz = W.D.filter(d => d.forzada != null && Math.abs(d.forzada - d.med) > 1);
+  if (forz.length) revision.push({ g: 'baja', s: `${forz.length} cotas tienen el valor escrito a mano y distinto de la medida dibujada (dibujos acortados o cotas por corregir).` });
+  const sinEsc = V.filter(v => v.titulos.length && !(v.esc > 0));
+  if (sinEsc.length) revision.push({ g: 'baja', s: `${sinEsc.length} vistas sin escala legible.` });
+  const cods = M.hojas.map(h => h.cajetin && h.cajetin.map(x => (x.match(/[A-Z]{2,4}-\d{5,6}-[A-Z0-9]{1,3}-\d{3}-[A-Z]{2}-\d{3}/) || [])[0]).find(Boolean)).filter(Boolean);
+  const dupC = cods.filter((c, i) => cods.indexOf(c) !== i);
+  if (dupC.length) revision.push({ g: 'alta', s: `Código de lámina repetido: ${[...new Set(dupC)].join(', ')}.` });
+  return { fundaciones: fund, lineales, columnas: cols, perfiles, barras, revision, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
 }
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
