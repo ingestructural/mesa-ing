@@ -146,6 +146,9 @@ footer{color:var(--mut);font-size:.8rem}
 /* documento oficial (hoja ING) */
 #docv{position:fixed;inset:0;z-index:50;background:rgba(22,33,45,.55);overflow:auto;padding:0 0 40px}
 #docv[hidden]{display:none}
+#docq{position:fixed;inset:0;z-index:60;background:rgba(22,33,45,.55);display:flex;align-items:center;justify-content:center}#docq[hidden]{display:none}
+#docq .dq-box{background:var(--surface);max-width:460px;padding:20px 22px;border-top:4px solid #1F3864;box-shadow:0 6px 24px rgba(0,0,0,.3)}#docq .dq-box p{margin:0 0 14px;font-weight:600}
+.doc tr.sinq td{color:#777}
 #docv .dv-bar{position:sticky;top:0;z-index:2;display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;padding:10px;background:var(--surface);border-bottom:1px solid var(--line);box-shadow:0 2px 8px rgba(0,0,0,.12)}
 #docv .dv-bar b{font-size:.9rem;color:var(--y);margin-right:auto}
 #docv .dv-hoja{background:#fff;color:#111;width:21.59cm;max-width:calc(100% - 24px);margin:24px auto;padding:1.2cm 2.2cm 2cm 1.6cm;box-shadow:0 4px 18px rgba(0,0,0,.25)}
@@ -331,6 +334,7 @@ footer{color:var(--mut);font-size:.8rem}
 </div></main>
 <footer class="band"><div class="wrap">Prototipo de avance. Los datos de Drymill, Nave 4/4 y los valores UF provienen de las planillas de ING y del SII.</div></footer>
 
+<div id="docq" hidden><div class="dq-box"><p id="dqTxt"></p><div class="row"><button class="pri" data-dq="1">Incluir</button><button id="dqNo" data-dq="0">No incluir</button></div></div></div>
 <div id="docv" hidden><div class="dv-bar"><b id="dvTit"></b><button class="pri" id="dvPrint">🖨 Imprimir / Guardar PDF</button><button id="dvClose">✕ Cerrar</button></div><div class="dv-hoja"><div class="doc" id="dvDoc"></div></div></div>
 <script src="xlsx.full.min.js"></script>
 <script src="lector-dxf.js"></script>
@@ -459,7 +463,11 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'||e.shiftKey||e.ctrlKe
  const j=L.indexOf(t);if(j<0||j===L.length-1)return;e.preventDefault();t.dispatchEvent(new Event('change',{bubbles:true}));const n=L[j+1];n.focus();if(n.select&&n.tagName==='INPUT')n.select()});
 document.addEventListener('input',e=>{const t=e.target,k=t.dataset.k;
  if(k){const i=+t.dataset.i,p=t.dataset.p;
-  if(k==='f'){S.f[i][p]=(p==='m'||p==='t')?t.value:(+t.value||0);if(p==='t')drawCub();else updCubK()}
+  if(k==='f'){const z=S.f[i];z[p]=(p==='m'||p==='t')?t.value:(+t.value||0);const nx=S.f[i+1],lig=nx&&nx.t==='P'&&nx.dez;
+   if(p==='t'&&z.t==='Z'&&!lig){S.f.splice(i+1,0,pedDe(z))}
+   if(z.t==='Z'&&lig&&(p==='m'||p==='n')){if(p==='m')nx.m='Pedestal '+z.m;else nx.n=z.n;
+    const q=document.querySelector(`#fT input[data-i="${i+1}"][data-p="${p}"]`);if(q)q.value=nx[p]}
+   if(p==='t')drawCub();else updCubK()}
   else if(k==='a'){S.a[i][p]=p==='e'?t.value:(+t.value||0);updCubK()}
   else if(k==='pb'){S.pb[i][p]=p==='m'?t.value:(t.value===''?null:+t.value);updCubK()}
   else if(k==='s'&&(p==='fam'||p==='psel')){const r=S.s[i];if(p==='fam'){r.fam=t.value;const C=window.CAT_PERF||[];const L=t.value==='ING'?Object.keys(CAT_ACERO):t.value==='otro'?null:(C[+t.value]?C[+t.value].it.map(x=>x[0]):[]);if(L)r.p=''}else{r.p=t.value;const c=perfilKg(r.p);if(c){r.kg=c.kg;r.m2=c.m2;r.f=c.f}else r.f='sin dato'}drawCub();const n=$('sT').tBodies[0].rows[i];if(n){const q=n.querySelector(p==='fam'?'[data-p="psel"],[data-p="p"]':'[data-p="l"]');if(q)q.focus()}}
@@ -469,21 +477,53 @@ document.addEventListener('input',e=>{const t=e.target,k=t.dataset.k;
  snap()});
 document.addEventListener('change',e=>{if(e.target.dataset.p==='t')drawCub()});
 document.addEventListener('click',e=>{const t=e.target;if(t.dataset.del){S[t.dataset.del].splice(+t.dataset.i,1);drawCub();snap()}});
-$('fAdd').onclick=()=>{S.f.push({m:'Nueva',t:'Z',l:1,b:1,h:0.5,n:1});drawCub();snap()};
+// Zapata nueva: entra con su pedestal en la línea siguiente (mismo número de piezas); el pedestal se puede editar o quitar
+const pedDe=z=>({m:'Pedestal '+z.m,t:'P',l:0.5,b:0.5,h:0.5,n:z.n,dez:1});
+$('fAdd').onclick=()=>{const k=S.f.filter(x=>x.t==='Z').length+1,z={m:'Z'+k,t:'Z',l:1,b:1,h:0.5,n:1};S.f.push(z,pedDe(z));drawCub();snap();
+ const q=document.querySelector(`#fT input[data-i="${S.f.length-2}"][data-p="m"]`);if(q){q.focus();q.select()}};
 $('pbAdd').onclick=()=>{S.pb=S.pb||[];S.pb.push({m:'PB.',a:null,b:null,e:null,n:1,np:4,d:null,lp:null});drawCub();snap()};
 $('aAdd').onclick=()=>{S.a.push({e:'Nueva',d:12,l:1,n:1});drawCub();snap()};
 $('sAdd').onclick=()=>{S.s=S.s||[];const c=perfilKg('CA 150x50x15x3');S.s.push({e:'Costanera',p:'CA 150x50x15x3',l:6,n:1,kg:c.kg,m2:c.m2,f:c.f});drawCub();snap()};
 $('pReset').onclick=()=>{if(S.b.some(x=>x.t==='it'&&x.q>0)&&!confirm('¿Reemplazar el presupuesto actual por el ejemplo Drymill?'))return;S.b=B0.map(x=>({...x}));drawBud();snap()};
-$('toBud').onclick=()=>{const t=cubTot(),r2=x=>+x.toFixed(4);
- const Q=[['EXCAVACION MASIVA','M3',t.mas,/^EXCAVACION MASIVA/],['EXCAVACION A MANO','M3',t.mano,/^EXCAVACION A MANO/],['COMPACTACION DE SELLOS','M2',t.sel,/^COMPACTACION DE SELLO/],['RELLENOS LATERALES','M3',t.rel,/^RELLENOS? (LATERAL|COMPACTAD)/],['EXTRACCION DE ESCOMBROS Y RETIRO DE EXCEDENTES','M3',t.exd,/EXCEDENTE|^EXTRACCION DE ESCOMBRO/],['AGOTAMIENTO DE NAPA','GL',t.napa,/AGOTAMIENTO/],
+// Ordena las partidas de obra gruesa reconocidas (mov. de tierras → hormigones → acero) solo dentro de cada subcapítulo
+// y renumera el capítulo B según su jerarquía (B.1, B.1.2, B.1.2.3…), para que el número corresponda al lugar.
+function ordenarB(rk){const i=S.b.findIndex(x=>x.t==='cap'&&x.c==='B');if(i<0)return;let j=i+1;while(j<S.b.length&&S.b[j].t!=='cap')j++;
+ // una partida que quedó en un subcapítulo ajeno (p. ej. rellenos bajo estructuras metálicas) vuelve junto a las de su grupo
+ const gr=n=>n<6?0:n<13?1:2,run=k=>{let a=k,e=k;while(a>i+1&&S.b[a-1].t==='it')a--;while(e<j&&S.b[e].t==='it')e++;return[a,e]};
+ for(let it=0;it<40;it++){let mov=false;
+  for(let k=i+1;k<j&&!mov;k++){const o=rk(S.b[k]);if(o<0)continue;const g=gr(o),[a,e]=run(k);
+   let igual=false;for(let m=a;m<e;m++)if(m!==k&&rk(S.b[m])>=0&&gr(rk(S.b[m]))===g)igual=true;if(igual)continue;
+   const otros=[];for(let m=i+1;m<j;m++)if(m!==k&&rk(S.b[m])>=0&&gr(rk(S.b[m]))===g)otros.push(m);if(!otros.length)continue;
+   const x=S.b.splice(k,1)[0];const ot=otros.map(m=>m>k?m-1:m);
+   const ant=ot.filter(m=>rk(S.b[m])<o),pos=ant.length?Math.max(...ant)+1:Math.min(...ot);S.b.splice(pos,0,x);mov=true}
+  if(!mov)break}
+ for(let k=i+1;k<j;){if(S.b[k].t!=='it'){k++;continue}let e=k;while(e<j&&S.b[e].t==='it')e++;
+  const idx=[];for(let m=k;m<e;m++)if(rk(S.b[m])>=0)idx.push(m);
+  const its=idx.map(m=>S.b[m]).sort((a,b)=>rk(a)-rk(b));idx.forEach((m,n)=>S.b[m]=its[n]);k=e}
+ renumerar()}
+// Numera cada capítulo según su jerarquía (A.1, A.1.1, A.1.1.1…): sin saltos ni códigos repetidos.
+function renumerar(){for(let i=0;i<S.b.length;i++){if(S.b[i].t!=='cap')continue;let j=i+1;while(j<S.b.length&&S.b[j].t!=='cap')j++;
+ const C=String(S.b[i].c),sec=S.b.slice(i+1,j);if(!sec.every(x=>String(x.c).startsWith(C+'.')))continue;
+ const cod=[C],cnt=[0];let lv=0;
+ sec.forEach(x=>{if(x.t==='sub'){let l=Math.max(1,String(x.c).split('.').length-1);if(l>lv+1)l=lv+1;cnt.length=l+1;cnt[l]=(cnt[l]||0)+1;cod.length=l;x.c=cod[l-1]+'.'+cnt[l];cod[l]=x.c;lv=l;cnt[l+1]=0}
+  else{cnt[lv+1]=(cnt[lv+1]||0)+1;x.c=cod[lv]+'.'+cnt[lv+1]}});i=j-1}}
+const QDEF=t=>[['EXCAVACION MASIVA','M3',t.mas,/^EXCAVACION MASIVA/],['EXCAVACION A MANO','M3',t.mano,/^EXCAVACION A MANO/],['COMPACTACION DE SELLOS','M2',t.sel,/^COMPACTACION DE SELLO/],['RELLENOS LATERALES','M3',t.rel,/^RELLENOS? (LATERAL|COMPACTAD)/],['EXTRACCION DE ESCOMBROS Y RETIRO DE EXCEDENTES','M3',t.exd,/EXCEDENTE|^EXTRACCION DE ESCOMBRO/],['AGOTAMIENTO DE NAPA','GL',t.napa,/AGOTAMIENTO/],
   ['EMPLANTILLADO','M3',t.e,/EMPLANTILL/],['HORMIGON FUNDACIONES','M3',t.vF,/HORMIGON.*FUNDACION/],['MOLDAJE FUNDACIONES','M2',t.mF,/MOLDAJE.*FUNDACION/],
   ['HORMIGON MUROS, PILARES, VIGAS Y LOSAS','M3',t.vE,/HORMIGON.*(ELEVACION|ESTRUCTURA|MURO|PILAR|VIGA|LOSA)/],['MOLDAJE MUROS, PILARES, VIGAS Y LOSAS','M2',t.mE,/MOLDAJE.*(ELEVACION|ESTRUCTURA|MURO|PILAR|VIGA|LOSA)/],
   ['HORMIGON RADIER','M3',t.vR,/RADIER/],['ENFIERRADURA A63-42H','KG',t.a,/ENFIERRADURA/],['PLACAS BASE','KG',t.kgPB,/^PLACAS? BASE/,'ESTRUCTURAS METALICAS PROYECTADAS'],['PERNOS DE ANCLAJE','UN',t.nPer,/^PERNOS? (DE )?ANCLAJE/],['ESTRUCTURAS METALICAS','KG',t.kg,/^ESTRUCTURAS? METALICA/],['PINTURA ESTRUCTURA METALICA','M2',t.m2,/^PINTURA (ANTICORROSIVA|ESTRUCTURA|ESMALTE|DE TERMINACION ESTRUCT)/]];
+const rkB=x=>{if(x.t!=='it')return -1;const Q=QDEF({});return Q.findIndex(([,u,,re])=>re.test(norm(x.d))&&x.u===u)};
+$('toBud').onclick=()=>{const t=cubTot(),r2=x=>+x.toFixed(4);const Q=QDEF(t);
  let act=0,nue=0;const capB=()=>{let i=S.b.findIndex(x=>x.t==='cap'&&x.c==='B');if(i<0){S.b.push({t:'cap',c:'B',d:'OBRA GRUESA'});i=S.b.length-1}let j=i+1;while(j<S.b.length&&S.b[j].t!=='cap')j++;return{i,j}};
- Q.forEach(([d,u,q,re,alias])=>{if(!(q>0))return;const x=S.b.find(x=>x.t==='it'&&re.test(norm(x.d))&&x.u===u);if(x){x.q=r2(q);act++;return}
-  const{i,j}=capB();const nums=S.b.slice(i+1,j).map(x=>+String(x.c).split('.').pop()).filter(n=>n>0);let m=precio(d);if(!m&&alias){const a=precio(alias);if(a)m={p:a.p,f:'ING similar'}}
-  S.b.splice(j,0,{t:'it',c:'B.'+((nums.length?Math.max(...nums):0)+1),d,u,q:r2(q),p:m?m.p:0,f:m?m.f:''});nue++});
- drawBud();snap();$('toMsg').textContent=`Presupuesto actualizado: ${act} partida${act===1?'':'s'} con cantidad nueva y ${nue} agregada${nue===1?'':'s'} al capítulo B. Revise la pestaña Presupuesto.`};
+ // orden de obra: cada partida de Q tiene un rango; las nuevas se insertan en su lugar y no al final del capítulo
+ const rk=rkB;
+ Q.forEach(([d,u,q,re,alias],r)=>{if(!(q>0))return;const x=S.b.find(x=>x.t==='it'&&re.test(norm(x.d))&&x.u===u);if(x){x.q=r2(q);act++;return}
+  const{i,j}=capB();let m=precio(d);if(!m&&alias){const a=precio(alias);if(a)m={p:a.p,f:'ING similar'}}
+  // vecino en el mismo grupo (tierras 0-5, hormigones 6-12, acero 13+): después del anterior o antes del siguiente
+  const gr=n=>n<6?0:n<13?1:2,bus=(mismo)=>{let p=-1;for(let k=i+1;k<j;k++){const o=rk(S.b[k]);if(o>=0&&o<r&&(!mismo||gr(o)===gr(r)))p=k+1}
+   if(p<0)for(let k=i+1;k<j;k++){const o=rk(S.b[k]);if(o>r&&(!mismo||gr(o)===gr(r))){p=k;break}}return p};
+  let pos=bus(true);if(pos<0)pos=bus(false);if(pos<0)pos=r<6?i+1:j;
+  S.b.splice(pos,0,{t:'it',c:'B.0',d,u,q:r2(q),p:m?m.p:0,f:m?m.f:''});nue++});
+ ordenarB(rk);drawBud();snap();$('toMsg').textContent=`Presupuesto actualizado: ${act} partida${act===1?'':'s'} con cantidad nueva y ${nue} agregada${nue===1?'':'s'} al capítulo B. Revise la pestaña Presupuesto.`};
 
 
 const norm=s=>String(s??'').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[.,]/g,' ').replace(/\s+/g,' ').trim();
@@ -563,7 +603,7 @@ $('dxfLlevar').onclick=()=>{const R=S.dxf;if(!R)return;const ok=R.fundaciones.fi
 function sync(){$('kgF').value=S.kg;$('pMode').value=S.pm;$('gg').value=S.gg;$('ut').value=S.ut;$('sup').value=S.sup;$('cont').value=S.cont;$('pq').value=S.pq;$('bq').value=S.bq}
 function snap(){window.claude?.hot?.snapshot?.(()=>S);try{localStorage.setItem('ing-ppto-v1',JSON.stringify(S))}catch(e){}}
 function start(d){if(d&&d.b&&d.f)S=d;if(!S.ver){S.f.forEach(r=>{if(r.t==='P'){const b=r.b;r.b=r.h;r.h=b}});S.ver=2}
- if(S.ver<3){S.f.forEach(r=>{if(r.t==='VF'&&!/sobre zapata/i.test(r.m))r.t='FC'});S.ver=3}S.s=S.s||[];S.proy=Object.assign({nombre:'Ampliación Nave Drymill',mandante:'CMPC',codigo:'',ubicacion:'',rev:'0'},S.proy||{});pySync();if(typeof pwPintar==='function')pwPintar();sync();drawCub();drawBud();drawP();drawDXF();show();snap()}
+ if(S.ver<3){S.f.forEach(r=>{if(r.t==='VF'&&!/sobre zapata/i.test(r.m))r.t='FC'});S.ver=3}S.s=S.s||[];S.proy=Object.assign({nombre:'Ampliación Nave Drymill',mandante:'CMPC',codigo:'',ubicacion:'',rev:'0'},S.proy||{});pySync();if(typeof pwPintar==='function')pwPintar();try{ordenarB(rkB)}catch(e){}sync();drawCub();drawBud();drawP();drawDXF();show();snap()}
 let LS={};try{LS=JSON.parse(localStorage.getItem('ing-ppto-v1')||'{}')}catch(e){}
 window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??LS);
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
@@ -689,16 +729,19 @@ function secCub(n){const p=n?n+'.':'';const t=cubTot();
   [['Emplantillado','m³',t.e,2],['Hormigón de fundaciones','m³',t.vF,2],['Moldaje de fundaciones','m²',t.mF,2],['Hormigón de muros, pilares, vigas y losas','m³',t.vE,2],['Moldaje de muros, pilares, vigas y losas','m²',t.mE,2],['Hormigón de radier','m³',t.vR,2],['Enfierradura A63-42H','kg',t.a,0],['Estructura metálica','kg',t.kg,0],['Pintura de estructura metálica','m²',t.m2,2]].filter(r=>r[2]>0).map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td><td class="n">${nf(r[2],r[3])}</td></tr>`).join(''))}`}
 
 function totales(){const{cd,caps}=budget(),gg=cd*S.gg/100,ut=(cd+gg)*S.ut/100,net=cd+gg+ut;return{cd,caps,gg,ut,net,iva:net*0.19}}
-function secPre(n){const p=n?n+'.':'';const R=totales();let filas='',cap=null,sub=0;const PM=pendMap();
- const cierra=()=>{if(cap!==null){filas+=`<tr class="stot"><td></td><td colspan="4">Subtotal ${esc(cap)}</td><td class="n">${nf(sub)}</td></tr>`}};
- S.b.forEach(x=>{if(x.t==='cap'){cierra();cap=x.d;sub=0;filas+=`<tr class="cap"><td>${esc(x.c)}</td><td colspan="5">${esc(x.d)}</td></tr>`}
-  else if(x.t==='sub')filas+=`<tr class="sub"><td>${esc(x.c)}</td><td colspan="5">${esc(x.d)}</td></tr>`;
-  else if(PM.has(S.b.indexOf(x)))filas+=`<tr class="pend"><td>${esc(x.c)}</td><td>${esc(x.d)}</td><td>${esc(x.u)}</td><td class="n">${x.q>0?nf(x.q,2):''}</td><td class="n" colspan="2"><i>Por definir (contratista o mandante)</i></td></tr>`;
-  else if(x.q>0){const v=x.q*pu(x);sub+=v;filas+=`<tr><td>${esc(x.c)}</td><td>${esc(x.d)}</td><td>${esc(x.u)}</td><td class="n">${nf(x.q,2)}</td><td class="n">${nf(pu(x))}</td><td class="n">${nf(v)}</td></tr>`}});
+function secPre(n){const p=n?n+'.':'';const R=totales();let filas='',cap=null,sub=0,cab='',nf0=0;const PM=pendMap();
+ // los títulos de capítulo y subcapítulo se escriben solo si debajo queda alguna partida
+ const add=h=>{filas+=cab+h;cab='';nf0++};
+ const cierra=()=>{cab='';if(cap!==null&&nf0){filas+=`<tr class="stot"><td></td><td colspan="4">Subtotal ${esc(cap)}</td><td class="n">${nf(sub)}</td></tr>`}};
+ S.b.forEach(x=>{if(x.t==='cap'){cierra();cap=x.d;sub=0;nf0=0;cab=`<tr class="cap"><td>${esc(x.c)}</td><td colspan="5">${esc(x.d)}</td></tr>`}
+  else if(x.t==='sub'){cab=cab.replace(/<tr class="sub">[\s\S]*$/,'')+`<tr class="sub"><td>${esc(x.c)}</td><td colspan="5">${esc(x.d)}</td></tr>`}
+  else if(PM.has(S.b.indexOf(x))){if(DOC_INC)add(`<tr class="pend"><td>${esc(x.c)}</td><td>${esc(x.d)}</td><td>${esc(x.u)}</td><td class="n">${x.q>0?nf(x.q,2):''}</td><td class="n" colspan="2"><i>Por definir (contratista o mandante)</i></td></tr>`)}
+  else if(!(x.q>0)){if(DOC_INC)add(`<tr class="sinq"><td>${esc(x.c)}</td><td>${esc(x.d)}</td><td>${esc(x.u)}</td><td class="n">–</td><td class="n" colspan="2"><i>Sin cantidad en este proyecto</i></td></tr>`)}
+  else if(x.q>0){const v=x.q*pu(x);sub+=v;add(`<tr><td>${esc(x.c)}</td><td>${esc(x.d)}</td><td>${esc(x.u)}</td><td class="n">${nf(x.q,2)}</td><td class="n">${nf(pu(x))}</td><td class="n">${nf(v)}</td></tr>`)}});
  cierra();
  const sinQ=S.b.filter((x,i)=>x.t==='it'&&!(x.q>0)&&!PM.has(i)).length;
  return `${n?`<h2>${n}. Presupuesto itemizado</h2>`:''}
- <p>Precios unitarios en pesos chilenos, ${S.pm==='adj'?`reajustados por UF al ${fechaUF()} (UF ${nf(UF1,2)}) desde la base de precios ING del 03-05-2023 (UF ${nf(UF0,2)})`:`originales al ${fechaUF()} (UF ${nf(UF0,2)})`}. Valores netos, sin IVA salvo donde se indica.${PM.size?` Las partidas de faenas, instalaciones provisorias y empalmes (${PM.size}) quedan por definir: dependen de la capacidad y la infraestructura disponible del contratista o del mandante, y no se incluyen en el costo directo.`:''}${sinQ?` Se omiten ${sinQ} partida${sinQ>1?'s':''} sin cantidad.`:''}</p>
+ <p>Precios unitarios en pesos chilenos, ${S.pm==='adj'?`reajustados por UF al ${fechaUF()} (UF ${nf(UF1,2)}) desde la base de precios ING del 03-05-2023 (UF ${nf(UF0,2)})`:`originales al ${fechaUF()} (UF ${nf(UF0,2)})`}. Valores netos, sin IVA salvo donde se indica.${PM.size?` Las partidas de faenas, instalaciones provisorias y empalmes quedan por definir: dependen de la capacidad y la infraestructura disponible del contratista o del mandante, y no se incluyen en el costo directo.`:''}${sinQ&&DOC_INC?` Las partidas sin cantidad en este proyecto se listan como referencia.`:''}</p>
  ${T([['Ítem'],['Descripción'],['Un.'],['Cantidad',1],['P. unitario ($)',1],['P. total ($)',1]],filas)}
  <div class="fin"><h3>${p}1 Resumen del presupuesto</h3>${T([['Concepto'],['Monto ($)',1],['Monto (UF)',1]],
   [['Costo directo',R.cd],[`Gastos generales ${nf(S.gg,1)} % del costo directo`,R.gg],[`Utilidad ${nf(S.ut,1)} % de costo directo + gastos generales`,R.ut],['Total neto',R.net,1],['IVA 19 %',R.iva],['Total con IVA',R.net+R.iva,1]]
@@ -721,7 +764,14 @@ function secCap(n){const p=n?n+'.':'';const R=totales(),ct=R.net*S.cont/100,tot=
  ${sin.length?`<li>Capítulos sin valorizar: ${esc(sin.join(', '))}.</li>`:''}</ul>`}
 
 const DOCS={cub:['Cubicación de hormigón, enfierradura y acero',secCub],pre:['Presupuesto itemizado',secPre],cap:['Informe CAPEX',secCap]};
-function verDoc(k){const P=S.proy;let html,tit;
+let DOC_INC=false;
+// Antes del presupuesto o el consolidado: una sola pregunta, respondida con un clic, para incluir o no las partidas sin cantidad y las por definir.
+function verDoc(k){if(k==='pre'||k==='cons'){const PM=pendMap(),nS=S.b.filter((x,i)=>x.t==='it'&&!(x.q>0)&&!PM.has(i)).length,nP=PM.size;
+  if(nS||nP){$('dqTxt').textContent=`¿Incluir en el documento las partidas sin cantidad (${nS}) y las por definir por el contratista o el mandante (${nP})?`;
+   $('docq').dataset.k=k;$('docq').hidden=false;$('dqNo').focus();return}DOC_INC=false}
+ abrirDoc(k)}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-dq]');if(!b)return;DOC_INC=b.dataset.dq==='1';$('docq').hidden=true;abrirDoc($('docq').dataset.k)});
+function abrirDoc(k){const P=S.proy;let html,tit;
  if(k==='cons'){tit='Presupuesto y CAPEX consolidado';
   html=membrete()+ficha(tit)+`<h2>Contenido</h2><ol><li>Cubicación de hormigón, enfierradura y acero</li><li>Presupuesto itemizado</li><li>Informe CAPEX</li></ol>`
    +secCub(1)+'</div>'+`<div class="sec">${secPre(2)}</div></div>`+`<div class="sec">${secCap(3)}${firmaHtml()}</div></div>`}
@@ -732,7 +782,7 @@ function verDoc(k){const P=S.proy;let html,tit;
 document.addEventListener('click',e=>{const b=e.target.closest('[data-doc]');if(b)verDoc(b.dataset.doc)});
 $('pyCons').onclick=()=>verDoc('cons');
 $('dvClose').onclick=()=>{$('docv').hidden=true};
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('docv').hidden)$('docv').hidden=true});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('docq').hidden){$('docq').hidden=true;return}if(e.key==='Escape'&&!$('docv').hidden)$('docv').hidden=true});
 const TIT0=document.title;
 $('dvPrint').onclick=()=>{document.title=$('docv').dataset.nombre||TIT0;print()};
 addEventListener('afterprint',()=>{document.title=TIT0});
