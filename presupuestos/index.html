@@ -315,6 +315,7 @@ footer{color:var(--mut);font-size:.8rem}
 <div><h3>Incidencia por capítulo en el costo directo</h3><div class="bars" id="capB"></div></div>
 <div><h3>Estructura de la inversión</h3><div class="scroll"><table id="capTb"><thead><tr><th>Concepto</th><th class="n">$</th><th class="n">UF</th></tr></thead><tbody></tbody></table></div></div>
 </div>
+<div class="grid2"><div><h3>Partidas de mayor incidencia en el costo directo</h3><div id="capPar"></div></div><div><h3>Composición de la inversión neta</h3><div id="capDon"></div></div></div>
 <h3>Supuestos</h3>
 <ul id="sup2" class="note"></ul>
 </section>
@@ -482,6 +483,25 @@ function updBud(){const{cd,caps}=budget(),gg=cd*S.gg/100,ut=(cd+gg)*S.ut/100,net
  $('budK').innerHTML=[['Costo directo',nf(cd)],['Total neto',nf(net),1],['Total con IVA',nf(net+iva)],['Total neto UF',nf(net/uf,0)]].map(k=>`<div class="kpi${k[2]?' hi':''}"><b>$ ${k[1]}</b><span>${k[0]}</span></div>`).join('').replace('$ '+nf(net/uf,0),nf(net/uf,0)+' UF');
  const w=checks();$('chk').innerHTML=w.length?`<div class="alert"><b>Control automático: ${w.length} observaciones</b><ul>${w.map(s=>`<li>${esc(s)}</li>`).join('')}</ul></div>`:`<div class="alert okm"><b>Control automático: sin observaciones</b></div>`;
  drawCap()}
+// ===== Gráficos CAPEX (SVG: se ven igual en pantalla, en el documento y al imprimir) =====
+function partidasTop(n){const PM=pendMap(),L=[];S.b.forEach((x,i)=>{if(x.t==='it'&&!PM.has(i)&&x.q>0){const v=x.q*pu(x);if(v>0)L.push({c:x.c,d:x.d,v})}});
+ const cd=L.reduce((t,x)=>t+x.v,0)||1;L.sort((a,b)=>b.v-a.v);let ac=0;return{cd,n:L.length,L:L.slice(0,n).map(x=>{ac+=x.v;return{...x,p:x.v/cd*100,ac:ac/cd*100}})}}
+function svgPareto(n){const{L,n:tot}=partidasTop(n);if(!L.length)return'<p class="note">Sin partidas valorizadas.</p>';
+ const W=680,fila=22,top=22,H=top+L.length*fila+8,x0=300,w=W-x0-110,mx=L[0].p,ct=t=>esc(t.length>44?t.slice(0,43)+'…':t);
+ return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:Arial,Helvetica,sans-serif" role="img" aria-label="Partidas de mayor incidencia en el costo directo">
+ <text x="${x0}" y="13" font-size="10" fill="#595959">% del costo directo</text><text x="${W-4}" y="13" font-size="10" fill="#595959" text-anchor="end">acumulado</text>
+ ${L.map((x,i)=>{const y=top+i*fila,bw=Math.max(1,x.p/mx*w);return `<text x="${x0-6}" y="${y+14}" font-size="10" text-anchor="end" fill="#222">${esc(x.c)} ${ct(x.d)}</text>
+ <rect x="${x0}" y="${y+3}" width="${bw.toFixed(1)}" height="15" fill="${i===0?'#F2B705':'#1F3864'}"/><text x="${(x0+bw+4).toFixed(1)}" y="${y+14}" font-size="10" fill="#222">${nf(x.p,1)} %</text>
+ <text x="${W-4}" y="${y+14}" font-size="10" text-anchor="end" fill="#595959">${nf(x.ac,1)} %</text>`}).join('')}</svg>
+ <p class="note">${L.length} partidas de mayor costo de ${tot} valorizadas; suman el ${nf(L[L.length-1].ac,1)} % del costo directo.</p>`}
+function svgDona(){const{cd}=budget(),gg=cd*S.gg/100,ut=(cd+gg)*S.ut/100,ct=(cd+gg+ut)*S.cont/100,tot=cd+gg+ut+ct;if(!(tot>0))return'';
+ const P=[['Costo directo',cd,'#1F3864'],['Gastos generales',gg,'#2E75B6'],['Utilidad',ut,'#F2B705'],['Contingencia',ct,'#A6A6A6']].filter(x=>x[1]>0);
+ let a=-Math.PI/2;const R=70,r0=42,cx=90,cy=90,arc=(a1,a2)=>{const g=a2-a1>Math.PI?1:0,p=(rr,t)=>`${(cx+rr*Math.cos(t)).toFixed(2)} ${(cy+rr*Math.sin(t)).toFixed(2)}`;
+  return `M${p(R,a1)} A${R} ${R} 0 ${g} 1 ${p(R,a2)} L${p(r0,a2)} A${r0} ${r0} 0 ${g} 0 ${p(r0,a1)}Z`};
+ const seg=P.map(x=>{const b=a+Math.min(x[1]/tot,0.9999)*2*Math.PI,d=arc(a,b);a=b;return `<path d="${d}" fill="${x[2]}"/>`}).join('');
+ return `<svg viewBox="0 0 420 180" width="100%" style="max-width:420px;font-family:Arial,Helvetica,sans-serif" role="img" aria-label="Estructura de la inversión neta">${seg}
+ <text x="${cx}" y="${cy-2}" font-size="10" text-anchor="middle" fill="#595959">Inversión neta</text><text x="${cx}" y="${cy+12}" font-size="11" font-weight="700" text-anchor="middle" fill="#1F3864">${nf(tot/(S.pm==='adj'?UF1:UF0),0)} UF</text>
+ ${P.map((x,i)=>`<rect x="200" y="${40+i*26}" width="12" height="12" fill="${x[2]}"/><text x="218" y="${50+i*26}" font-size="11" fill="#222">${x[0]}: ${nf(x[1]/tot*100,1)} %</text>`).join('')}</svg>`}
 function drawCap(){const{cd,caps}=budget(),uf=S.pm==='adj'?UF1:UF0,gg=cd*S.gg/100,ut=(cd+gg)*S.ut/100,net=cd+gg+ut,ct=net*S.cont/100,tot=net+ct,sup=S.sup||1;
  $('capT').textContent=`Informe CAPEX: ${nf(tot/uf,0)} UF netos, ${nf(tot/uf/sup,2)} UF/m²`;
  $('capK').innerHTML=[['Inversión neta',nf(tot/uf,0)+' UF',1],['Costo directo por m²',nf(cd/uf/sup,2)+' UF/m²'],['Total neto por m²',nf(tot/uf/sup,2)+' UF/m²'],['Con IVA',nf(tot*1.19/uf,0)+' UF']].map(k=>`<div class="kpi${k[2]?' hi':''}"><b>${k[1]}</b><span>${k[0]}</span></div>`).join('');
@@ -489,6 +509,7 @@ function drawCap(){const{cd,caps}=budget(),uf=S.pm==='adj'?UF1:UF0,gg=cd*S.gg/10
  $('capB').innerHTML=caps.filter(c=>c.v>0).map(c=>`<div class="bar"><span>${esc(c.d.charAt(0)+c.d.slice(1).toLowerCase())}</span><i class="${c.v===mx?'y':''}" style="width:${(c.v/mx*100).toFixed(1)}%"></i><span>${nf(c.v/cd*100,1)} %</span></div>`).join('');
  const rows=[['Costo directo',cd],[`Gastos generales ${S.gg} %`,gg],[`Utilidad ${S.ut} %`,ut],[`Contingencia ${S.cont} %`,ct],['Total neto',tot],['IVA 19 %',tot*0.19],['Total',tot*1.19]];
  $('capTb').tBodies[0].innerHTML=rows.map((r,i)=>`<tr${i===4||i===6?' class="tot"':''}><td>${r[0]}</td><td class="n">${nf(r[1])}</td><td class="n">${nf(r[1]/uf,1)}</td></tr>`).join('');
+ $('capPar').innerHTML=svgPareto(12);$('capDon').innerHTML=svgDona();
  const sin=caps.filter(c=>c.v===0).map(c=>c.d.toLowerCase());
  $('sup2').innerHTML=[`Precios ${S.pm==='adj'?'reajustados por UF a 17-12-2026 (UF 41.566,06)':'originales al 03-05-2023 (UF 35.877,78)'}; fuente: presupuesto Drymill Rev 0.`,`Gastos generales ${S.gg} % sobre costo directo; utilidad ${S.ut} % sobre costo directo más gastos generales (estándar ING: GG 12 %, utilidad 20 %).`,sin.length?`Capítulos sin valorizar: ${sin.join(', ')}.`:'',`Superficie de referencia ${nf(sup,2)} m².`].filter(Boolean).map(s=>`<li>${esc(s)}</li>`).join('')}
 function drawP(){const q=S.bq.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
@@ -802,7 +823,9 @@ function secCap(n){const p=n?n+'.':'';const R=totales(),ct=R.net*S.cont/100,tot=
   .map(r=>`<tr${r[2]?' class="tot"':''}><td>${r[0]}</td><td class="n">${nf(r[1])}</td><td class="n">${nf(r[1]/uf,1)}</td></tr>`).join(''))}
  ${sup>0?`<h3>${p}2 Indicadores</h3>${T([['Indicador'],['Valor',1],['Unidad']],`<tr><td>Superficie de referencia</td><td class="n">${nf(sup,2)}</td><td>m²</td></tr><tr><td>Costo directo por superficie</td><td class="n">${nf(R.cd/uf/sup,2)}</td><td>UF/m²</td></tr><tr><td>Inversión neta por superficie</td><td class="n">${nf(tot/uf/sup,2)}</td><td>UF/m²</td></tr>`)}`:''}
  <h3>${p}${sup>0?3:2} Incidencia por capítulo en el costo directo</h3>${T([['Cap.'],['Capítulo'],['Monto ($)',1],['Monto (UF)',1],['Incidencia (%)',1],['']],inc)}
- <div class="fin"><h3>${p}${sup>0?4:3} Supuestos</h3><ul>
+ <h3>${p}${sup>0?4:3} Partidas de mayor incidencia en el costo directo</h3>${svgPareto(12)}
+ <h3>${p}${sup>0?5:4} Composición de la inversión neta</h3>${svgDona()}
+ <div class="fin"><h3>${p}${sup>0?6:5} Supuestos</h3><ul>
  <li>Valores en pesos chilenos y UF; UF ${nf(uf,2)} al ${fechaUF()} (SII).</li>
  <li>${S.pm==='adj'?'Precios unitarios de la base ING (presupuesto Drymill Rev 0, 03-05-2023) reajustados por variación de la UF; la UF sigue al IPC y no al costo de los insumos.':'Precios unitarios originales de la base ING (presupuesto Drymill Rev 0, 03-05-2023).'}</li>
  <li>Gastos generales ${nf(S.gg,1)} % sobre el costo directo; utilidad ${nf(S.ut,1)} % sobre costo directo más gastos generales; contingencia ${nf(S.cont,1)} % sobre el total neto.</li>
