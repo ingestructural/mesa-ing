@@ -997,6 +997,7 @@ function cubicar(M) {
   const nc = (nombre, motivo) => { const k = nombre + '|' + motivo; if (vistoNC.has(k)) return; vistoNC.add(k); noCubicado.push({ nombre, motivo }); };
   vistasCls.filter(q => q.estado !== 'leída').forEach(q => nc(q.titulo, q.estado === 'sin lectura' ? 'vista sin lectura automática: sus elementos no se cubicaron' : 'detalle: sus piezas (placas, pernos, soldaduras, conexiones) no se cubican'));
   avisos.filter(a => a.g === 'alta').forEach(a => nc(a.s.split(':')[0], a.s.slice(a.s.indexOf(':') + 1).trim() || a.s));
+  lineales.filter(E => E.W && E.tramos && E.tramos.length).forEach(E => nc(`Excavación, relleno y sello de ${E.marca} (${E.tipo.toLowerCase()})`, 'el movimiento de tierras de la app (método de las planillas ING) se calcula solo para zapatas aisladas'));
   largos.forEach(q => nc(q.perfil + ' (' + q.vista + ')', 'línea de más de 30 m: no se tomó su largo'));
   barrasDir.filter(b => b.tensor).forEach(b => nc(`Tensores de ${b.nombre.toLowerCase()} Ø${b.d} (${b.n} u, ${b.vista})`, 'contados; el presupuesto no tiene partida de tensores'));
   (insertos || []).filter(I => I.pernos).forEach(I => nc(`Pernos de ${I.marca}: ${I.pernos}`, `${(I.np || 0) * I.N} u (${I.np || '?'} por inserto × ${I.N})${I.lPerno ? ', largo ' + I.lPerno + ' mm mín.' : ''}; el plano no indica el Ø del perno (solo perforación Ø${I.dAg || '?'}): contados, no pesados`));
