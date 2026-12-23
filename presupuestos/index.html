@@ -720,7 +720,10 @@ async function leerDXF(f){if(!f)return;if(!/\.dxf$/i.test(f.name)){$('dxfEst').c
  try{const txt=decodDXF(await f.arrayBuffer());if(!/^\s*0\s*\r?\n\s*SECTION/.test(txt.slice(0,200)))throw new Error('no es un DXF ASCII (si es DXF binario, guárdelo de nuevo como DXF ASCII)');
   const M=LectorDXF.leer(txt),R=LectorDXF.cubicar(M);R.archivo=f.name;S.dxf=R;drawDXF();
   try{snap()}catch(e){}
-  E.className='dxfest ok';E.textContent='✓ Plano leído: '+E.textContent+' Resultados abajo; para cubicar y presupuestar use «Llevar a la cubicación y al presupuesto».';E.scrollIntoView({block:'start',behavior:'smooth'});
+  E.className='dxfest ok';
+  // la cubicación se carga sola al leer el plano (ING no interviene); el presupuesto se arma con el otro botón
+  if(!$('dxfLlevar').disabled){$('dxfLlevar').click();E.textContent='✓ Plano leído y cubicado: '+E.textContent+' La cubicación quedó en la pestaña Cubicación; el detalle de la lectura y lo no cubicado, abajo. Para armar el presupuesto use «Llevar a la cubicación y al presupuesto».'}
+  else{E.textContent='✓ Plano leído: '+E.textContent+' No se encontraron elementos cubicables; vea abajo «No cubicado».';E.scrollIntoView({block:'start',behavior:'smooth'})}
  }catch(err){E.className='dxfest err';E.textContent='✗ No se pudo leer el plano: '+err.message}}
 $('dxfTodo').onclick=()=>{$('dxfLlevar').click();if(location.hash!=='#cubicacion')return;
  // vía DXF: el presupuesto se arma solo con las partidas que salen de los planos (el anterior queda en el historial)
@@ -739,9 +742,9 @@ addEventListener('drop',e=>{if(e.target.matches&&e.target.matches('input[type=fi
  if(/\.dxf$/i.test(f.name)){if(location.hash!=='#planos')location.hash='#planos';$('dxfEst').textContent=`Recibido ${f.name}…`;leerDXF(f)}
  else if(location.hash==='#planos')leerDXF(f)});
 $('dxfLlevar').onclick=()=>{const R=S.dxf;if(!R)return;const ok=R.fundaciones.filter(f=>!f.revisar&&f.H!=null&&f.N>0);
- if(S.f.length&&!confirm('¿Reemplazar los elementos de fundación y la enfierradura de la pestaña Cubicación por lo leído en el plano?'))return;
+ if(S.f.length&&!S.fDe&&!confirm('¿Reemplazar los elementos de fundación y la enfierradura de la pestaña Cubicación por lo leído en el plano?'))return;
  const r3=x=>+(+x).toFixed(3),cnt=(x,s)=>s>0?Math.ceil(x/(s/100)-1e-9)+1:0;
- S.f=S.f.filter(r=>!['Z','P','CZ','FC','VF','VFS'].includes(r.t)&&!r.dxf);
+ S.f=S.f.filter(r=>!['Z','P','CZ','FC','VF','VFS'].includes(r.t)&&!r.dxf);S.fDe=R.archivo||'plano';
  S.mt=S.mt||{ntn:null,sa:1.6,pm:10,napa:false};if(R.ntn!=null)S.mt.ntn=R.ntn;if(R.napa)S.mt.napa=true;
  ok.forEach(f=>{S.f.push({m:f.marca,t:'Z',l:r3(f.L),b:r3(f.B),h:r3(f.H),n:f.N,...(f.nsf!=null?{sf:f.nsf}:{})});f.ped.forEach(p=>{const cz=p.tipo==='Cáliz';
   // pedestal: b = ancho (menor), h = alto de la sección (mayor); armadura leída de su corte
