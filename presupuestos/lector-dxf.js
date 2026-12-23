@@ -140,7 +140,7 @@ const RX_EXIST = /EXIST|DEMOL/i;
 
 function preparar(M) {
   const T = [], D = [], P = [], B = [], SG = [];
-  const SA = [], LD = [], DOT = [];   // LD: directrices (LEADER): punta = elemento señalado, último vértice = junto al texto
+  const SA = [], LD = [], DOT = [], INS = [];   // LD: directrices (LEADER): punta = elemento señalado, último vértice = junto al texto
   const seg = (x1, y1, x2, y2, capa) => { const l = Math.hypot(x2 - x1, y2 - y1); if (l < 200) return;
     if (l >= 1000) SA.push({ x1, y1, x2, y2, l, ang: ((Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI) + 180) % 180, capa });
     const h = Math.abs(y2 - y1) < 1, vv = Math.abs(x2 - x1) < 1; if (!h && !vv) return;
@@ -177,7 +177,7 @@ function preparar(M) {
         break;
       }
       case 'LEADER': if (e.p.length >= 2) LD.push({ p: e.p, capa: e.capa }); break;
-      case 'INSERT': if (e.at && Object.keys(e.at).length) B.push({ bloque: e.bloque, at: e.at, x: e.x, y: e.y, capa: e.capa }); break;
+      case 'INSERT': INS.push({ bloque: e.bloque, x: e.x, y: e.y, capa: e.capa }); if (e.at && Object.keys(e.at).length) B.push({ bloque: e.bloque, at: e.at, x: e.x, y: e.y, capa: e.capa }); break;
     }
   });
   // objetos repetidos en el mismo lugar (dibujados dos veces) se cuentan una vez
@@ -217,6 +217,7 @@ function preparar(M) {
     v.B = B.filter(b => dentro(b, v));
     v.LD = LD.filter(l => dentro({ x: l.p[0][0], y: l.p[0][1] }, v));
     v.DOT = DOT.filter(d => dentro(d, v));
+    v.INS = INS.filter(b => dentro(b, v));
     v.SA = SA.filter(g => g.x1 >= v.x0 && g.x1 <= v.x1 && g.y1 >= v.y0 && g.y1 <= v.y1 && g.x2 >= v.x0 && g.x2 <= v.x1 && g.y2 >= v.y0 && g.y2 <= v.y1);
     // posición de cada título (para separar varias vistas dentro de una misma ventana)
     v.posTit = [];
@@ -742,6 +743,54 @@ function cubicar(M) {
     });
   });
   lineales.forEach(E => delete E._caja);
+
+  // ---------- Barras señaladas con directriz («ARRIOSTRAMIENTOS Ø16 C/TENSOR», «COLG. Ø8») e insertos («INSERTO S1 (TIP.)») ----------
+  // La directriz del texto llega a la barra; se cuentan esa barra y sus iguales en la vista (misma capa, mismo largo, misma inclinación o su simétrica).
+  const barrasDir = [], insertos = [], usadosT = new Set();
+  const finLD = (v, t) => { const th = t.h || 100, lx = t.x + 0.3 * t.s.length * th;
+    return (v.LD || []).find(l => { const q = l.p[l.p.length - 1]; return Math.abs(q[1] - t.y) < 3 * th && Math.abs(q[0] - lx) < 0.6 * t.s.length * th + 3 * th; }); };
+  const distSeg = (p, g) => { const dx = g.x2 - g.x1, dy = g.y2 - g.y1, L2 = dx * dx + dy * dy; let u = ((p[0] - g.x1) * dx + (p[1] - g.y1) * dy) / L2; u = Math.max(0, Math.min(1, u)); return Math.hypot(p[0] - g.x1 - u * dx, p[1] - g.y1 - u * dy); };
+  V.forEach(v => {
+    const tits = v.posTit.filter(q => /^(PLANTA|ELEVACI|CORTE|SECCI)/i.test(q.s)); if (!tits.length) return;
+    const vistos = new Set();
+    v.T.forEach(t => {
+      const m = t.s.match(/^(ARRIOSTRAMIENTOS?|COLG(?:ADORES?)?\.?|TENSORE?S?|TIRANTES?|DIAGONALE?S?)\b[^Ø]*Ø\s*(\d{1,2})(.*)$/i); if (!m) return;
+      const ld = finLD(v, t); if (!ld) return;
+      const tip = ld.p[0], g0 = v.SA.filter(g => !/EJE/i.test(g.capa)).map(g => ({ g, d: distSeg(tip, g) })).filter(o => o.d < 80).sort((a, b) => a.d - b.d)[0]; if (!g0) return;
+      const ref = g0.g, ang = q => Math.min(Math.abs(q.ang - ref.ang), Math.abs((180 - q.ang) - ref.ang));
+      const grupo = v.SA.filter(g => g.capa === ref.capa && Math.abs(g.l - ref.l) <= 0.02 * ref.l && ang(g) < 2);
+      // solo las barras de la misma vista (más cerca de su título que de otro)
+      const ti = tits.slice().sort((a, b) => Math.hypot(a.x - t.x, a.y - t.y) - Math.hypot(b.x - t.x, b.y - t.y))[0];
+      const mias = grupo.filter(g => { const xm = (g.x1 + g.x2) / 2, ym = (g.y1 + g.y2) / 2; return tits.every(q => q === ti || Math.hypot(xm - ti.x, ym - ti.y) <= Math.hypot(xm - q.x, ym - q.y)); });
+      const nuevas = mias.filter(g => { const k = Math.round(g.x1) + '|' + Math.round(g.y1) + '|' + Math.round(g.x2); if (vistos.has(k)) return false; vistos.add(k); return true; });
+      usadosT.add(t);
+      if (!nuevas.length) return;
+      const apil = /^ELEVACI/i.test(ti.s) ? v.posTit.filter(q => q !== ti && /^ELEVACI/i.test(q.s) && Math.abs(q.x - ti.x) < 500 && ti.y - q.y > 0 && ti.y - q.y < 800).length : 0;
+      const nombre = /^ARRIOST/i.test(m[1]) ? 'Arriostramiento' : /^COLG/i.test(m[1]) ? 'Colgador' : m[1].replace(/\.$/, '');
+      barrasDir.push({ nombre, d: +m[2], tensor: /TENSOR/i.test(m[3] || '') || /^TENSOR/i.test(m[1]), vista: ti.s, hoja: v.hoja, L: Math.round(ref.l) / 1000, n: nuevas.length * (1 + apil), texto: t.s });
+    });
+    // insertos y placas rotulados en planta: la directriz llega al bloque dibujado; se cuentan los bloques iguales de la vista
+    if (!/^PLANTA/i.test(tits[0].s)) return;
+    v.T.forEach(t => {
+      const m = t.s.match(/^(INSERTO|PLACA(?:\s+BASE)?)\s+([A-Z]{0,3}[.~-]?\d{1,3}[A-Z]?)/i); if (!m) return;
+      const ld = finLD(v, t); const tip = ld ? ld.p[0] : [t.x, t.y];
+      const b0 = (v.INS || []).map(b => ({ b, d: Math.hypot(b.x - tip[0], b.y - tip[1]) })).filter(o => o.d < 500).sort((a, b) => a.d - b.d)[0];
+      const k = (m[1] + ' ' + m[2]).toUpperCase(); usadosT.add(t);
+      if (!b0 || insertos.some(q => q.marca === k)) return;
+      const iguales = v.INS.filter(b => b.bloque === b0.b.bloque), blk = M.bloques[b0.b.bloque];
+      const I = { marca: k, N: iguales.length, a: null, b: null, e: null, np: null, dAg: null, hoja: v.hoja, notas: [] };
+      if (blk) { const ln = blk.ents.filter(e => e.t === 'LINE' && /ACERO|PLAC/i.test(e.capa)), ci = blk.ents.filter(e => e.t === 'CIRCLE');
+        if (ln.length) { const xs = ln.flatMap(e => [e.x, e.x2]), ys = ln.flatMap(e => [e.y, e.y2]); I.a = Math.round(Math.max(...xs) - Math.min(...xs)); I.b = Math.round(Math.max(...ys) - Math.min(...ys)); }
+        if (ci.length) { I.np = ci.length; I.dAg = Math.round(2 * ci[0].h40); } }
+      // detalle del inserto: vista con su nombre; espesor de «PL.10» / «PL e=10»
+      const dv = V.find(q => q.T.some(x => x.s.trim().toUpperCase() === k));
+      if (dv) { const pl = dv.T.map(x => x.s.match(/^PL\s*\.?\s*(?:e\s*=\s*)?(\d{1,2})\s*(?:mm)?$/i)).find(Boolean); if (pl) I.e = +pl[1];
+        const pe = dv.T.find(x => /PERNO\s+A\d|PERNO.*(HEX|Ø)/i.test(x.s)) || dv.T.find(x => /^PERNO/i.test(x.s)); if (pe) I.pernos = pe.s.replace(/\s*\|\s*/g, ' ');
+        const lm = dv.T.map(x => x.s.match(/^(\d{2,4})\s*MIN/i)).find(Boolean); if (lm) I.lPerno = +lm[1]; }
+      if (I.e == null) I.notas.push('espesor de la placa no indicado');
+      insertos.push(I);
+    });
+  });
   // Columnas (prefabricadas o in situ): vista «COLUMNA Cx»; largo = cota vertical mayor (vale el texto escrito si la cota está acortada)
   const columnas = {};
   fund.forEach(F => { if (!F.columnas) return; const c = F.columnas; const k = c.marca;
@@ -943,11 +992,23 @@ function cubicar(M) {
     vistasCls.push({ hoja: v.hoja, esc: v.esc, titulo: t, tipo: tp, leido: lei.join(' | '),
       estado: lei.length ? 'leída' : tp === 'Detalle' || /EMPALME|STUD|ENCUENTRO/i.test(t) ? 'detalle (no se cubica)' : 'sin lectura' });
   }));
-  return { ntn, napa, placas, fundaciones: fund, lineales, losas, vigasT, columnas: cols, perfiles, barras, revision, avisos, lecturas, conteo, vistasCls, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
+  // ---------- Lo que NO se cubicó, con su nombre (apartado final del informe) ----------
+  const noCubicado = [], vistoNC = new Set();
+  const nc = (nombre, motivo) => { const k = nombre + '|' + motivo; if (vistoNC.has(k)) return; vistoNC.add(k); noCubicado.push({ nombre, motivo }); };
+  vistasCls.filter(q => q.estado !== 'leída').forEach(q => nc(q.titulo, q.estado === 'sin lectura' ? 'vista sin lectura automática: sus elementos no se cubicaron' : 'detalle: sus piezas (placas, pernos, soldaduras, conexiones) no se cubican'));
+  avisos.filter(a => a.g === 'alta').forEach(a => nc(a.s.split(':')[0], a.s.slice(a.s.indexOf(':') + 1).trim() || a.s));
+  largos.forEach(q => nc(q.perfil + ' (' + q.vista + ')', 'línea de más de 30 m: no se tomó su largo'));
+  barrasDir.filter(b => b.tensor).forEach(b => nc(`Tensores de ${b.nombre.toLowerCase()} Ø${b.d} (${b.n} u, ${b.vista})`, 'contados; el presupuesto no tiene partida de tensores'));
+  (insertos || []).filter(I => I.pernos).forEach(I => nc(`Pernos de ${I.marca}: ${I.pernos}`, `${(I.np || 0) * I.N} u (${I.np || '?'} por inserto × ${I.N})${I.lPerno ? ', largo ' + I.lPerno + ' mm mín.' : ''}; el plano no indica el Ø del perno (solo perforación Ø${I.dAg || '?'}): contados, no pesados`));
+  const RX_USADO = /^(ESC\.?|ESCALA|N\.?\s?P\.?|N\.?S\.?F|EL[.:]|VAR\.?|TIP\.?|\(TIP\.?\)|VER\b|NOTA|DET\.?|DETALLE|S\/E|PLANTA|CORTE|ELEVACI|SECCI|VISTA|MARCO|PUNTAL|COST|COLG|ARRIOST|INSERTO|LOSA|VIGA|MURO|COLUMNA|PEDESTAL|FUNDACI|EMPLANTILLADO|HORMIG|[A-Z]{1,2}\d?|\d+[A-Z]?|C\.?C\.?\s?\d+|[FPMCV]\.?\d+[A-Z]?|SIM\.?|TIP\.?)(?![A-Z0-9])/i;
+  V.forEach(v => { if (!v.titulos.some(t => /^(PLANTA|CORTE|ELEVACI|SECCI)/i.test(t))) return;
+    v.T.forEach(t => { const x = t.s.trim().replace(/^(\\[A-Za-z][^;]*;)+/, '').replace(/[_~]/g, ' ').replace(/^\((TIP|TIPICO)\.?\)$/i, 'TIP'); if (usadosT.has(t) || x.length < 4 || RX_USADO.test(x) || RX_TIT.test(x) || /^[\d.,\s±+\-x×°%]+$/.test(x) || RX_PERFIL.test(x) || /Ø/.test(x)) return;
+      nc(x.replace(/\s*\|\s*/g, ' '), RX_EXIST.test(t.capa) || /EXIST/i.test(x) ? 'existente: no se cubica' : /DEMOL|DESMANT|RETIRAR/i.test(x) ? 'demolición o desarme: sin regla de cubicación' : /\d{2,3}\s?[xX×]\s?\d{2,3}/.test(x) ? 'perfil rotulado sin barra asociada: no cubicado' : 'rótulo sin elemento cubicable (equipo, referencia u obra sin regla de cubicación)'); }); });
+  return { ntn, napa, placas, fundaciones: fund, lineales, losas, vigasT, barrasDir, insertos, noCubicado, columnas: cols, perfiles, barras, revision, avisos, lecturas, conteo, vistasCls, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
 }
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
 root.LectorDXF._preparar = preparar;
-root.LectorDXF._tramosBanda = tramosBanda;
+root.LectorDXF._tramosBanda = tramosBanda; root.LectorDXF._rectsDeLineas = rectsDeLineas;
 if (typeof module !== 'undefined') module.exports = root.LectorDXF;
 })(typeof window !== 'undefined' ? window : globalThis);
