@@ -234,7 +234,11 @@ function preparar(M) {
 // Rectángulos formados por líneas sueltas (planos que no usan polilíneas cerradas)
 function rectsDeLineas(SG, tol = 5) {
   const H = SG.filter(g => g.o === 'h' && !/EJE|COTA|TEXT|SIMB/i.test(g.capa)), Vv = SG.filter(g => g.o === 'v' && !/EJE|COTA|TEXT|SIMB/i.test(g.capa));
-  const cubre = (x, y0, y1) => Vv.some(g => Math.abs(g.c - x) <= tol && g.a <= y0 + tol && g.b >= y1 - tol);
+  // un lado vertical puede venir cortado (tapado por una viga): se unen los trozos colineales con huecos de hasta 300 mm
+  const cubre = (x, y0, y1) => {
+    const tr = Vv.filter(g => Math.abs(g.c - x) <= tol && g.b >= y0 - tol && g.a <= y1 + tol).sort((a, b) => a.a - b.a);
+    let y = y0; for (const g of tr) { if (g.a > y + 300) return false; y = Math.max(y, g.b); } return y >= y1 - tol;
+  };
   const out = [], vis = new Set();
   for (let i = 0; i < H.length; i++) for (let j = 0; j < H.length; j++) {
     const a = H[i], b = H[j]; if (b.c <= a.c + 50) continue;
@@ -388,6 +392,7 @@ function cubicar(M) {
   });
   // Planos sin vista «FUNDACIÓN Fx»: el tipo se arma con su contorno en la planta (rectángulo de líneas) y sus cortes «CORTE n-n (F.0x)»
   const faltan = Object.keys(conteo).filter(k => !vistosTipo.has(k));
+  const rectsFund = [];   // contornos en planta de zapatas leídas por cortes (para descontar vigas que pasan sobre ellas)
   if (faltan.length) {
     const zonas = [];   // cada título de corte con lo que está sobre él
     V.forEach(v => v.posTit.forEach(pt => {
@@ -428,10 +433,19 @@ function cubicar(M) {
       const ms = marcasPl.filter(m => m.k === marca);
       const lados = [];
       ms.forEach(m => {
-        const rs = (rectsPl.get(m.pv) || []).filter(r => anchos.some(a => cerca(r.w, a, 5) || cerca(r.hh, a, 5)))
+        const rs = (rectsPl.get(m.pv) || []).filter(r => r.w >= 1000 && r.hh >= 1000)
           .map(r => ({ r, d: (m.t.x >= r.x0 && m.t.x <= r.x1 && m.t.y >= r.y0 && m.t.y <= r.y1) ? 0 : Math.hypot(Math.max(r.x0 - m.t.x, 0, m.t.x - r.x1), Math.max(r.y0 - m.t.y, 0, m.t.y - r.y1)) }))
-          .filter(o => o.d < 2500).sort((a, b) => a.d - b.d || b.r.w * b.r.hh - a.r.w * a.r.hh);
-        if (rs[0]) lados.push([Math.round(rs[0].r.w), Math.round(rs[0].r.hh)].sort((a, b) => b - a).join('x'));
+          .filter(o => o.d < 2500).sort((a, b) => a.d - b.d || a.r.w * a.r.hh - b.r.w * b.r.hh);
+        if (rs[0]) {
+          let [l, b] = [Math.round(rs[0].r.w), Math.round(rs[0].r.hh)].sort((a, b) => b - a);
+          // el ancho manda el corte; la planta da el largo (lado más alejado del ancho del corte)
+          const a = anchos.length ? Math.round(Math.min(...anchos)) : null;
+          if (a) { const otro = Math.abs(l - a) <= Math.abs(b - a) ? b : l, propio = otro === l ? b : l;
+            if (Math.abs(propio - a) > 5) F.notas.push(`la planta dibuja ${propio} mm donde el corte acota ${a} mm; se usa el corte`);
+            [l, b] = [Math.max(otro, a), Math.min(otro, a)]; }
+          lados.push(l + 'x' + b);
+          F._rect = F._rect || rs[0].r; rectsFund.push({ r: rs[0].r, F });
+        }
       });
       const frec = {}; lados.forEach(k => frec[k] = (frec[k] || 0) + 1);
       const top = Object.keys(frec).sort((a, b) => frec[b] - frec[a])[0];
@@ -443,9 +457,17 @@ function cubicar(M) {
       if (Hp) {
         const pk = {}; peds.forEach(q => { const k = q.sort((a, b) => b - a).join('x'); pk[k] = (pk[k] || 0) + 1; });
         const pd = Object.keys(pk).sort((a, b) => pk[b] - pk[a])[0];
-        if (pd) { const [l, b] = pd.split('x').map(Number); F.ped.push({ tipo: 'Pedestal', l: l / 1000, b: b / 1000, h: Hp / 1000, son: 1 }); }
+        if (pd) { const [l, b] = pd.split('x').map(Number);
+          let son = 1;
+          if (F._rect) { const R = F._rect, pv = ms[0].pv;
+            const enR = (x0, y0, x1, y1) => x0 >= R.x0 - 5 && x1 <= R.x1 + 5 && y0 >= R.y0 - 5 && y1 <= R.y1 + 5;
+            const pr = rectsDeLineas(pv.SG).concat(pv.P).filter(r => enR(r.x0, r.y0, r.x1, r.y1) && ((cerca(r.w, l, 10) && cerca(r.hh, b, 10)) || (cerca(r.w, b, 10) && cerca(r.hh, l, 10))));
+            const u = new Set(pr.map(r => Math.round(r.x0 / 10) + '|' + Math.round(r.y0 / 10)));
+            if (u.size) son = u.size; }
+          F.ped.push({ tipo: 'Pedestal', l: l / 1000, b: b / 1000, h: Hp / 1000, son }); }
         else F.notas.push(`el corte muestra ${Math.round(Hp)} mm de pedestal, pero no se ubicó su sección`);
       }
+      delete F._rect; F.notas = [...new Set(F.notas)];
       if (!(F.L > 0 && F.B > 0)) avisos.push({ g: 'alta', s: `${marca}: no se pudieron leer L y B.` });
       if (F.H == null) avisos.push({ g: 'alta', s: `${marca}: no se pudo leer la altura H en sus cortes (${F.cortes.join(', ')}).` });
       fund.push(F);
@@ -530,7 +552,18 @@ function cubicar(M) {
             lineales.push(vfE); }
           E = vfE;
         }
-        if (E) E.tramos.push(Math.round(t.l)); else avisos.push({ g: 'media', s: `Tramo de ${Math.round(t.l)} mm con ancho ${W} mm en planta sin marca de muro o viga cercana: no se cubicó.` });
+        if (E && !E.e && rectsFund.length) {
+          // viga rectangular que pasa sobre zapatas: sobre la zapata solo se cubica lo que sobresale (alto de la viga − H de la zapata)
+          let libre = t.l; const sobre = [];
+          rectsFund.forEach(({ r, F }) => {
+            const [p0, p1, q0, q1] = t.o === 'h' ? [r.x0, r.x1, r.y0, r.y1] : [r.y0, r.y1, r.x0, r.x1];
+            if (t.c < q0 - 5 || t.c > q1 + 5) return;
+            const ov = Math.min(t.b, p1) - Math.max(t.a, p0); if (ov <= 10) return;
+            libre -= ov; if (F.H && E.h1 > F.H) sobre.push({ l: Math.round(ov), h: +(E.h1 - F.H).toFixed(3), zap: F.marca });
+          });
+          if (sobre.length) { (E.sobre = E.sobre || []).push(...sobre); if (!E.notas.includes('tramos sobre zapatas: se cubica solo lo que sobresale de la zapata')) E.notas.push('tramos sobre zapatas: se cubica solo lo que sobresale de la zapata'); }
+          if (libre > 10) E.tramos.push(Math.round(libre));
+        } else if (E) E.tramos.push(Math.round(t.l)); else avisos.push({ g: 'media', s: `Tramo de ${Math.round(t.l)} mm con ancho ${W} mm en planta sin marca de muro o viga cercana: no se cubicó.` });
       });
       if (cortos) lecturas.push(`${cortos} pares de líneas de ${W} mm de separación con menos de 1 m de largo no se tomaron como muro ni viga.`);
     });
