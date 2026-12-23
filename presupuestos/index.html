@@ -57,6 +57,11 @@ th{font:700 .68rem/1.2 var(--mono);text-transform:uppercase;letter-spacing:.03em
 td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 td.n{font-family:var(--mono)}
 tbody tr:nth-child(even) td{background:#F5F9FD}
+tr.pend td{background:#FFF3D1!important;color:#6B4F00}
+tr.pend td.n[colspan]{font-style:italic;text-align:center}
+.tagb{font:inherit;font-size:.72rem;padding:1px 6px;border-radius:10px;border:1px solid #D4A21A;background:#FFE7A3;color:#6B4F00;cursor:pointer}
+.tagb.mini{background:transparent;border-color:var(--line);color:var(--muted,#888);padding:0 5px}
+#pendMsg{background:#FFF3D1;color:#6B4F00;border-left:4px solid #D4A21A;padding:6px 10px;margin:8px 0;font-size:.85rem}#pendMsg:empty{display:none}
 tr.cap td{background:var(--surface-alt)!important;color:var(--y);font-weight:700;border-top:1px solid var(--in-bd)}
 tr.sub td{background:#F5F9FD!important;font-weight:600}
 tr.tot td{font-weight:700;border-top:2px solid var(--y)}
@@ -161,6 +166,7 @@ footer{color:var(--mut);font-size:.8rem}
 .doc tr.cap td{background:#DCE6F2!important;color:#1F3864;font-weight:700;border-top:0.6pt solid #9aa7b8}
 .doc tr.sub td{background:#F2F5F9!important;font-weight:700;font-size:8.6pt;margin:0;color:#111}
 .doc tr.stot td{font-weight:700;background:#F2F5F9!important}
+.doc tr.pend td{background:#FFF3D1!important;color:#7A5A00}
 .doc tr.tot td{font-weight:700;border-top:1.2pt solid #1F3864;background:#DCE6F2!important}
 .doc table.ficha td{border:0.6pt solid #9aa7b8}
 .doc table.ficha td:nth-child(odd){width:18%;font-weight:700;background:#F2F5F9!important;color:#1F3864}
@@ -271,7 +277,7 @@ footer{color:var(--mut);font-size:.8rem}
 <label>Importar itemizado (.xlsx/.xls)<input id="imp" type="file" accept=".xlsx,.xls"></label>
 </div>
 <p class="note" id="impMsg">Itemizado de otra fuente: la app busca el encabezado (Ítem, Descripción, Unidad, Cant, P. Unitario). Si una partida no trae precio, asigna en este orden: precio ING reajustado (igual o similar), luego APU público como piso (material de mercado + mano de obra CYPE). Cada partida muestra su origen.</p>
-<div id="chk"></div>
+<div id="chk"></div><div id="pendMsg"></div>
 <div class="kpis" id="budK"></div>
 <div class="scroll"><table class="stack" id="bT"><thead><tr><th>Ítem</th><th>Descripción</th><th>Un.</th><th class="n">Cantidad</th><th class="n">P. unitario $</th><th class="n">P. total $</th></tr></thead><tbody></tbody></table></div>
 </section>
@@ -385,7 +391,12 @@ function perfilKg(p){const k=normPerfil(p);if(CAT_ACERO[k]){const c=CAT_ACERO[k]
  return null}
 
 const pu=x=>S.pm==='adj'?Math.round(x.p*FX):x.p;
-function budget(){let caps=[],cur=null,cd=0;S.b.forEach(x=>{if(x.t==='cap'){cur={c:x.c,d:x.d,v:0};caps.push(cur)}else if(x.t==='it'){const v=x.q*pu(x);cd+=v;if(cur)cur.v+=v}});return{caps,cd}}
+// Partidas de faena, instalaciones provisorias y empalmes: dependen de la capacidad e infraestructura del contratista o del mandante.
+// Quedan «por definir»: se listan con otro color y no suman al costo directo hasta que alguien las complete (se puede cambiar en cada partida).
+const RX_PEND=/FAENA|PROVISORI|OFICINA|\bBANOS?\b|DUCHA|COMEDOR|VESTIDOR|\bBODEGAS?\b|EMPALME|CIERROS?\b|INSTALACION DE FAENA|CONTAINER|CONTENEDOR/;
+function esPend(x,cap){if(x.pend===true)return true;if(x.pend===false)return false;return RX_PEND.test(norm(x.d))||(cap&&/FAENA/.test(norm(cap)))}
+function pendMap(){const m=new Set();let cap='';S.b.forEach((x,i)=>{if(x.t==='cap')cap=x.d;else if(x.t==='it'&&esPend(x,cap))m.add(i)});return m}
+function budget(){const PM=pendMap();let caps=[],cur=null,cd=0;S.b.forEach((x,i)=>{if(x.t==='cap'){cur={c:x.c,d:x.d,v:0};caps.push(cur)}else if(x.t==='it'&&!PM.has(i)){const v=x.q*pu(x);cd+=v;if(cur)cur.v+=v}});return{caps,cd}}
 function checks(){const w=[],seen={};let nq=0;S.b.forEach(x=>{if(x.t!=='cap'){(seen[x.c]=seen[x.c]||[]).push(x.d)}});Object.entries(seen).filter(([c,v])=>v.length>1).forEach(([c,v])=>w.push(`Código ${c} repetido: ${v.join(' / ')}`));
  const U={M3:/HORMIGON|EMPLANT|EXCAV|RELLENO|MEJORAM|ESCOMBRO|DEMOLIC/,M2:/MOLDAJE|CUBIERTA|PINTURA|REVEST|SUB-BASE|ESTABILIZ|POLIET|AFINADO|MALLA/,KG:/ENFIERR|ACERO A|ESTRUCTURAS MET|GALVAN/};
  S.b.forEach(x=>{if(x.t!=='it')return;if(!(x.p>0)||!(x.q>0)){}if(!/^(GL|MES|UN|N°)$/.test(x.u)&&!(/\d+ CM/.test(x.d)&&x.u==='M2')){for(const[u,re] of Object.entries(U)){if(re.test(x.d)&&x.u!==u&&!(u==='M2'&&/MALLA/.test(x.d)&&x.u==='KG')){if(!(u==='M3'&&/MOLDAJE/.test(x.d)))w.push(`${x.c} ${x.d}: unidad ${x.u}, se esperaba ${u}`)}}}
@@ -394,13 +405,15 @@ function checks(){const w=[],seen={};let nq=0;S.b.forEach(x=>{if(x.t!=='cap'){(s
  if(nq)w.push(`${nq} partida${nq>1?'s':''} sin cantidad (no suman al presupuesto)`);
  return w}
 function drawBud(){const q=S.pq.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
- const dup={};S.b.forEach(x=>{if(x.t!=='cap')dup[x.c]=(dup[x.c]||0)+1});
+ const dup={};S.b.forEach(x=>{if(x.t!=='cap')dup[x.c]=(dup[x.c]||0)+1});const PM=pendMap();
  $('bT').tBodies[0].innerHTML=S.b.map((x,i)=>{if(x.t==='cap')return q?'':`<tr class="cap"><td>${esc(x.c)}</td><td colspan="5">${esc(x.d)}</td></tr>`;if(x.t==='sub')return q?'':`<tr class="sub"><td>${esc(x.c)}</td><td colspan="5">${esc(x.d)}</td></tr>`;
   if(q&&!x.d.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').includes(q))return '';
+  if(PM.has(i))return `<tr class="pend${dup[x.c]>1?' bad':''}"><td>${esc(x.c)}</td><td>${esc(x.d)} <button class="tagb" data-pend="${i}" title="Pasar a partida valorizada">Por definir: contratista o mandante</button></td><td>${esc(x.u)}</td><td class="n"><input type="number" step="any" data-k="b" data-i="${i}" data-p="q" value="${+x.q.toFixed(4)}"></td><td class="n" colspan="2">A definir</td></tr>`;
   return `<tr${dup[x.c]>1?' class="bad"':''}><td>${esc(x.c)}</td><td>${esc(x.d)} ${x.f?`<span class="tag${x.f==='APU piso'?' w':x.f.startsWith('ING')?' g':''}">${esc(x.f)}</span>`:'<span class="tag w">sin precio</span>'}</td><td>${esc(x.u)}</td><td class="n"><input type="number" step="any" data-k="b" data-i="${i}" data-p="q" value="${+x.q.toFixed(4)}"></td><td class="n"><input type="number" step="1" data-k="b" data-i="${i}" data-p="pu" value="${pu(x)}"></td><td class="n" id="pt${i}">${nf(x.q*pu(x))}</td></tr>`}).join('');
+ $('bT').querySelectorAll('tbody tr:not(.cap):not(.sub):not(.pend) td:nth-child(2)').forEach(td=>{const i=+(td.parentNode.querySelector('[data-i]')||{}).dataset?.i;if(isNaN(i))return;td.insertAdjacentHTML('beforeend',` <button class="tagb mini" data-valor="${i}" title="Dejar esta partida por definir (contratista o mandante)">↷</button>`)});
  updBud()}
 function updBud(){const{cd,caps}=budget(),gg=cd*S.gg/100,ut=(cd+gg)*S.ut/100,net=cd+gg+ut,iva=net*0.19;
- S.b.forEach((x,i)=>{const e=$('pt'+i);if(e)e.textContent=nf(x.q*pu(x))});
+ S.b.forEach((x,i)=>{const e=$('pt'+i);if(e)e.textContent=nf(x.q*pu(x))});const nP=pendMap().size;if($('pendMsg'))$('pendMsg').textContent=nP?`${nP} partida${nP>1?'s':''} de faenas e instalaciones provisorias quedan por definir (contratista o mandante) y no suman al costo directo.`:'';
  const uf=S.pm==='adj'?UF1:UF0;
  $('budK').innerHTML=[['Costo directo',nf(cd)],['Total neto',nf(net),1],['Total con IVA',nf(net+iva)],['Total neto UF',nf(net/uf,0)]].map(k=>`<div class="kpi${k[2]?' hi':''}"><b>$ ${k[1]}</b><span>${k[0]}</span></div>`).join('').replace('$ '+nf(net/uf,0),nf(net/uf,0)+' UF');
  const w=checks();$('chk').innerHTML=w.length?`<div class="alert"><b>Control automático: ${w.length} observaciones</b><ul>${w.map(s=>`<li>${esc(s)}</li>`).join('')}</ul></div>`:`<div class="alert okm"><b>Control automático: sin observaciones</b></div>`;
@@ -423,6 +436,7 @@ function show(){const h=location.hash.slice(1),ids=['planos','cubicacion','presu
 addEventListener('hashchange',show);
 
 // Enter salta a la casilla siguiente (ingreso de datos en general)
+document.addEventListener('click',e=>{const b=e.target.closest('[data-pend],[data-valor]');if(!b)return;const i=+(b.dataset.pend??b.dataset.valor);S.b[i].pend=b.dataset.pend!=null?false:true;drawBud();snap()});
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'||e.shiftKey||e.ctrlKey||e.altKey||e.isComposing)return;const t=e.target;
  if(!(t.matches('input,select'))||t.matches('[type=file],[type=checkbox],[type=radio],[type=button],[type=submit]'))return;
  const L=[...document.querySelectorAll('input,select')].filter(x=>!x.disabled&&!x.readOnly&&x.offsetParent!==null&&!x.matches('[type=file],[type=hidden]'));
@@ -654,15 +668,16 @@ function secCub(n){const p=n?n+'.':'';const t=cubTot();
   [['Emplantillado','m³',t.e,2],['Hormigón de fundaciones','m³',t.vF,2],['Moldaje de fundaciones','m²',t.mF,2],['Hormigón de muros, pilares, vigas y losas','m³',t.vE,2],['Moldaje de muros, pilares, vigas y losas','m²',t.mE,2],['Hormigón de radier','m³',t.vR,2],['Enfierradura A63-42H','kg',t.a,0],['Estructura metálica','kg',t.kg,0],['Pintura de estructura metálica','m²',t.m2,2]].filter(r=>r[2]>0).map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td><td class="n">${nf(r[2],r[3])}</td></tr>`).join(''))}`}
 
 function totales(){const{cd,caps}=budget(),gg=cd*S.gg/100,ut=(cd+gg)*S.ut/100,net=cd+gg+ut;return{cd,caps,gg,ut,net,iva:net*0.19}}
-function secPre(n){const p=n?n+'.':'';const R=totales();let filas='',cap=null,sub=0;
+function secPre(n){const p=n?n+'.':'';const R=totales();let filas='',cap=null,sub=0;const PM=pendMap();
  const cierra=()=>{if(cap!==null){filas+=`<tr class="stot"><td></td><td colspan="4">Subtotal ${esc(cap)}</td><td class="n">${nf(sub)}</td></tr>`}};
  S.b.forEach(x=>{if(x.t==='cap'){cierra();cap=x.d;sub=0;filas+=`<tr class="cap"><td>${esc(x.c)}</td><td colspan="5">${esc(x.d)}</td></tr>`}
   else if(x.t==='sub')filas+=`<tr class="sub"><td>${esc(x.c)}</td><td colspan="5">${esc(x.d)}</td></tr>`;
+  else if(PM.has(S.b.indexOf(x)))filas+=`<tr class="pend"><td>${esc(x.c)}</td><td>${esc(x.d)}</td><td>${esc(x.u)}</td><td class="n">${x.q>0?nf(x.q,2):''}</td><td class="n" colspan="2"><i>Por definir (contratista o mandante)</i></td></tr>`;
   else if(x.q>0){const v=x.q*pu(x);sub+=v;filas+=`<tr><td>${esc(x.c)}</td><td>${esc(x.d)}</td><td>${esc(x.u)}</td><td class="n">${nf(x.q,2)}</td><td class="n">${nf(pu(x))}</td><td class="n">${nf(v)}</td></tr>`}});
  cierra();
- const sinQ=S.b.filter(x=>x.t==='it'&&!(x.q>0)).length;
+ const sinQ=S.b.filter((x,i)=>x.t==='it'&&!(x.q>0)&&!PM.has(i)).length;
  return `${n?`<h2>${n}. Presupuesto itemizado</h2>`:''}
- <p>Precios unitarios en pesos chilenos, ${S.pm==='adj'?`reajustados por UF al ${fechaUF()} (UF ${nf(UF1,2)}) desde la base de precios ING del 03-05-2023 (UF ${nf(UF0,2)})`:`originales al ${fechaUF()} (UF ${nf(UF0,2)})`}. Valores netos, sin IVA salvo donde se indica.${sinQ?` Se omiten ${sinQ} partida${sinQ>1?'s':''} sin cantidad.`:''}</p>
+ <p>Precios unitarios en pesos chilenos, ${S.pm==='adj'?`reajustados por UF al ${fechaUF()} (UF ${nf(UF1,2)}) desde la base de precios ING del 03-05-2023 (UF ${nf(UF0,2)})`:`originales al ${fechaUF()} (UF ${nf(UF0,2)})`}. Valores netos, sin IVA salvo donde se indica.${PM.size?` Las partidas de faenas, instalaciones provisorias y empalmes (${PM.size}) quedan por definir: dependen de la capacidad y la infraestructura disponible del contratista o del mandante, y no se incluyen en el costo directo.`:''}${sinQ?` Se omiten ${sinQ} partida${sinQ>1?'s':''} sin cantidad.`:''}</p>
  ${T([['Ítem'],['Descripción'],['Un.'],['Cantidad',1],['P. unitario ($)',1],['P. total ($)',1]],filas)}
  <div class="fin"><h3>${p}1 Resumen del presupuesto</h3>${T([['Concepto'],['Monto ($)',1],['Monto (UF)',1]],
   [['Costo directo',R.cd],[`Gastos generales ${nf(S.gg,1)} % del costo directo`,R.gg],[`Utilidad ${nf(S.ut,1)} % de costo directo + gastos generales`,R.ut],['Total neto',R.net,1],['IVA 19 %',R.iva],['Total con IVA',R.net+R.iva,1]]
