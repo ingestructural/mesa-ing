@@ -488,14 +488,19 @@ function cubicar(M) {
   const lineales = [];
   const vistosL = new Set();
   V.forEach(v => v.titulos.forEach(t => {
-    const m = t.match(/^MURO\s+(M[\w.]*)/i) || t.match(/^VIGA\s+(?:DE\s+)?FUNDACI[OÓ]N\s+([\w.\/-]+)/i); if (!m) return;
+    const m = t.match(/^MURO\s+(M[\w.]*)/i) || t.match(/^VIGA\s+(?:DE\s+)?FUNDACI[OÓ]N\s+([\w.\/-]+)/i) || t.match(/^VIGA\s+(VF\.?\s?\d+[a-z]?)$/i); if (!m) return;
     const marca = m[1].toUpperCase(); if (vistosL.has(marca)) return; vistosL.add(marca);
-    const cont = v.P.filter(p => !p.ex && p.p.length >= 6).sort((a, b) => b.w * b.hh - a.w * a.hh)[0];
+    const cont = v.P.filter(p => !p.ex && p.p.length >= 6 && !/FIERRO|ACERO|ARMAD|ESTRIB/i.test(p.capa)).sort((a, b) => b.w * b.hh - a.w * a.hh)[0];
     const pc = cont && perfilCorte(cont);
     const E = { marca, tipo: /^MURO/i.test(t) ? 'Muro' : 'Viga de fundación', hoja: v.hoja, escala: v.esc, W: null, h1: null, e: null, h2: null, tramos: [], notas: [] };
     if (pc && pc.torres.length === 1) { E.W = pc.W / 1000; E.h1 = pc.h1 / 1000; E.e = pc.torres[0] / 1000; E.h2 = pc.h2 / 1000; }
     else if (pc) { E.W = pc.W / 1000; E.h1 = (pc.h1 + pc.h2) / 1000; E.notas.push('corte sin muro o viga sobre la corrida'); }
-    else avisos.push({ g: 'alta', s: `${marca}: no se ubicó el contorno del corte en la vista «${t}».` });
+    else {
+      // corte rectangular (viga de fundación sin corrida): contorno de hormigón de 4 lados
+      const r = v.P.filter(p => !p.ex && p.p.length <= 5 && /CONTORN/i.test(p.capa)).sort((a, b) => b.w * b.hh - a.w * a.hh)[0];
+      if (r) { E.W = Math.round(r.w) / 1000; E.h1 = Math.round(r.hh) / 1000; E.notas.push('sección rectangular'); }
+      else avisos.push({ g: 'alta', s: `${marca}: no se ubicó el contorno del corte en la vista «${t}».` });
+    }
     E.vf = v.T.map(x => x.s.match(/V\.?\s?F\.?\s*\|?\s*\|?\s*(\d{2,4})\s*\/\s*(\d{2,4})/)).find(Boolean) || null;
     lineales.push(E);
   }));
@@ -503,6 +508,7 @@ function cubicar(M) {
   const vfTxt = V.flatMap(v => v.T).map(x => x.s.match(/V\.?\s?F\.?\s*\|?\s*\|?\s*(\d{2,4})\s*\/\s*(\d{2,4})/)).find(Boolean);
   if (lineales.length && plantas.length) {
     const etiquetas = plantas.flatMap(pv => pv.T).filter(t => !RX_EXIST.test(t.capa)).map(t => {
+      if (/^VF\.?\s?\d+[a-z]?$/i.test(t.s.trim())) return { x: t.x, y: t.y, k: t.s.replace(/\s+/g, '').toUpperCase() };
       const m = t.s.match(/^MURO\s+(M[\w.]*)/i) || t.s.match(/^V\.?\s?F\.?\s*([\w.\/-]+)/i); return m ? { x: t.x, y: t.y, k: m[1].toUpperCase() } : null; }).filter(Boolean);
     const anchos = [...new Set(lineales.filter(E => E.W).map(E => Math.round(E.W * 1000)))];
     anchos.forEach(W => {
