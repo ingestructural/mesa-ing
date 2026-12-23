@@ -705,7 +705,7 @@ function drawDXF(){const R=S.dxf;if(!R){$('dxfLlevar').disabled=$('dxfTodo').dis
  const VC=R.vistasCls||[],ord={'Planta':0,'Elevación':1,'Corte':2,'Elemento':3,'Sección':4,'Detalle':5,'Otra':6};
  $('dxfV').tBodies[0].innerHTML=VC.slice().sort((a,b)=>(ord[a.tipo]-ord[b.tipo])||(a.estado==='leída'?0:1)-(b.estado==='leída'?0:1)).map(v=>`<tr><td>${esc(v.hoja)}</td><td class="n">${v.esc||''}</td><td><b>${esc(v.titulo)}</b></td><td>${esc(v.tipo)}</td><td>${esc(v.leido.split(' | ').join(' · '))||'—'}</td><td>${v.estado==='leída'?'<span class="tag g">leída</span>':v.estado==='sin lectura'?'<span class="tag w">sin lectura</span>':'<span class="tag">detalle</span>'}</td></tr>`).join('');
  const nE=k=>VC.filter(v=>v.estado===k).length;$('dxfVres').textContent=VC.length?`· ${VC.length} vistas: ${nE('leída')} leídas, ${nE('detalle (no se cubica)')} detalles, ${nE('sin lectura')} sin lectura`:'';
- $('dxfLlevar').disabled=$('dxfTodo').disabled=!fOk.length}
+ $('dxfLlevar').disabled=$('dxfTodo').disabled=!(fOk.length||(R.lineales||[]).some(E=>E.tramos&&E.tramos.length)||(R.losas||[]).length||(R.vigasT||[]).length)}
 async function leerDXF(f){if(!f)return;if(!/\.dxf$/i.test(f.name)){$('dxfEst').className='dxfest err';$('dxfEst').textContent='✗ El archivo debe ser .dxf (en AutoCAD: Guardar como → DXF). Los DWG no se pueden leer en el navegador.';return}
  const E=$('dxfEst');E.className='dxfest lee';E.textContent=`⏳ Leyendo ${f.name} (${nf(f.size/1048576,1)} MB)… puede tardar unos segundos.`;E.scrollIntoView({block:'center'});await new Promise(r=>setTimeout(r,30));
  try{const txt=decodDXF(await f.arrayBuffer());if(!/^\s*0\s*\r?\n\s*SECTION/.test(txt.slice(0,200)))throw new Error('no es un DXF ASCII (si es DXF binario, guárdelo de nuevo como DXF ASCII)');
@@ -731,8 +731,8 @@ addEventListener('drop',e=>{if(e.target.matches&&e.target.matches('input[type=fi
  else if(location.hash==='#planos')leerDXF(f)});
 $('dxfLlevar').onclick=()=>{const R=S.dxf;if(!R)return;const ok=R.fundaciones.filter(f=>!f.revisar&&f.H!=null&&f.N>0);
  if(S.f.length&&!confirm('¿Reemplazar los elementos de fundación y la enfierradura de la pestaña Cubicación por lo leído en el plano?'))return;
- const r3=x=>+(+x).toFixed(3);
- S.f=S.f.filter(r=>!['Z','P','CZ','FC','VF','VFS'].includes(r.t));
+ const r3=x=>+(+x).toFixed(3),cnt=(x,s)=>s>0?Math.ceil(x/(s/100)-1e-9)+1:0;
+ S.f=S.f.filter(r=>!['Z','P','CZ','FC','VF','VFS'].includes(r.t)&&!r.dxf);
  S.mt=S.mt||{ntn:null,sa:1.6,pm:10,napa:false};if(R.ntn!=null)S.mt.ntn=R.ntn;if(R.napa)S.mt.napa=true;
  ok.forEach(f=>{S.f.push({m:f.marca,t:'Z',l:r3(f.L),b:r3(f.B),h:r3(f.H),n:f.N,...(f.nsf!=null?{sf:f.nsf}:{})});f.ped.forEach(p=>{const cz=p.tipo==='Cáliz';
   // pedestal: b = ancho (menor), h = alto de la sección (mayor); armadura leída de su corte
@@ -740,8 +740,20 @@ $('dxfLlevar').onclick=()=>{const R=S.dxf;if(!R)return;const ok=R.fundaciones.fi
  (R.lineales||[]).filter(E=>E.W&&E.tramos.length).forEach(E=>{const g={};E.tramos.forEach(t=>g[t]=(g[t]||0)+1);
   const gs={};(E.sobre||[]).forEach(o=>{const k=o.l+'|'+o.h;gs[k]=(gs[k]||0)+1});const arV=()=>E.ar&&!E.e?{ar:JSON.parse(JSON.stringify(E.ar))}:{};
   Object.entries(gs).forEach(([k,n])=>{const[l,h]=k.split('|');S.f.push({m:E.marca+' sobre zapata',t:'VF',l:r3(l/1000),b:r3(E.W),h:r3(+h),n,...arV()})});
-  Object.entries(g).forEach(([l,n])=>{S.f.push({m:E.marca+(E.e?' corrida':''),t:E.e?'FC':'VF',l:r3(l/1000),b:r3(E.W),h:r3(E.h1),n,...arV()});if(E.e)S.f.push({m:E.marca+(E.tipo==='Muro'?' muro':' viga'),t:E.tipo==='Muro'?'M':'VFS',l:r3(l/1000),b:r3(E.e),h:r3(E.h2),n})})});
+  Object.entries(g).forEach(([l,n])=>{S.f.push({m:E.marca+(E.e?' corrida':''),t:E.e?'FC':'VF',l:r3(l/1000),b:r3(E.W),h:r3(E.h1),n,...arV(),...(E.arC?{ar:{...E.arC}}:{}),...(E.porTexto?{dxf:1}:{})});
+  if(E.porTexto&&E.e&&E.h2){
+   // muro leído por su texto: verticales con pata en la zapata, horizontales en dos caras y barras corridas de la cabeza
+   const L=l/1000,rc=REC().e,ex=[];
+   if(E.arM){const[d,s]=E.arM.mc;ex.push([E.marca+' verticales Ø'+d+'@'+s*10+' (2 caras)',d,r3(E.h2-rc+E.h1-REC().f+g90(d)),2*cnt(L-2*rc,s)*n])}
+   if(E.arH){const[d,s]=E.arH;ex.push([E.marca+' horizontales Ø'+d+'@'+s+' (2 caras)',d,r3(L-2*rc),2*cnt(E.h2-2*rc,s/10)*n])}
+   if(E.arTop){const[nb,d]=E.arTop;ex.push([E.marca+' cabeza '+nb+'Ø'+d,d,r3(L),nb*n])}
+   S.f.push({m:E.marca+' muro',t:'M',l:r3(L),b:r3(E.e),h:r3(E.h2),n,dxf:1,ar:{ex}});return}if(E.e)S.f.push({m:E.marca+(E.tipo==='Muro'?' muro':' viga'),t:E.tipo==='Muro'?'M':'VFS',l:r3(l/1000),b:r3(E.e),h:r3(E.h2),n})})});
  S.f=S.f.filter(r=>!(r.t==='PI'&&/^C/.test(r.m)&&r.dxf));
+ (R.losas||[]).filter(Lz=>Lz.L>0&&Lz.B>0).forEach(Lz=>S.f.push({m:Lz.marca,t:'L',l:r3(Lz.L),b:r3(Lz.B),h:r3(Lz.e),n:1,dxf:1,...(Lz.ar?{ar:JSON.parse(JSON.stringify(Lz.ar))}:{})}));
+ (R.vigasT||[]).forEach(vg=>{const g={};vg.tramos.forEach(t=>g[t]=(g[t]||0)+1);Object.entries(g).forEach(([l,n])=>{const L=l/1000,rc=REC().e,ar=vg.ar?JSON.parse(JSON.stringify(vg.ar)):{};
+  // viga bajo losa: el hormigón es lo que cuelga; los estribos se calculan con la sección completa
+  if(vg.hLosa&&ar.es){const[d,s]=ar.es;delete ar.es;ar.ex=[[vg.marca+' estribos E Ø'+d+'@'+s*10,d,r3(2*(vg.b-2*rc+vg.h-2*rc)+2*g135(d)),cnt(L-2*rc,s)*n]]}
+  S.f.push({m:vg.marca,t:'V',l:r3(L),b:r3(vg.b),h:r3(vg.hLosa?vg.h-vg.hLosa:vg.h),n,dxf:1,ar})})});
  (R.columnas||[]).filter(C=>C.L!=null&&C.N&&C.a&&C.marca!=='C?').forEach(C=>S.f.push({m:'Columna '+C.marca+(C.prefabricada?' prefabricada':''),t:'PI',l:r3(C.a),b:r3(C.b),h:r3(C.L),n:C.N,dxf:1}));
  if((R.placas||[]).length)S.pb=R.placas.map(P=>({m:P.marca+(P.col?' · '+P.col:''),a:P.a,b:P.b,e:P.e,n:P.N,np:P.np,d:P.dp,lp:P.lp,rev:P.revisar?1:0}));
  const PFok=(R.perfiles||[]).filter(q=>q.L!=null&&!q.revisar);

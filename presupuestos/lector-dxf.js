@@ -140,7 +140,7 @@ const RX_EXIST = /EXIST|DEMOL/i;
 
 function preparar(M) {
   const T = [], D = [], P = [], B = [], SG = [];
-  const SA = [], LD = [];   // LD: directrices (LEADER): punta = elemento señalado, último vértice = junto al texto
+  const SA = [], LD = [], DOT = [];   // LD: directrices (LEADER): punta = elemento señalado, último vértice = junto al texto
   const seg = (x1, y1, x2, y2, capa) => { const l = Math.hypot(x2 - x1, y2 - y1); if (l < 200) return;
     if (l >= 1000) SA.push({ x1, y1, x2, y2, l, ang: ((Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI) + 180) % 180, capa });
     const h = Math.abs(y2 - y1) < 1, vv = Math.abs(x2 - x1) < 1; if (!h && !vv) return;
@@ -164,7 +164,9 @@ function preparar(M) {
       }
       case 'LINE': seg(e.x, e.y, e.x2, e.y2, e.capa); break;
       case 'LWPOLYLINE': case 'POLYLINE': {
-        const p = e.p; for (let k = 1; k < p.length; k++) seg(p[k - 1][0], p[k - 1][1], p[k][0], p[k][1], e.capa);
+        const p = e.p;
+        // barra en sección dibujada como «dona» (polilínea de 2 vértices con arco): un punto de armadura
+        if (p.length === 2) { const dd = Math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]); if (dd > 2 && dd < 60) DOT.push({ x: (p[0][0] + p[1][0]) / 2, y: (p[0][1] + p[1][1]) / 2, d: dd, capa: e.capa }); } for (let k = 1; k < p.length; k++) seg(p[k - 1][0], p[k - 1][1], p[k][0], p[k][1], e.capa);
         if (p.length > 2 && (e.f70 & 1)) seg(p[p.length - 1][0], p[p.length - 1][1], p[0][0], p[0][1], e.capa);
         if (p.length < 3) break;
         const cerr = (e.f70 & 1) || (Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) < 1);
@@ -214,6 +216,7 @@ function preparar(M) {
     v.P = P.filter(p => dentroR(p, v));
     v.B = B.filter(b => dentro(b, v));
     v.LD = LD.filter(l => dentro({ x: l.p[0][0], y: l.p[0][1] }, v));
+    v.DOT = DOT.filter(d => dentro(d, v));
     v.SA = SA.filter(g => g.x1 >= v.x0 && g.x1 <= v.x1 && g.y1 >= v.y0 && g.y1 <= v.y1 && g.x2 >= v.x0 && g.x2 <= v.x1 && g.y2 >= v.y0 && g.y2 <= v.y1);
     // posición de cada título (para separar varias vistas dentro de una misma ventana)
     v.posTit = [];
@@ -239,7 +242,7 @@ function armCorte(T, r, marg = 900) {
   const bar = [], est = [];
   T.filter(cerca).forEach(t => { const s = t.s.replace(/\s+/g, '');
     let m = s.match(/^(\d{1,2})Ø(\d{1,2})$/); if (m) { bar.push({ t, n: +m[1], d: +m[2] }); return; }
-    m = s.match(/^(?:(\d{1,2})-?)?EØ(\d{1,2})@(\d{2,3})$/i); if (m) est.push({ n: m[1] ? +m[1] : null, d: +m[2], s: +m[3] }); });
+    m = s.match(/^(?:(\d{1,2})-?)?E-?Ø(\d{1,2})@(\d{2,3})(?:\(TIP\.?\))?$/i); if (m) est.push({ n: m[1] ? +m[1] : null, d: +m[2], s: +m[3] }); });
   if (!bar.length) return null;
   const gir = Math.round((((bar[0].t.rot || 0) % 180) + 180) % 180) === 90;
   const ax = b => gir ? b.t.x : b.t.y, tr = b => gir ? b.t.y : b.t.x;
@@ -626,6 +629,119 @@ function cubicar(M) {
     });
     lineales.forEach(E => { E.L = E.tramos.reduce((a, b) => a + b, 0) / 1000; if (!E.tramos.length) avisos.push({ g: 'alta', s: `${E.marca}: no se ubicaron sus tramos en la planta de fundaciones.` }); });
   }
+
+  // ---------- Elementos reconocidos por su texto (cimientos corridos «CC.xx», losas «LOSA e=…», vigas «VIGA VI 20x45») ----------
+  // Manda el texto: la marca en la planta dice qué es y dónde está; el corte que muestra la misma marca da la sección;
+  // las notas de armadura («V-Ø12@200», «M-Ø12@150», «DM-Ø10@200», «2Ø16», «E-Ø8@200») se asignan al elemento que rotulan.
+  const losas = [], vigasT = [];
+  const num = x => parseFloat(String(x).replace(/O/g, '0').replace(',', '.'));
+  const esH = g => /HORM|CONTORN/i.test(g.capa), noEx = g => !RX_EXIST.test(g.capa);
+  const vistasCorte = V.filter(v => v.titulos.some(t => /^CORTE|^SECCI/i.test(t)));
+  // sección de una zapata corrida con muro a partir de las líneas de hormigón junto a su marca en el corte
+  const seccionCorrida = (v, lx, ly) => {
+    const G = v.SG.filter(g => esH(g) && noEx(g));
+    const H = G.filter(g => g.o === 'h' && g.b > lx - 1500 && g.a < lx + 1500 && g.c > ly - 800 && g.c < ly + 2500);
+    const fondo = H.filter(g => g.l === undefined || true).filter(g => (g.b - g.a) >= 250 && (g.b - g.a) <= 2500).sort((a, b) => a.c - b.c)[0];
+    if (!fondo) return null;
+    const B = fondo.b - fondo.a, y0 = fondo.c;
+    const Vv = G.filter(g => g.o === 'v' && (Math.abs(g.c - fondo.a) < 5 || Math.abs(g.c - fondo.b) < 5) && Math.abs(g.a - y0) < 5);
+    const lado = Vv.sort((a, b) => (a.b - a.a) - (b.b - b.a))[0]; if (!lado) return null;
+    const hf = lado.b - lado.a, yt = y0 + hf;
+    const paso = H.find(g => Math.abs(g.c - yt) < 5 && (g.b - g.a) < B - 50 && (Math.abs(g.a - fondo.a) < 5 || Math.abs(g.b - fondo.b) < 5));
+    if (!paso) return { B, hf, e: null, h2: null };
+    const e = B - (paso.b - paso.a), xm = Math.abs(paso.a - fondo.a) < 5 ? paso.b : paso.a;   // cara del muro sobre el paso
+    const muro = G.filter(g => g.o === 'v' && Math.abs(g.c - xm) < 5 && Math.abs(g.a - yt) < 5).sort((a, b) => (b.b - b.a) - (a.b - a.a))[0];
+    return { B, hf, e, h2: muro ? muro.b - muro.a : null, xMuro: xm + (xm === paso.b ? e / 2 : -e / 2), yTop: muro ? muro.b : null };
+  };
+  // tramos de un elemento lineal de ancho W en planta, junto a sus marcas: se unen los trozos de una misma línea y se prolongan hasta el eje del tramo que llega en la esquina
+  const tramosMarca = (pv, W, marcas, otras) => {
+    const bs = tramosBanda(pv.SG.filter(noEx), W, () => false);
+    const mio = t => { const d = q => { const u = t.o === 'h' ? q.x : q.y, w = t.o === 'h' ? q.y : q.x; return (u >= t.a - 600 && u <= t.b + 600) ? Math.abs(w - t.c) : Infinity; };
+      const a = Math.min(...marcas.map(d), Infinity), b = Math.min(...otras.map(d), Infinity); return a < 1500 && a <= b; };
+    const sel = bs.filter(mio), out = [];
+    sel.sort((x, y) => x.o.localeCompare(y.o) || x.c - y.c || x.a - y.a).forEach(t => { const u = out.find(r => r.o === t.o && Math.abs(r.c - t.c) < 5 && t.a <= r.b + 2 * W + 50);
+      if (u) u.b = Math.max(u.b, t.b); else out.push({ o: t.o, c: t.c, a: t.a, b: t.b }); });
+    out.forEach(t => out.filter(q => q.o !== t.o).forEach(q => { if (q.a - W <= t.c && t.c <= q.b + W) { if (Math.abs(q.c - t.a) <= 1.5 * W) t.a = Math.min(t.a, q.c); if (Math.abs(q.c - t.b) <= 1.5 * W) t.b = Math.max(t.b, q.c); } }));
+    return out.map(t => Object.assign(t, { l: Math.round(t.b - t.a) }));
+  };
+  const barra = s => { s = s.replace(/\s+/g, ''); let m;
+    if ((m = s.match(/^(\d{1,2})(?:\+(\d{1,2}))?Ø(\d{1,2})$/))) return { n: +m[1] + (m[2] ? +m[2] : 0), d: +m[3] };
+    if ((m = s.match(/^([A-Z]{1,2})-?Ø(\d{1,2})@(\d{2,3})/i))) return { tipo: m[1].toUpperCase(), d: +m[2], s: +m[3] };
+    return null; };
+  plantas.forEach(pv => {
+    const TT = pv.T.filter(t => !RX_EXIST.test(t.capa));
+    const ccT = TT.filter(t => /^C\.?\s?C\.?\s?-?\d{1,3}[A-Z]?$/i.test(t.s.trim()));
+    const vgT = TT.map(t => ({ t, m: t.s.match(/^VIGA[\s_]*([A-Z]{1,3})?[\s~_-]*(\d{2,3})\s*[xX]\s*(\d{2,3})/i) })).filter(o => o.m);
+    const lsT = TT.map(t => ({ t, m: t.s.match(/^LOSA\b.*?e\s*=\s*([\dO]{1,3}(?:[.,]\d+)?)\s*(cm|mm)?/i) })).filter(o => o.m);
+    // cimientos corridos
+    const ccs = {}; ccT.forEach(t => { const k = t.s.trim().toUpperCase().replace(/\s+/g, ''); (ccs[k] = ccs[k] || []).push(t); });
+    Object.entries(ccs).forEach(([marca, ts]) => {
+      if (lineales.some(E => E.marca === marca)) return;
+      let sec = null, vSec = null;
+      vistasCorte.forEach(v => { if (sec) return; v.T.filter(t => t.s.trim().toUpperCase().replace(/\s+/g, '') === marca).forEach(t => { if (!sec) { const q = seccionCorrida(v, t.x, t.y); if (q && q.e) { sec = q; vSec = v; } } }); });
+      const E = { marca, tipo: 'Muro', hoja: pv.hoja, escala: pv.esc, W: null, h1: null, e: null, h2: null, tramos: [], notas: ['reconocido por su marca en la planta y su corte'], porTexto: true };
+      if (!sec) { avisos.push({ g: 'alta', s: `${marca}: está en la planta, pero no se encontró su sección en un corte.` }); lineales.push(E); return; }
+      E.W = sec.B / 1000; E.h1 = sec.hf / 1000; E.e = sec.e / 1000; E.h2 = sec.h2 != null ? Math.round(sec.h2) / 1000 : null;
+      const otras = vgT.map(o => o.t);
+      const tr = tramosMarca(pv, sec.e, ts, otras);
+      E.tramos = tr.map(t => t.l); E.L = E.tramos.reduce((a, b) => a + b, 0) / 1000;
+      if (tr.length) E.notas.push('largo por el eje del muro (esquinas hasta el eje del muro que llega)');
+      E._caja = tr.length ? { x0: Math.min(...tr.filter(t => t.o === 'v').map(t => t.c)), x1: Math.max(...tr.filter(t => t.o === 'v').map(t => t.c)), y0: Math.min(...tr.filter(t => t.o === 'h').map(t => t.c)), y1: Math.max(...tr.filter(t => t.o === 'h').map(t => t.c)) } : null;
+      // armaduras: notas en los cortes junto al muro y la zapata (V = verticales, H = horizontales, M = malla de la zapata, nØd = barras del borde superior)
+      const arT = []; vistasCorte.forEach(v => v.T.forEach(t => { const b = barra(t.s); if (b) arT.push({ v, t, b }); }));
+      const pick = k => arT.find(o => o.b.tipo === k);
+      const V_ = pick('V'), H_ = pick('H'), M_ = pick('M');
+      E.arC = M_ ? { mi: [M_.b.d, M_.b.s / 10] } : null;
+      E.arM = V_ ? { mc: [V_.b.d, V_.b.s / 10, 2] } : null;
+      E.arEx = [];
+      if (H_ && V_ && H_.b.d !== V_.b.d) E.notas.push(`muro: verticales Ø${V_.b.d}@${V_.b.s} y horizontales Ø${H_.b.d}@${H_.b.s}; las horizontales se cuentan aparte`);
+      if (H_) E.arH = [H_.b.d, H_.b.s];
+      // barras corridas en la cabeza del muro: «nØd» a menos de 400 mm sobre el muro en el corte de armaduras
+      const top = arT.filter(o => o.b.n && !o.b.tipo && /ARMAD/i.test(o.v.titulos.join(' ')) && o.t.y > Math.max(...o.v.T.filter(x => barra(x.s) && barra(x.s).tipo).map(x => x.y)));
+      if (top.length) E.arTop = [top[0].b.n, top[0].b.d];
+      E.arTxt = [V_, H_, M_].filter(Boolean).map(o => o.t.s).concat(E.arTop ? [E.arTop[0] + 'Ø' + E.arTop[1] + ' cabeza'] : []).join(', ');
+      lineales.push(E);
+    });
+    const muroCC = lineales.find(E => E.porTexto && E._caja);
+    // losas
+    lsT.forEach(({ t, m }) => {
+      let e = num(m[1]); if (/mm/i.test(m[2] || '')) e /= 10; if (e > 100) e /= 10;   // cm
+      const Lz = { marca: 'LOSA e=' + e + ' cm', hoja: pv.hoja, e: e / 100, L: null, B: null, notas: [] };
+      const c = muroCC && muroCC._caja;
+      if (c && t.x > c.x0 && t.x < c.x1 && t.y > c.y0 && t.y < c.y1) { Lz.L = Math.round(c.x1 - c.x0 - muroCC.e * 1000) / 1000; Lz.B = Math.round(c.y1 - c.y0 - muroCC.e * 1000) / 1000; Lz.notas.push(`entre las caras interiores de ${muroCC.marca}`); }
+      else { const r = rectsDeLineas(pv.SG.filter(noEx)).filter(q => t.x > q.x0 && t.x < q.x1 && t.y > q.y0 && t.y < q.y1).sort((a, b) => b.w * b.hh - a.w * a.hh)[0];
+        if (r) { Lz.L = Math.round(Math.max(r.w, r.hh)) / 1000; Lz.B = Math.round(Math.min(r.w, r.hh)) / 1000; Lz.notas.push('contorno de líneas que encierra el texto (revisar)'); } }
+      const dm = t.s.match(/(D?M)\s*-?\s*Ø\s*(\d{1,2})\s*@\s*(\d{2,3})/i);
+      if (dm) Lz.ar = { mc: [+dm[2], +dm[3] / 10, /^D/i.test(dm[1]) ? 2 : 1] };
+      Lz.arTxt = dm ? dm[0] : '';
+      if (!(Lz.L > 0)) avisos.push({ g: 'alta', s: `${Lz.marca}: no se ubicó su contorno en la planta.` });
+      losas.push(Lz);
+    });
+    // vigas rotuladas en planta («VIGA VI 20x45»): ancho y alto del texto, largo del tramo de ese ancho junto al texto
+    const grp = {}; vgT.forEach(o => { const a = num(o.m[2]), b = num(o.m[3]), f = a < 100 && b < 100 ? 10 : 1; const k = (o.m[1] || 'V').toUpperCase() + '~' + a * f + 'x' + b * f; (grp[k] = grp[k] || { b: a * f, h: b * f, ts: [], pre: (o.m[1] || 'V').toUpperCase() }).ts.push(o.t); });
+    Object.entries(grp).forEach(([k, g]) => {
+      const tr = tramosBanda(pv.SG.filter(noEx), g.b, () => false).filter(t => g.ts.some(q => { const u = t.o === 'h' ? q.x : q.y, w = t.o === 'h' ? q.y : q.x; return u >= t.a - 300 && u <= t.b + 300 && Math.abs(w - t.c) < 800; }));
+      const vg = { marca: 'VIGA ' + k.replace('~', ' '), b: g.b / 1000, h: g.h / 1000, tramos: tr.map(t => Math.round(t.l)), n: g.ts.length, notas: [] };
+      const lz = losas.find(Lz => Lz.e); if (lz) { vg.hLosa = lz.e; vg.notas.push(`bajo ${lz.marca}: se cubica solo lo que cuelga bajo la losa (${g.h} − ${Math.round(lz.e * 1000)} mm)`); }
+      // armadura desde la vista «VIGA <designación>»
+      const vv = V.find(v => v.titulos.some(t => t.replace(/[\s_~-]/g, '').toUpperCase().includes((g.pre + g.b + 'X' + g.h).toUpperCase())));
+      if (vv) {
+        const HH = vv.SG.filter(esH); const r = HH.length ? { x0: Math.min(...HH.map(q => q.o === 'h' ? q.a : q.c)), x1: Math.max(...HH.map(q => q.o === 'h' ? q.b : q.c)), y0: Math.min(...HH.map(q => q.o === 'v' ? q.a : q.c)), y1: Math.max(...HH.map(q => q.o === 'v' ? q.b : q.c)) } : null;
+        const a = r && armCorte(vv.T, r, 1500);
+        if (a && a.lin.length) {
+          vg.ar = { lt: [a.lin[0]], lb: [a.lin[a.lin.length - 1]], im: a.lin.slice(1, -1), ...(a.est ? { es: [a.est.d, a.est.s / 10] } : {}) };
+          // barras laterales «Øn (TIP.)»: una línea por cada nivel de puntos de armadura entre la superior y la inferior
+          const lat = vv.T.map(t => t.s.replace(/\s+/g, '').match(/^Ø(\d{1,2})\(?TIP/i)).find(Boolean);
+          const dots = (vv.DOT || []).filter(d => /ACERO|FIERR|ARMAD/i.test(d.capa)), ys = [...new Set(dots.map(d => Math.round(d.y / 20)))].sort((x, y) => x - y);
+          if (lat && ys.length > 2) { const niv = ys.slice(1, -1).map(y => dots.filter(d => Math.round(d.y / 20) === y).length); vg.ar.im = niv.map(n => [n, +lat[1]]); }
+          vg.arTxt = a.txt.concat(lat ? ['Ø' + lat[1] + ' (TIP.) en ' + (vg.ar.im.length) + ' niveles'] : []).join(', ');
+        }
+      }
+      if (!tr.length) avisos.push({ g: 'alta', s: `${vg.marca}: no se ubicó su tramo en la planta.` });
+      vigasT.push(vg);
+    });
+  });
+  lineales.forEach(E => delete E._caja);
   // Columnas (prefabricadas o in situ): vista «COLUMNA Cx»; largo = cota vertical mayor (vale el texto escrito si la cota está acortada)
   const columnas = {};
   fund.forEach(F => { if (!F.columnas) return; const c = F.columnas; const k = c.marca;
@@ -641,26 +757,42 @@ function cubicar(M) {
     if (!C.N) avisos.push({ g: 'media', s: `Columna ${C.marca}: dibujada, pero ninguna zapata la nombra en su planta.` }); });
   // Perfiles de acero en elevaciones: cada texto de perfil se asocia a la línea paralela más cercana (su largo es el de la barra)
   // perfiles laminados (IPE 400, IPB~320, IN_550…) se nombran sin dimensiones; los demás llevan sus medidas (OC 200x200x5, C~250x75x5)
-  const RX_PERFIL = /\b(?:(?:IPE|IPB|IPN|HEA|HEB|HEM|UPN|IN)\s?[~_]?\s?\d{2,4}(?:\s?[xX×]\s?\d+(?:[.,]\d+)?){0,4}|(?:TB|TUB|CA|CAJ\.?|OC|W|L|C|PL)\s?[~_]?\s?\d{1,4}(?:\s?[xX×]\s?\d+(?:[.,]\d+)?){1,4})\b/;
-  const perfiles = [], seccionados = [], usadas = new Map(), colVistas = new Map();
+  const RX_PERFIL = /(?<![A-Z0-9])(?:(?:IPE|IPB|IPN|HEA|HEB|HEM|UPN|IN)\s?[~_]?\s?\d{2,4}(?:\s?[xX×]\s?\d+(?:[.,]\d+)?){0,4}|(?:TB|TUB|CA|CAJ\.?|OC|W|L|C|PL)\s?[~_]?\s?\d{1,4}(?:\s?[xX×]\s?\d+(?:[.,]\d+)?){1,4})\b/;
+  const perfiles = [], seccionados = [], largos = [], usadas = new Map(), colVistas = new Map();
   // Vigas: si hay «PLANTA VIGAS» (o envigado), cada viga se lee una vez en esa planta; las elevaciones aportan solo columnas y diagonales
   const RX_PVIG = /^PLANTA\s+(?:DE\s+)?(?:VIGAS|ENVIGADO|ESTRUCTURA)/i;
-  const hayPV = V.some(v => v.titulos.some(t => RX_PVIG.test(t)));
+  const RX_PTECHO = /^PLANTA\s+(?:DE\s+)?(?:TECHO|TECHUMBRE|CUBIERTA)/i;
+  const hayPV = V.some(v => v.titulos.some(t => RX_PVIG.test(t))), hayPT = V.some(v => v.titulos.some(t => RX_PTECHO.test(t)));
   let horizEnPlanta = 0;
-  V.filter(v => v.titulos.some(t => /^ELEVACI[OÓ]N/i.test(t) || RX_PVIG.test(t))).forEach(v => {
-    const tits = v.posTit.filter(t => /^ELEVACI[OÓ]N/i.test(t.s) || RX_PVIG.test(t.s));
-    v.T.forEach(t => {
+  // designación corta («PUNTAL OC~100»): se completa con la designación entera que el plano da al mismo elemento en otra vista («PUNTAL OC~100x100x3»)
+  const todosT = V.flatMap(v => v.T).map(t => t.s);
+  const completa = s0 => { const q = s0.match(/^(PUNTAL|COST(?:ANERA)?S?\.?|VIGA|DIAGONAL|TENSOR|CADENETA)[\s._]*(OC|CA|C|TB|TUB|L)[~_ ]?(\d{2,4})$/i); if (!q) return s0;
+    const re = new RegExp('^' + q[1].replace('.', '\\.').slice(0, 5) + '.*?' + q[2] + '[~_ ]?' + q[3] + '\\s?[xX]', 'i');
+    const f = todosT.find(x => re.test(x)); return f || s0; };
+  const topCache = new Map();
+  const techoDe = (v, ti) => { const k = v.id + '|' + ti.s + '|' + Math.round(ti.x); if (topCache.has(k)) return topCache.get(k);
+    // solo las líneas de esta elevación: más cerca de su título que del de otra elevación de la misma fila
+    const otros = v.posTit.filter(q => q !== ti && /^ELEVACI/i.test(q.s) && Math.abs(q.y - ti.y) < 3000);
+    const mia = g => { const xm = (g.x1 + g.x2) / 2; return otros.every(q => Math.abs(xm - ti.x) < Math.abs(xm - q.x)); };
+    const hs = v.SA.filter(g => (g.ang < 3 || g.ang > 177) && !/EJE|AXIS|COTA|DIM|TEXT|ACHUR|SIMB|REF|DEFPOINT|TERRENO/i.test(g.capa) && Math.max(g.x1, g.x2) > ti.x - 20000 && Math.min(g.x1, g.x2) < ti.x + 20000 && g.y1 > ti.y && g.y1 < ti.y + 15000 && mia(g));
+    const y = hs.length ? Math.max(...hs.map(g => Math.max(g.y1, g.y2))) : Infinity; topCache.set(k, y); return y; };
+  V.filter(v => v.titulos.some(t => /^ELEVACI[OÓ]N/i.test(t) || RX_PVIG.test(t) || RX_PTECHO.test(t))).forEach(v => {
+    const tits = v.posTit.filter(t => /^ELEVACI[OÓ]N/i.test(t.s) || RX_PVIG.test(t.s) || RX_PTECHO.test(t.s));
+    v.T.forEach(t0 => {
+      const t = Object.assign({}, t0, { s: completa(t0.s.trim()) });
       const m = t.s.match(RX_PERFIL); if (!m || /^COLUMNA/i.test(t.s)) return;
       // vista a la que pertenece: el título más cercano que queda bajo el texto
       const ti = tits.filter(q => q.y < t.y).sort((a, b) => (t.y - a.y) + Math.abs(t.x - a.x) * 0.3 - ((t.y - b.y) + Math.abs(t.x - b.x) * 0.3))[0] || tits[0];
       if (!ti) return;
-      const enPlanta = RX_PVIG.test(ti.s);
+      const enPlanta = RX_PVIG.test(ti.s) || RX_PTECHO.test(ti.s);
       const ejes = enPlanta ? '' : (ti.s.match(/EJES?\s+(.+)$/i) || [])[1] || '';
-      const nEjes = Math.max(1, ejes.split(/,|\by\b/).map(x => x.trim()).filter(Boolean).length);
+      // una elevación que vale por otra (títulos apilados: «EJE 2 (MOSTRADO)» sobre «EJE 1 (OPUESTO)») cuenta las dos
+      const apil = enPlanta ? 0 : tits.filter(q => q !== ti && Math.abs(q.x - ti.x) < 500 && ti.y - q.y > 0 && ti.y - q.y < 800).length;
+      const nEjes = Math.max(1, ejes.split(/,|\by\b/).map(x => x.trim()).filter(Boolean).length) + apil;
       const th = ((t.rot % 180) + 180) % 180;
       const perfil = m[0].replace(/\s+/g, ' '), tip = /TIP/i.test(t.s);
       // rótulo con directriz (texto con varias líneas o con palabras): la barra está en la punta de la directriz, no junto al texto
-      const desnudo = t.s.replace(/\(?TIP\.?\)?/i, '').trim() === m[0].trim();
+      const desnudo = t.s.replace(/\(?TIP\.?\)?/i, '').replace(/^(PUNTAL|COST(?:ANERA)?S?\.?(?:\s+DE)?(?:\s+(?:TECHO|MURO))?|VIGA|DIAGONAL|CADENETA)[\s._]*/i, '').trim() === m[0].trim();
       // rótulo con directriz (LEADER que termina junto al texto): señala la sección de un elemento perpendicular a la elevación;
       // ese elemento se cubica en su propia elevación, aquí no
       const th0 = t.h || 100, lx = t.x + 0.3 * t.s.length * th0;
@@ -677,12 +809,14 @@ function cubicar(M) {
       // sin barra paralela junto al texto: es el rótulo de la sección de un elemento perpendicular (p. ej. IPE vertical sobre un eje)
       if (!cand.length) { seccionados.push({ vista: ti.s, perfil, hoja: v.hoja }); return; }
       // entre las líneas paralelas más cercanas (alas del perfil) se toma la más larga
-      const d0 = cand[0].d, grupo = cand.filter(c => c.d <= d0 + 3 * (t.h || 100));
+      const dep = +((m[0].match(/\d{2,4}/) || [0])[0]), d0 = cand[0].d, grupo = cand.filter(c => c.d <= d0 + Math.min(3 * (t.h || 100), dep > 0 ? dep + 30 : Infinity));   // solo las líneas del mismo perfil (separadas a lo más su altura)
       const best = grupo.sort((a, b) => b.g.l - a.g.l)[0].g, L = best.l;
       // una viga continua se dibuja con una sola línea y se rotula en cada vano: la línea se cuenta una vez por perfil
       const kU = v.id + '|' + perfil.replace(/[~_\s]/g, '') + '|' + Math.round(best.x1) + '|' + Math.round(best.y1) + '|' + Math.round(best.l);
       if (usadas.has(kU) && !tip) { usadas.get(kU).rotulos++; return; }
       if (hayPV && !enPlanta && (best.ang < 3 || best.ang > 177)) { horizEnPlanta++; return; }
+      // con planta de techo: lo horizontal a nivel de techo en la elevación ya está en esa planta (costaneras de muro y cadenetas sí se cuentan)
+      if (hayPT && !hayPV && !enPlanta && (best.ang < 3 || best.ang > 177) && Math.max(best.y1, best.y2) >= techoDe(v, ti) - 150) { horizEnPlanta++; return; }
       // columna (barra vertical): aparece en las dos elevaciones que se cruzan en ella; se identifica por sus dos ejes y se cuenta una vez
       let ejesCol = null;
       if (Math.abs(best.ang - 90) < 3 && ejes && nEjes === 1) {
@@ -700,13 +834,24 @@ function cubicar(M) {
         const porBarra = Math.max(1, grupo.filter(c => Math.abs(c.g.l - L) <= 0.01 * L).length);
         rep = Math.max(1, Math.round(iguales.length / porBarra)); nota = `típico: ${rep} barras iguales contadas en la vista (revisar)`;
       }
+      if (L > 30000 && enPlanta) { largos.push({ vista: ti.s, perfil, L: Math.round(L) / 1000 }); return; }   // en planta, una línea de más de 30 m es una referencia o una línea corrida: no se toma como largo
       if (L > 30000) { perfiles.push({ vista: ti.s, perfil, texto: t.s, L: Math.round(L) / 1000, n: nEjes * rep, tip, hoja: v.hoja, nota: 'la línea junto al texto mide más de 30 m: puede ser una línea de referencia', revisar: true }); return; }
       const pf = { vista: ti.s, perfil, texto: t.s, L: Math.round(L) / 1000, n: nEjes * rep, tip, hoja: v.hoja, nota, revisar: tip, rotulos: 1 };
       if (ejesCol) { pf.ejes = ejesCol; colVistas.set(perfil.replace(/[~_\s]/g, '') + '|' + ejesCol, pf); }
       usadas.set(kU, pf); perfiles.push(pf);
     });
   });
+  // perfiles acotados con su largo («OC~100x100x5 L=±<>»): piezas de un marco tipo, repetidas tantas veces como el marco aparece en las plantas
+  V.forEach(v => v.D.forEach(d => { const tx = (d.txt || '').replace('<>', String(Math.round(d.med))); const m = tx.match(RX_PERFIL); if (!m || !/L\s*=/.test(tx)) return;
+    const mk = (v.T.map(t => t.s.match(/^MARCO\s+([\w.~-]+)/i)).find(Boolean) || [])[1];
+    const pt = v.posTit.filter(q => /^(CORTE|ELEVACI|SECCI|DETALLE|PLANTA|VISTA)/i.test(q.s)), ti = (pt.length ? pt : v.posTit).slice().sort((a, b) => Math.hypot(a.x - d.x, a.y - d.y) - Math.hypot(b.x - d.x, b.y - d.y))[0];
+    let n = 1, nota = 'largo escrito en la cota';
+    if (mk) { const c = V.filter(p => p.titulos.some(t => /^PLANTA/i.test(t))).flatMap(p => p.T).filter(t => t.s.trim().toUpperCase() === ('MARCO ' + mk).toUpperCase()).length;
+      if (c) { n = c; nota += `; pieza del marco ${mk.toUpperCase()}, que aparece ${c} veces en planta`; } }
+    perfiles.push({ vista: ti ? ti.s : v.titulos[0], perfil: m[0], texto: tx, L: Math.round(d.med) / 1000, n, hoja: v.hoja, nota, rotulos: 1 });
+  }));
   if (hayPV) lecturas.push(`Vigas leídas en la planta de vigas (cada viga una vez); de las elevaciones se toman solo columnas y diagonales${horizEnPlanta ? ` (${horizEnPlanta} rótulos de vigas en elevación no se suman de nuevo)` : ''}.`);
+  if (largos.length) avisos.push({ g: 'media', s: `${largos.length} rótulos de perfil en planta junto a líneas de más de 30 m (${[...new Set(largos.map(q => q.perfil))].join(', ')}): no se cubicaron; revisar en el plano.` });
   if (seccionados.length) lecturas.push(`${seccionados.length} rótulos de perfiles en sección (con directriz o sin barra paralela) no se suman: ese elemento se cubica en la vista donde se ve a lo largo.`);
   // Revisión del set: cortes llamados y dibujados, cotas con texto escrito a mano
   const revision = [];
@@ -772,25 +917,37 @@ function cubicar(M) {
     : /^(VIGA|COLUMNA|MURO|FUNDACI|LOSA|PEDESTAL)/i.test(t) ? 'Elemento' : 'Otra';
   const vistasCls = [], vistoT = new Set();
   V.forEach(v => (v.posTit.length ? v.posTit.map(q => q.s) : v.titulos).forEach(t => {
+    if (/e\s*=\s*[\dO]/i.test(t) && !/^(PLANTA|CORTE|ELEVACI|SECCI|DETALLE|VIGA|COLUMNA|MURO|FUNDACI)/i.test(t.replace(/^LOSA\b.*/i, ''))) return;   // rótulo de losa, no título de vista
     const k = v.hoja + '|' + t + '|' + v.esc; if (vistoT.has(k)) return; vistoT.add(k);
     const pf = perfiles.filter(q => q.vista === t && q.hoja === v.hoja), lei = [];
     if (/^PLANTA\s+(DE\s+)?FUNDACI/i.test(t)) lei.push(`${Object.keys(conteo).length} tipos de fundación, ${Object.values(conteo).reduce((a, b) => a + b, 0)} marcas contadas`);
     fund.filter(F => (F.cortes || []).includes(t) || ('FUNDACIÓN ' + F.marca) === t.toUpperCase()).forEach(F => lei.push(`${F.marca}: ${F.L && F.B ? f1(F.L) + ' × ' + f1(F.B) + ' m, ' : ''}H ${F.H != null ? (+F.H).toFixed(2) + ' m' : 'sin leer'}` +
       F.ped.map(q => `; ${q.tipo.toLowerCase()} ${q.l} × ${q.b} × ${(+q.h).toFixed(2)}${q.arTxt ? ' (' + q.arTxt + ')' : ''}`).join('')));
     lineales.filter(E => t.toUpperCase().includes(E.marca)).forEach(E => lei.push(`${E.marca}: sección ${E.W ? f1(E.W * 1000) + ' × ' + f1(E.h1 * 1000) + ' mm' : 'sin leer'}${E.arTxt ? ' (' + E.arTxt + ')' : ''}`));
+    // elementos reconocidos por su texto: se informan en la vista que muestra su marca
+    const enV = re => v.T.some(x => re.test(x.s));
+    lineales.filter(E => E.porTexto && E.W).forEach(E => { if (enV(new RegExp('^' + E.marca.replace('.', '\\.') + '$', 'i')))
+      lei.push(`${E.marca}: zapata corrida ${f1(E.W * 1000)} × ${f1(E.h1 * 1000)} mm + muro ${f1(E.e * 1000)} × ${f1(E.h2 * 1000)} mm, ${f1(E.L || 0)} m`); });
+    if (/^PLANTA/i.test(t)) losas.forEach(Lz => { if (Lz.hoja === v.hoja && enV(/^LOSA\b.*e\s*=/i)) lei.push(`${Lz.marca}: ${Lz.L} × ${Lz.B} m${Lz.arTxt ? ', ' + Lz.arTxt : ''}`); });
+    vigasT.forEach(vg => { const k = vg.marca.replace(/^VIGA\s+/, '').replace(/\s+/g, '').toUpperCase();
+      if (t.replace(/[\s_~-]/g, '').toUpperCase().includes(k) && vg.arTxt) lei.push(`${vg.marca}: ${vg.arTxt}`);
+      else if (/^PLANTA/i.test(t) && enV(/^VIGA/i)) lei.push(`${vg.marca}: ${vg.tramos.length} tramos de ${vg.tramos.map(x => f1(x / 1000)).join(' / ')} m`); });
+    if (/ARMAD/i.test(t)) { const nn = v.T.filter(x => /Ø/.test(x.s)).length; if (nn) lei.push(`${nn} notas de armadura asignadas a sus elementos`); }
     cols.filter(C => new RegExp('^COLUMNA\\s+' + C.marca + '$', 'i').test(t)).forEach(C => lei.push(`columna ${C.marca}: largo ${C.L != null ? C.L + ' m' : 'sin leer'}`));
     if (pf.length) { const g = {}; pf.forEach(q => { const kk = q.perfil.replace(/[~_]/g, ' '); g[kk] = (g[kk] || 0) + (q.L || 0) * q.n; });
       lei.push(Object.entries(g).map(([a, b]) => `${a} ${f1(b)} m`).join(' · ')); }
     const sec = seccionados.filter(q => q.vista === t && q.hoja === v.hoja).length;
     if (sec) lei.push(`${sec} rótulos de sección no sumados`);
+    if (!lei.length && /OPUEST/i.test(t)) lei.push('dibujo compartido con la elevación de arriba: sus elementos se cuentan dos veces allí');
     const tp = clase(t);
     vistasCls.push({ hoja: v.hoja, esc: v.esc, titulo: t, tipo: tp, leido: lei.join(' | '),
       estado: lei.length ? 'leída' : tp === 'Detalle' || /EMPALME|STUD|ENCUENTRO/i.test(t) ? 'detalle (no se cubica)' : 'sin lectura' });
   }));
-  return { ntn, napa, placas, fundaciones: fund, lineales, columnas: cols, perfiles, barras, revision, avisos, lecturas, conteo, vistasCls, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
+  return { ntn, napa, placas, fundaciones: fund, lineales, losas, vigasT, columnas: cols, perfiles, barras, revision, avisos, lecturas, conteo, vistasCls, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
 }
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
 root.LectorDXF._preparar = preparar;
+root.LectorDXF._tramosBanda = tramosBanda;
 if (typeof module !== 'undefined') module.exports = root.LectorDXF;
 })(typeof window !== 'undefined' ? window : globalThis);
