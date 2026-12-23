@@ -660,6 +660,41 @@ function cubicar(M) {
   const cods = M.hojas.map(h => h.cajetin && h.cajetin.map(x => (x.match(/[A-Z]{2,4}-\d{5,6}-[A-Z0-9]{1,3}-\d{3}-[A-Z]{2}-\d{3}/) || [])[0]).find(Boolean)).filter(Boolean);
   const dupC = cods.filter((c, i) => cods.indexOf(c) !== i);
   if (dupC.length) revision.push({ g: 'alta', s: `Código de lámina repetido: ${[...new Set(dupC)].join(', ')}.` });
+  // Placas base y pernos de anclaje: marcas «PB.0x» en las plantas y detalle titulado «PLACA BASE PB.0x…»
+  const placas = [];
+  const pulg = s => { const m = String(s).replace(/\s+/g, ' ').match(/Ø\s?(\d+)(?:[.\s]+(\d+)\/(\d+))?\s?"/) || String(s).match(/Ø\s?(\d+)\/(\d+)\s?"/);
+    if (!m) { const mm = String(s).match(/Ø\s?(\d{1,2})\s?mm/i); return mm ? +mm[1] : null; }
+    if (m.length === 3) return +(m[1] / m[2] * 25.4).toFixed(2);
+    return +((+m[1] + (m[2] ? m[2] / m[3] : 0)) * 25.4).toFixed(2); };
+  const titPB = W.T.filter(t => /^PLACA\s+BASE\s+PB\.?\s?\d+/i.test(t.s));
+  if (titPB.length) {
+    const cntPB = {}; V.filter(v => v.titulos.some(t => /^PLANTA/i.test(t))).forEach(v => v.T.forEach(t => { const m = t.s.trim().match(/^PB\.?\s?0*(\d+)$/i); if (m && !RX_EXIST.test(t.capa)) cntPB[+m[1]] = (cntPB[+m[1]] || 0) + 1; }));
+    const titDet = W.T.filter(t => /^(PLACA\s+BASE|DET(ALLE)?\.?\s+PERNO|DETALLE|CORTE|SECCI|ELEVACI|VISTA)\b/i.test(t.s) && t.s.length < 70);
+    const zona = (t) => {
+      const cx = q => q.x + 0.4 * q.s.length * (q.h || 50);
+      const mio = o => { const bajo = titDet.filter(q => q.y < o.y + 100 && Math.abs(q.y - o.y) < 40 * (t.h || 50) && Math.abs(cx(q) - o.x) < 60 * (t.h || 50)); if (!bajo.length) return false;
+        const yf = Math.max(...bajo.map(q => q.y)), fila = bajo.filter(q => q.y > yf - 8 * (t.h || 50)); return fila.sort((a, b) => Math.abs(o.x - cx(a)) - Math.abs(o.x - cx(b)))[0] === t; };
+      return { T: W.T.filter(mio), D: W.D.filter(d => mio(d) && d.forzada == null) };
+    };
+    const tPerno = titDet.find(t => /PERNO/i.test(t.s)); let largoPerno = null;
+    if (tPerno) { const z = zona(tPerno); const vs = z.D.filter(d => d.ang === 90 && d.med < 3000).map(d => d.med); if (vs.length) largoPerno = Math.round(Math.max(...vs)); }
+    const vistosPB = new Set();
+    titPB.forEach(t => {
+      const k = +t.s.match(/PB\.?\s?0*(\d+)/i)[1]; if (vistosPB.has(k)) return; vistosPB.add(k);
+      const z = zona(t), notas = [];
+      const hz = z.D.filter(d => d.ang === 0 && d.med < 2000).map(d => d.med), vt = z.D.filter(d => d.ang === 90 && d.med < 2000).map(d => d.med);
+      const a = hz.length ? Math.round(Math.max(...hz)) : null, b = vt.length ? Math.round(Math.max(...vt)) : null;
+      const pl = z.T.map(x => x.s.match(/^PL\s?[=.]?\s?(\d{1,3})$/i)).find(Boolean);
+      const pern = z.T.map(x => ({ x, m: x.s.match(/\(([\d+\s]+)\)\s*AGUJ/i) })).filter(o => o.m).map(o => ({ n: o.m[1].split('+').reduce((s, v) => s + (+v || 0), 0), d: pulg(o.x.s.split('|').pop()), txt: o.x.s }));
+      const np = pern.length ? Math.max(...pern.map(o => o.n)) : null, dp = pern.length ? pern[0].d : null;
+      const col = (t.s.match(/COL\.?\s*([A-Z]+[~\s]?\d+)/i) || [])[1];
+      placas.push({ marca: 'PB.' + String(k).padStart(2, '0'), N: cntPB[k] || 0, a, b, e: pl ? +pl[1] : null, np, dp, lp: largoPerno, col: col ? col.replace('~', ' ') : '', txtPernos: pern[0] ? pern[0].txt : '', notas });
+    });
+    // espesor faltante: el de las demás placas de la misma columna
+    placas.forEach(P => { if (P.e == null) { const o = placas.find(q => q.e != null && q.col === P.col); if (o) { P.e = o.e; P.notas.push(`espesor tomado de ${o.marca} (misma columna ${P.col}); confirmar`); P.revisar = true; } else { P.notas.push('sin espesor en el detalle'); P.revisar = true; } } });
+    placas.forEach(P => { if (!P.N) P.notas.push('sin marcas en las plantas'); if (P.lp == null) P.notas.push('sin detalle del perno: largo no leído'); });
+    Object.keys(cntPB).filter(k => !vistosPB.has(+k)).forEach(k => avisos.push({ g: 'media', s: `PB.${String(k).padStart(2, '0')} aparece ${cntPB[k]} veces en planta, pero no hay detalle «PLACA BASE PB.${String(k).padStart(2, '0')}».` }));
+  }
   // nivel de terreno natural y napa, si el plano los indica
   const ntnV = [];
   W.B.forEach(b => { const v = Object.values(b.at).map(x => limpiarTexto(x).trim()); if (!v.some(x => /N\.?\s?T\.?\s?N|TERRENO NATURAL/i.test(x))) return;
@@ -668,7 +703,7 @@ function cubicar(M) {
   const ntn = ntnV.length ? Math.max(...ntnV) : null;
   if (ntnV.length && new Set(ntnV).size > 1) avisos.push({ g: 'media', s: `El plano indica NTN distintos (${[...new Set(ntnV)].join(' / ')}); se usa el más alto para la excavación.` });
   const napa = W.T.some(t => /\bNAPA\b/i.test(t.s));
-  return { ntn, napa, fundaciones: fund, lineales, columnas: cols, perfiles, barras, revision, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
+  return { ntn, napa, placas, fundaciones: fund, lineales, columnas: cols, perfiles, barras, revision, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
 }
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
