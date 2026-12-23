@@ -413,7 +413,8 @@ function cubicar(M) {
       const zs = zonas.filter(z => z.marca === marca);
       if (!zs.length) { avisos.push({ g: 'alta', s: `${marca} aparece ${conteo[marca]} veces en la planta, pero no hay vista «FUNDACIÓN ${marca}» ni «CORTE (${marca})» con su detalle.` }); return; }
       vistosTipo.add(marca);
-      const F = { marca, hoja: zs[0].v.hoja, codigo: zs[0].v.codigo, escala: zs[0].v.esc, L: null, B: null, H: null, N: conteo[marca], ped: [], cortes: zs.map(z => z.titulo), notas: [], porCortes: true };
+      const F = { marca, hoja: zs[0].v.hoja, codigo: zs[0].v.codigo, escala: zs[0].v.esc, L: null, B: null, H: null, N: conteo[marca], ped: [], cortes: [...new Set(zs.map(z => z.titulo))], notas: [], porCortes: true };
+      Object.defineProperty(F, '_zonas', { value: zs, enumerable: false });
       // en cada corte: ancho (cota horizontal mayor), emplantillado (cota vertical de 50), H (cota sobre el emplantillado), pedestal (cota sobre la zapata)
       const anchos = [], Hs = [], Hps = [], peds = [];
       zs.forEach(z => {
@@ -476,6 +477,25 @@ function cubicar(M) {
   // Armaduras de fundaciones (mallas): «Ø16@200; 4900» con «Lt=5800» cercano; «DM» = doble malla
   const barras = [];
   fund.forEach(F => {
+    if (F.porCortes) {
+      // mallas en los cortes: «Ø16@200» con «LT=4300» cercano; M.S. y M.I. = dos mallas. La barra cruza el ancho del corte y se reparte a lo largo del otro lado.
+      const vistos = new Set();
+      (F._zonas || []).forEach(z => {
+        const dosM = z.T.some(t => /M\.\s?S\./i.test(t.s)) && z.T.some(t => /M\.\s?I\./i.test(t.s));
+        z.T.forEach(t => {
+          const m = t.s.match(/^(?:M\.\s?[SI]\.\s*~?\s*)?Ø(\d{1,2})@(\d{2,3})$/); if (!m || /M\.\s?[SI]/i.test(t.s)) return;
+          const lt = z.T.filter(u => /^LT\s?=\s?\d{3,5}$/i.test(u.s)).sort((a, b) => Math.hypot(a.x - t.x, a.y - t.y) - Math.hypot(b.x - t.x, b.y - t.y))[0];
+          if (!lt || Math.hypot(lt.x - t.x, lt.y - t.y) > 20 * (t.h || 50)) return;
+          const Lt = +lt.s.replace(/\D/g, ''); const k = m[1] + '@' + m[2] + ':' + Lt; if (vistos.has(k)) return; vistos.add(k);
+          const ancho = Math.max(...z.D.filter(d => d.ang === 0 && d.forzada == null).map(d => d.med)) / 1000;
+          const perp = cerca(ancho, F.B, 0.01) ? F.L : F.B, sep = +m[2] / 1000, rec = +(perp - 0.1).toFixed(3), son = dosM ? 2 : 1;
+          barras.push({ el: F.marca, d: +m[1], sep, l: Lt / 1000, rec, son, N: F.N, nb: (Math.ceil(rec / sep - 1e-9) + 1) * son * F.N, txt: `${t.s} · ${lt.s}${dosM ? ' · M.S. y M.I.' : ''} (${z.titulo})` });
+        });
+      });
+      if (!vistos.size) avisos.push({ g: 'media', s: `${F.marca}: no se ubicaron las mallas en sus cortes.` });
+      else if (vistos.size === 1 && !cerca(F.L, F.B, 0.001)) F.notas.push('los cortes muestran la malla en una sola dirección; la otra no se cubicó');
+      return;
+    }
     const vs = V.filter(v => v.titulos.some(t => normMarca((t.match(/^FUNDACI[OÓ]N\s+(F[\w.]*)/i) || [])[1] || '') === F.marca));
     const cortesV = V.filter(v => F.cortes.includes(v.secciones.join('/')));
     const todas = [...vs, ...cortesV];
