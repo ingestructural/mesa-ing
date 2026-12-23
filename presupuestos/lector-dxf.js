@@ -220,7 +220,7 @@ function preparar(M) {
     // títulos: atributos de bloques de título y textos que parten como título
     const tit = [];
     v.B.forEach(b => Object.values(b.at).forEach(s => { s = limpiarTexto(s).trim(); if (RX_TIT.test(s)) tit.push(s); }));
-    if (!tit.length) v.T.forEach(t => { if (RX_TIT.test(t.s) && t.s.length < 60) tit.push(t.s); });
+    if (!tit.length) v.T.forEach(t => { if (RX_TIT.test(t.s) && t.s.length < 60) { tit.push(t.s); v.posTit.push({ s: t.s, x: t.x, y: t.y }); } });
     v.titulos = tit;
     // letra de sección/corte dibujada en la vista (bloque de título de sección)
     v.secciones = v.B.filter(b => /secci|corte/i.test(b.bloque)).map(b => String(Object.values(b.at)[0] || '').trim()).filter(Boolean);
@@ -231,6 +231,21 @@ function preparar(M) {
 }
 
 // Contorno de un corte (polilínea ortogonal): banda inferior y torres sobre ella
+// Rectángulos formados por líneas sueltas (planos que no usan polilíneas cerradas)
+function rectsDeLineas(SG, tol = 5) {
+  const H = SG.filter(g => g.o === 'h' && !/EJE|COTA|TEXT|SIMB/i.test(g.capa)), Vv = SG.filter(g => g.o === 'v' && !/EJE|COTA|TEXT|SIMB/i.test(g.capa));
+  const cubre = (x, y0, y1) => Vv.some(g => Math.abs(g.c - x) <= tol && g.a <= y0 + tol && g.b >= y1 - tol);
+  const out = [], vis = new Set();
+  for (let i = 0; i < H.length; i++) for (let j = 0; j < H.length; j++) {
+    const a = H[i], b = H[j]; if (b.c <= a.c + 50) continue;
+    if (Math.abs(a.a - b.a) > tol || Math.abs(a.b - b.b) > tol) continue;
+    if (!cubre(a.a, a.c, b.c) || !cubre(a.b, a.c, b.c)) continue;
+    const k = [a.a, a.c, a.b, b.c].map(Math.round).join('|'); if (vis.has(k)) continue; vis.add(k);
+    out.push({ x0: a.a, x1: a.b, y0: a.c, y1: b.c, w: a.b - a.a, hh: b.c - a.c, capa: a.capa });
+  }
+  return out;
+}
+
 function perfilCorte(poly) {
   const ys = [...new Set(poly.p.map(q => Math.round(q[1])))].sort((a, b) => a - b);
   if (ys.length < 2) return null;
@@ -371,7 +386,71 @@ function cubicar(M) {
     if (v.D.some(d => d.forzada != null)) F.notas.push('la planta del tipo tiene cotas con texto escrito a mano (no se usaron)');
     fund.push(F);
   });
-  Object.keys(conteo).filter(k => !vistosTipo.has(k)).forEach(k => avisos.push({ g: 'alta', s: `${k} aparece ${conteo[k]} veces en la planta, pero no hay vista «FUNDACIÓN ${k}» con su detalle.` }));
+  // Planos sin vista «FUNDACIÓN Fx»: el tipo se arma con su contorno en la planta (rectángulo de líneas) y sus cortes «CORTE n-n (F.0x)»
+  const faltan = Object.keys(conteo).filter(k => !vistosTipo.has(k));
+  if (faltan.length) {
+    const zonas = [];   // cada título de corte con lo que está sobre él
+    V.forEach(v => v.posTit.forEach(pt => {
+      const m = pt.s.match(/^CORTE\s+[\w-]+\s*\((F\.?\s*\d+[a-z]?)\)/i); if (!m) return;
+      // un objeto es del título que tiene justo debajo (la fila de títulos más próxima) y más cerca en x de su centro
+      const th = (v.T.find(t => t.s === pt.s && cerca(t.x, pt.x, 1)) || {}).h || 5 * (v.esc || 25);
+      const cx = q => q.x + 0.4 * q.s.length * th;
+      const mio = o => {
+        const bajo = v.posTit.filter(q => q.y < o.y + 200); if (!bajo.length) return false;
+        const yf = Math.max(...bajo.map(q => q.y)), fila = bajo.filter(q => q.y > yf - 400);
+        return fila.sort((a, b) => Math.abs(o.x - cx(a)) - Math.abs(o.x - cx(b)))[0] === pt;
+      };
+      zonas.push({ v, marca: normMarca(m[1]), titulo: pt.s, D: v.D.filter(d => mio(d)), P: v.P.filter(p => mio({ x: (p.x0 + p.x1) / 2, y: (p.y0 + p.y1) / 2 })), T: v.T.filter(t => mio(t)) });
+    }));
+    const marcasPl = []; plantas.forEach(pv => pv.T.forEach(t => { if (/^F\.?\d+[a-z]?$/i.test(t.s.trim()) && !RX_EXIST.test(t.capa)) marcasPl.push({ pv, t, k: normMarca(t.s.trim()) }); }));
+    const rectsPl = new Map(); plantas.forEach(pv => rectsPl.set(pv, rectsDeLineas(pv.SG).concat(pv.P.filter(p => !p.ex && p.p.length <= 5))));
+    faltan.forEach(marca => {
+      const zs = zonas.filter(z => z.marca === marca);
+      if (!zs.length) { avisos.push({ g: 'alta', s: `${marca} aparece ${conteo[marca]} veces en la planta, pero no hay vista «FUNDACIÓN ${marca}» ni «CORTE (${marca})» con su detalle.` }); return; }
+      vistosTipo.add(marca);
+      const F = { marca, hoja: zs[0].v.hoja, codigo: zs[0].v.codigo, escala: zs[0].v.esc, L: null, B: null, H: null, N: conteo[marca], ped: [], cortes: zs.map(z => z.titulo), notas: [], porCortes: true };
+      // en cada corte: ancho (cota horizontal mayor), emplantillado (cota vertical de 50), H (cota sobre el emplantillado), pedestal (cota sobre la zapata)
+      const anchos = [], Hs = [], Hps = [], peds = [];
+      zs.forEach(z => {
+        const hz = z.D.filter(d => d.ang === 0 && d.forzada == null).sort((a, b) => b.med - a.med); if (hz[0]) anchos.push(hz[0].med);
+        const vt = z.D.filter(d => d.ang === 90 && d.forzada == null);
+        const ext = d => [Math.min(d.a[1], d.b[1]), Math.max(d.a[1], d.b[1])];
+        const em = vt.find(d => cerca(d.med, 50, 2) || cerca(d.med, 100, 2) && false);
+        if (em) {
+          const top = ext(em)[1];
+          const hz1 = vt.filter(d => d !== em && cerca(ext(d)[0], top, 3)).sort((a, b) => a.med - b.med)[0];
+          if (hz1) { Hs.push(hz1.med); const t2 = ext(hz1)[1]; const hp = vt.filter(d => d !== hz1 && cerca(ext(d)[0], t2, 3)).sort((a, b) => a.med - b.med)[0]; if (hp) Hps.push(hp.med); }
+        }
+        // sección del pedestal: rectángulo del contorno de hormigón dentro de la zona (no de fierros)
+        z.P.filter(p => /CONTORN/i.test(p.capa) && p.p.length <= 5 && p.w >= 150 && p.w < 1500 && p.hh < 1500).forEach(p => peds.push([Math.round(p.w), Math.round(p.hh)]));
+      });
+      // contorno en planta: rectángulo de líneas junto a la marca con un lado igual al ancho del corte
+      const ms = marcasPl.filter(m => m.k === marca);
+      const lados = [];
+      ms.forEach(m => {
+        const rs = (rectsPl.get(m.pv) || []).filter(r => anchos.some(a => cerca(r.w, a, 5) || cerca(r.hh, a, 5)))
+          .map(r => ({ r, d: (m.t.x >= r.x0 && m.t.x <= r.x1 && m.t.y >= r.y0 && m.t.y <= r.y1) ? 0 : Math.hypot(Math.max(r.x0 - m.t.x, 0, m.t.x - r.x1), Math.max(r.y0 - m.t.y, 0, m.t.y - r.y1)) }))
+          .filter(o => o.d < 2500).sort((a, b) => a.d - b.d || b.r.w * b.r.hh - a.r.w * a.r.hh);
+        if (rs[0]) lados.push([Math.round(rs[0].r.w), Math.round(rs[0].r.hh)].sort((a, b) => b - a).join('x'));
+      });
+      const frec = {}; lados.forEach(k => frec[k] = (frec[k] || 0) + 1);
+      const top = Object.keys(frec).sort((a, b) => frec[b] - frec[a])[0];
+      if (top) { const [l, b] = top.split('x').map(Number); F.L = l / 1000; F.B = b / 1000; if (Object.keys(frec).length > 1) F.notas.push(`la planta muestra tamaños distintos para ${marca} (${Object.keys(frec).join(', ')}); se usa ${top}`); if (lados.length < ms.length) F.notas.push(`${ms.length - lados.length} de ${ms.length} marcas sin contorno ubicado en la planta`); }
+      else if (anchos.length) { const a = [...new Set(anchos.map(Math.round))].sort((x, y) => y - x); F.L = a[0] / 1000; F.B = (a[1] || a[0]) / 1000; F.notas.push(a[1] ? 'L y B tomados de dos cortes (sin contorno en la planta)' : 'B supuesto igual a L: un solo corte y sin contorno en la planta (revisar)'); if (!a[1]) F.revisar = 'falta el segundo lado de la zapata'; }
+      F.H = Hs.length ? Math.max(...Hs) / 1000 : null;
+      if (new Set(Hs.map(Math.round)).size > 1) F.notas.push(`los cortes dan alturas distintas (${[...new Set(Hs.map(Math.round))].join(' / ')} mm); se usa la mayor`);
+      const Hp = Hps.length ? Math.max(...Hps) : null;
+      if (Hp) {
+        const pk = {}; peds.forEach(q => { const k = q.sort((a, b) => b - a).join('x'); pk[k] = (pk[k] || 0) + 1; });
+        const pd = Object.keys(pk).sort((a, b) => pk[b] - pk[a])[0];
+        if (pd) { const [l, b] = pd.split('x').map(Number); F.ped.push({ tipo: 'Pedestal', l: l / 1000, b: b / 1000, h: Hp / 1000, son: 1 }); }
+        else F.notas.push(`el corte muestra ${Math.round(Hp)} mm de pedestal, pero no se ubicó su sección`);
+      }
+      if (!(F.L > 0 && F.B > 0)) avisos.push({ g: 'alta', s: `${marca}: no se pudieron leer L y B.` });
+      if (F.H == null) avisos.push({ g: 'alta', s: `${marca}: no se pudo leer la altura H en sus cortes (${F.cortes.join(', ')}).` });
+      fund.push(F);
+    });
+  }
   // Armaduras de fundaciones (mallas): «Ø16@200; 4900» con «Lt=5800» cercano; «DM» = doble malla
   const barras = [];
   fund.forEach(F => {
@@ -522,5 +601,6 @@ function cubicar(M) {
 }
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
+root.LectorDXF._preparar = preparar;
 if (typeof module !== 'undefined') module.exports = root.LectorDXF;
 })(typeof window !== 'undefined' ? window : globalThis);
