@@ -82,6 +82,10 @@ label{display:grid;gap:4px;font-size:.91rem;color:var(--mut);font-weight:400}
 .vias{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px;margin:0 0 14px}
 .vias a{display:block;padding:10px 14px;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--y);border-radius:6px;color:var(--ink);text-decoration:none;font-size:.9rem}
 .vias a b{color:var(--y)}
+.vias a.sel{background:#1F3864;border-color:#1F3864;border-left:8px solid #F2B705;color:#fff;box-shadow:0 2px 8px rgba(31,56,100,.35)}
+.vias a.sel b{color:#fff}
+.vias a.sel::after{content:" ✓ EN USO";font-weight:700;color:#F2B705}
+[data-py]{text-transform:uppercase}
 tr.rev td{background:#FFF6E0}
 details.vistas summary{cursor:pointer;color:var(--y);font-weight:600;margin:10px 0}
 .okm{border-color:color-mix(in srgb,var(--ok) 35%,transparent);border-left-color:var(--ok);background:var(--ok-bg)}
@@ -240,6 +244,10 @@ footer{color:var(--mut);font-size:.8rem}
 <div class="scroll"><table class="stack" id="sT"><thead><tr><th>Elemento</th><th>Perfil</th><th class="n">Largo (m)</th><th class="n">N°</th><th class="n">kg/ml</th><th class="n">m²/ml pintura</th><th class="n">kg</th><th class="n">m² pintura</th><th>Origen kg/ml</th><th></th></tr></thead><tbody></tbody></table></div>
 <div class="row" style="margin-top:10px"><button class="x" id="sAdd">Agregar perfil</button></div>
 <p class="note">kg/ml y m²/ml se toman del catálogo de perfiles de las planillas ING (Bodega Materias Primas, Nave 4/4, Plataforma Proceso). Si el perfil no está, se calcula su peso con la geometría de la designación y 7.850 kg/m³ (ángulos L, canales C y CA, tubos y cajones de espesor único, planchas PL y perfiles W en lb/pie), marcado «geométrico». Si no se puede calcular, se ingresa a mano.</p>
+<h3 style="margin-top:18px">Movimiento de tierras (fundaciones)</h3>
+<div class="row"><label>NTN (m)<input id="mtNtn" type="number" step="0.01" placeholder="sin dato"></label><label>Sobreancho total de excavación (m)<input id="mtSa" type="number" step="0.05"></label><label>Excavación a mano (% del total)<input id="mtPm" type="number" step="1"></label><label><input id="mtNapa" type="checkbox"> Napa en el sello (agotamiento)</label></div>
+<div class="scroll"><table class="stack" id="mtT"><thead><tr><th>Zapata</th><th class="n">Planta excavada (m)</th><th class="n">Profundidad (m)</th><th class="n">N°</th><th class="n">Excavación m³</th><th class="n">Sello m²</th><th>Profundidad según</th></tr></thead><tbody></tbody></table></div>
+<p class="note">Método de las planillas ING (Plataforma Proceso Nave 4/4 Rev 2 y Bodega Materias Primas Rev C): excavación por zapata = (L + sobreancho) × (B + sobreancho) × (NTN − sello del emplantillado) × N°; sello del emplantillado = sello de fundación − 0,05 m. Excavación a mano = 10 % y masiva = el resto. Compactación de sellos = (L + sobreancho) × (B + sobreancho) × N°. Rellenos laterales = excavación − hormigón de fundaciones − emplantillado. Retiro de excedentes = excavación − relleno, medido en banco (sin esponjamiento). Si el plano no indica el NTN, se toma la cara superior de la zapata a nivel de terreno (profundidad = H + 0,05). El agotamiento de napa se incluye solo si el plano o la mecánica de suelos indican napa sobre el sello.</p>
 <div class="row" style="margin-top:12px"><button class="pri" id="toBud">Llevar cantidades al presupuesto</button><span class="note" id="toMsg">Actualiza las cantidades de las partidas de obra gruesa del presupuesto (emplantillado, hormigones, moldajes, enfierradura, estructura metálica y pintura). Si una partida no existe, la agrega al capítulo B con su precio de la base ING o APU piso.</span></div>
 <p class="note">Elementos y barras de ejemplo, de las hojas Fundaciones y Fe Fundaciones de Nave 4/4 Rev E. Para leerlos desde el plano, use la pestaña Planos DXF.</p>
 </section>
@@ -320,7 +328,15 @@ let S={ver:2,s:[],f:F0.map(x=>({...x})),a:A0.map(x=>({...x})),b:B0.map(x=>({...x
 const TIP={Z:['Zapata','F'],P:['Pedestal','F'],CZ:['Pared de cáliz','F'],VF:['Fundación corrida o viga de fundación','F'],VFS:['Viga o muro sobre corrida (fundación)','F'],M:['Muro','E'],PI:['Pilar o columna','E'],V:['Viga','E'],L:['Losa','E'],R:['Radier','R']};
 const fc=r=>{const n=r.n||0,v=r.l*r.b*r.h*n,m=r.t==='CZ'?2*r.l*r.h*n:r.t==='L'?(r.l*r.b+2*(r.l+r.b)*r.h)*n:2*(r.l+r.b)*r.h*n,e=(r.t==='Z'||r.t==='VF')?0.05*r.l*(r.b+0.2)*n:0;return{v,m,e}};
 const kgm=d=>Number(S.kg)*d*d;
-const cubTot=()=>{const o={v:0,m:0,e:0,vF:0,mF:0,vE:0,mE:0,vR:0,mR:0,a:0,kg:0,m2:0};S.f.forEach(r=>{const c=fc(r),g=(TIP[r.t]||TIP.Z)[1];o.v+=c.v;o.m+=c.m;o.e+=c.e;o['v'+g]+=c.v;o['m'+g]+=c.m});S.a.forEach(r=>o.a+=r.l*kgm(r.d)*r.n);(S.s||[]).forEach(r=>{o.kg+=r.l*r.n*(r.kg||0);o.m2+=r.l*r.n*(r.m2||0)});return o};
+const cubTot=()=>{const o={v:0,m:0,e:0,vF:0,mF:0,vE:0,mE:0,vR:0,mR:0,a:0,kg:0,m2:0};S.f.forEach(r=>{const c=fc(r),g=(TIP[r.t]||TIP.Z)[1];o.v+=c.v;o.m+=c.m;o.e+=c.e;o['v'+g]+=c.v;o['m'+g]+=c.m});S.a.forEach(r=>o.a+=r.l*kgm(r.d)*r.n);(S.s||[]).forEach(r=>{o.kg+=r.l*r.n*(r.kg||0);o.m2+=r.l*r.n*(r.m2||0)});
+ const mt=mtCalc();o.exc=mt.exc;o.sel=mt.sel;o.mano=mt.exc*mt.pm/100;o.mas=mt.exc-o.mano;o.rel=Math.max(0,mt.exc-o.vF-o.e);o.exd=mt.exc-o.rel;o.napa=mt.napa&&mt.exc>0?1:0;return o};
+function mtCalc(){const M=S.mt=S.mt||{ntn:null,sa:1.6,pm:10,napa:false};const sa=+M.sa||0;let exc=0,sel=0;
+ const filas=S.f.filter(r=>r.t==='Z').map(r=>{const conSF=r.sf!=null&&M.ntn!=null&&M.ntn!=='';const prof=conSF?(+M.ntn)-(+r.sf)+0.05:(+r.h||0)+0.05;
+  const a=(+r.l+sa)*(+r.b+sa)*(+r.n||0);exc+=a*prof;sel+=a;return{r,prof,a,ex:a*prof,seg:conSF?`NTN ${nf(+M.ntn,2)} y sello ${nf(+r.sf,2)} del plano`:'zapata a nivel de terreno (H + 0,05)'}});
+ return{exc,sel,filas,pm:+M.pm||0,napa:!!M.napa}}
+function drawMT(){const M=mtCalc(),S0=S.mt;$('mtNtn').value=S0.ntn??'';$('mtSa').value=S0.sa;$('mtPm').value=S0.pm;$('mtNapa').checked=!!S0.napa;
+ $('mtT').tBodies[0].innerHTML=M.filas.length?M.filas.map(f=>`<tr><td>${esc(f.r.m)}</td><td class="n">${nf(+f.r.l+(+S0.sa),2)} × ${nf(+f.r.b+(+S0.sa),2)}</td><td class="n">${nf(f.prof,2)}</td><td class="n">${f.r.n}</td><td class="n">${nf(f.ex,2)}</td><td class="n">${nf(f.a,2)}</td><td>${f.seg}</td></tr>`).join('')+`<tr><td><b>Total</b></td><td></td><td></td><td></td><td class="n"><b>${nf(M.exc,2)}</b></td><td class="n"><b>${nf(M.sel,2)}</b></td><td></td></tr>`:'<tr><td colspan="7">No hay zapatas en la cubicación.</td></tr>'}
+['mtNtn','mtSa','mtPm','mtNapa'].forEach(id=>$(id).addEventListener('input',()=>{S.mt=S.mt||{};S.mt.ntn=$('mtNtn').value===''?null:+$('mtNtn').value;S.mt.sa=+$('mtSa').value||0;S.mt.pm=+$('mtPm').value||0;S.mt.napa=$('mtNapa').checked;drawMT();updCubK();snap()}));
 
 function drawCub(){
  $('fT').tBodies[0].innerHTML=S.f.map((r,i)=>{const c=fc(r);return `<tr><td><input class="t" data-k="f" data-i="${i}" data-p="m" value="${esc(r.m)}"></td><td><select data-k="f" data-i="${i}" data-p="t">${Object.entries(TIP).map(([k,t])=>`<option value="${k}"${r.t===k?' selected':''}>${t[0]}</option>`).join('')}</select></td>${['l','b','h','n'].map(p=>`<td class="n"><input type="number" step="any" data-k="f" data-i="${i}" data-p="${p}" value="${r[p]}"></td>`).join('')}<td class="n">${nf(c.v,2)}</td><td class="n">${nf(c.m,2)}</td><td class="n">${nf(c.e,2)}</td><td><button class="x" data-del="f" data-i="${i}" aria-label="Quitar">×</button></td></tr>`}).join('');
@@ -328,7 +344,7 @@ function drawCub(){
  $('sT').tBodies[0].innerHTML=(S.s||[]).map((r,i)=>`<tr><td><input class="t" data-k="s" data-i="${i}" data-p="e" value="${esc(r.e||'')}"></td><td><input class="t" data-k="s" data-i="${i}" data-p="p" value="${esc(r.p)}"></td>${['l','n','kg','m2'].map(p=>`<td class="n"><input type="number" step="any" data-k="s" data-i="${i}" data-p="${p}" value="${r[p]??''}"></td>`).join('')}<td class="n">${nf(r.l*r.n*(r.kg||0),1)}</td><td class="n">${nf(r.l*r.n*(r.m2||0),2)}</td><td>${r.f?`<span class="tag${r.f==='Manual'||r.f==='sin dato'?' w':r.f.startsWith('ING')?' g':''}">${esc(r.f)}</span>`:''}</td><td><button class="x" data-del="s" data-i="${i}" aria-label="Quitar">×</button></td></tr>`).join('');
  updCubK();
 }
-function updCubK(){const t=cubTot();$('cubK').innerHTML=[['Hormigón total',nf(t.v,2)+' m³',1],['Moldaje',nf(t.m,2)+' m²'],['Emplantillado',nf(t.e,2)+' m³'],['Enfierradura',nf(t.a,0)+' kg'],['Acero estructural',nf(t.kg,0)+' kg']].map(k=>`<div class="kpi${k[2]?' hi':''}"><b>${k[1]}</b><span>${k[0]}</span></div>`).join('');
+function updCubK(){const t=cubTot();try{drawMT()}catch(e){}$('cubK').innerHTML=[['Hormigón total',nf(t.v,2)+' m³',1],['Moldaje',nf(t.m,2)+' m²'],['Emplantillado',nf(t.e,2)+' m³'],['Enfierradura',nf(t.a,0)+' kg'],['Acero estructural',nf(t.kg,0)+' kg'],['Excavación',nf(t.exc,2)+' m³']].map(k=>`<div class="kpi${k[2]?' hi':''}"><b>${k[1]}</b><span>${k[0]}</span></div>`).join('');
  [...$('fT').tBodies[0].rows].forEach((tr,i)=>{const c=fc(S.f[i]);tr.cells[6].textContent=nf(c.v,2);tr.cells[7].textContent=nf(c.m,2);tr.cells[8].textContent=nf(c.e,2)});
  [...$('aT').tBodies[0].rows].forEach((tr,i)=>{const r=S.a[i];tr.cells[4].textContent=nf(kgm(r.d),4);tr.cells[5].textContent=nf(r.l*kgm(r.d)*r.n,1)});
  [...$('sT').tBodies[0].rows].forEach((tr,i)=>{const r=S.s[i];tr.cells[6].textContent=nf(r.l*r.n*(r.kg||0),1);tr.cells[7].textContent=nf(r.l*r.n*(r.m2||0),2)});}
@@ -383,7 +399,7 @@ function drawP(){const q=S.bq.trim().toLowerCase().normalize('NFD').replace(/[\u
 const ST=[['Ingesta y filtrado','Arrastre de DXF en la pestaña Planos DXF. PDF pendiente.','part'],['Lector DXF','Ubica láminas, vistas, títulos, cotas y marcas sin depender de las capas. Cubica fundaciones (zapata, pedestal, cáliz, mallas). Probado con Bodega Materias Primas. Faltan muros, vigas de fundación, columnas y perfiles desde el plano.','part'],['Lector PDF','Textos y cuadros de enfierradura. Pendiente.',''],['Motor de cubicación','Zapatas, pedestales, cálices, vigas de fundación, muros, pilares, vigas, losas, radier, enfierradura y perfiles de acero con reglas ING. Falta madera.','part'],['Itemizador','Catálogo por letras A–F tomado de las planillas ING. Falta cruce con EETT.','part'],['Base de precios','44 partidas ING (Drymill) reajustadas por UF y 12 APU públicos como piso. Falta comparar más obras ING.','done'],['Presupuesto','Itemizado editable, GG, utilidad, IVA y control automático de códigos y unidades.','done'],['Informe CAPEX','Resumen en $ y UF, incidencia, UF/m², contingencia. Falta la plantilla de ING.','done']];
 $('st').innerHTML=ST.map(s=>`<div class="step ${s[2]}"><h3>${s[0]}</h3><p>${s[1]}</p><p style="margin-top:6px"><span class="tag${s[2]==='done'?' g':s[2]?'':' w'}">${s[2]==='done'?'Funciona':s[2]==='part'?'Parcial':'Pendiente'}</span></p></div>`).join('');
 
-function show(){const h=location.hash.slice(1),ids=['planos','cubicacion','presupuesto','capex','precios','estado'],k=ids.includes(h)?h:'presupuesto';ids.forEach(i=>$(i).classList.toggle('on',i===k));document.querySelectorAll('nav a').forEach(a=>a.getAttribute('href')==='#'+k?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'))}
+function show(){const h=location.hash.slice(1),ids=['planos','cubicacion','presupuesto','capex','precios','estado'],k=ids.includes(h)?h:'presupuesto';ids.forEach(i=>$(i).classList.toggle('on',i===k));document.querySelectorAll('.vias a').forEach(a=>a.classList.toggle('sel',a.getAttribute('href')==='#'+k));document.querySelectorAll('nav a').forEach(a=>a.getAttribute('href')==='#'+k?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'))}
 addEventListener('hashchange',show);
 
 document.addEventListener('input',e=>{const t=e.target,k=t.dataset.k;
@@ -401,7 +417,8 @@ $('aAdd').onclick=()=>{S.a.push({e:'Nueva',d:12,l:1,n:1});drawCub();snap()};
 $('sAdd').onclick=()=>{S.s=S.s||[];const c=perfilKg('CA 150x50x15x3');S.s.push({e:'Costanera',p:'CA 150x50x15x3',l:6,n:1,kg:c.kg,m2:c.m2,f:c.f});drawCub();snap()};
 $('pReset').onclick=()=>{if(S.b.some(x=>x.t==='it'&&x.q>0)&&!confirm('¿Reemplazar el presupuesto actual por el ejemplo Drymill?'))return;S.b=B0.map(x=>({...x}));drawBud();snap()};
 $('toBud').onclick=()=>{const t=cubTot(),r2=x=>+x.toFixed(4);
- const Q=[['EMPLANTILLADO','M3',t.e,/EMPLANTILL/],['HORMIGON FUNDACIONES','M3',t.vF,/HORMIGON.*FUNDACION/],['MOLDAJE FUNDACIONES','M2',t.mF,/MOLDAJE.*FUNDACION/],
+ const Q=[['EXCAVACION MASIVA','M3',t.mas,/^EXCAVACION MASIVA/],['EXCAVACION A MANO','M3',t.mano,/^EXCAVACION A MANO/],['COMPACTACION DE SELLOS','M2',t.sel,/^COMPACTACION DE SELLO/],['RELLENOS LATERALES','M3',t.rel,/^RELLENOS? (LATERAL|COMPACTAD)/],['EXTRACCION DE ESCOMBROS Y RETIRO DE EXCEDENTES','M3',t.exd,/EXCEDENTE|^EXTRACCION DE ESCOMBRO/],['AGOTAMIENTO DE NAPA','GL',t.napa,/AGOTAMIENTO/],
+  ['EMPLANTILLADO','M3',t.e,/EMPLANTILL/],['HORMIGON FUNDACIONES','M3',t.vF,/HORMIGON.*FUNDACION/],['MOLDAJE FUNDACIONES','M2',t.mF,/MOLDAJE.*FUNDACION/],
   ['HORMIGON MUROS, PILARES, VIGAS Y LOSAS','M3',t.vE,/HORMIGON.*(ELEVACION|ESTRUCTURA|MURO|PILAR|VIGA|LOSA)/],['MOLDAJE MUROS, PILARES, VIGAS Y LOSAS','M2',t.mE,/MOLDAJE.*(ELEVACION|ESTRUCTURA|MURO|PILAR|VIGA|LOSA)/],
   ['HORMIGON RADIER','M3',t.vR,/RADIER/],['ENFIERRADURA A63-42H','KG',t.a,/ENFIERRADURA/],['ESTRUCTURAS METALICAS','KG',t.kg,/^ESTRUCTURAS? METALICA/],['PINTURA ESTRUCTURA METALICA','M2',t.m2,/^PINTURA (ANTICORROSIVA|ESTRUCTURA|ESMALTE|DE TERMINACION ESTRUCT)/]];
  let act=0,nue=0;const capB=()=>{let i=S.b.findIndex(x=>x.t==='cap'&&x.c==='B');if(i<0){S.b.push({t:'cap',c:'B',d:'OBRA GRUESA'});i=S.b.length-1}let j=i+1;while(j<S.b.length&&S.b[j].t!=='cap')j++;return{i,j}};
@@ -470,7 +487,8 @@ $('dxfLlevar').onclick=()=>{const R=S.dxf;if(!R)return;const ok=R.fundaciones.fi
  if(S.f.length&&!confirm('¿Reemplazar los elementos de fundación y la enfierradura de la pestaña Cubicación por lo leído en el plano?'))return;
  const r3=x=>+(+x).toFixed(3);
  S.f=S.f.filter(r=>!['Z','P','CZ','VF','VFS'].includes(r.t));
- ok.forEach(f=>{S.f.push({m:f.marca,t:'Z',l:r3(f.L),b:r3(f.B),h:r3(f.H),n:f.N});f.ped.forEach(p=>S.f.push({m:(p.tipo==='Cáliz'?'Cáliz ':'Pedestal ')+f.marca,t:p.tipo==='Cáliz'?'CZ':'P',l:r3(p.l),b:r3(p.b),h:r3(p.h),n:p.son*f.N}))});
+ S.mt=S.mt||{ntn:null,sa:1.6,pm:10,napa:false};if(R.ntn!=null)S.mt.ntn=R.ntn;if(R.napa)S.mt.napa=true;
+ ok.forEach(f=>{S.f.push({m:f.marca,t:'Z',l:r3(f.L),b:r3(f.B),h:r3(f.H),n:f.N,...(f.nsf!=null?{sf:f.nsf}:{})});f.ped.forEach(p=>S.f.push({m:(p.tipo==='Cáliz'?'Cáliz ':'Pedestal ')+f.marca,t:p.tipo==='Cáliz'?'CZ':'P',l:r3(p.l),b:r3(p.b),h:r3(p.h),n:p.son*f.N}))});
  (R.lineales||[]).filter(E=>E.W&&E.tramos.length).forEach(E=>{const g={};E.tramos.forEach(t=>g[t]=(g[t]||0)+1);
   const gs={};(E.sobre||[]).forEach(o=>{const k=o.l+'|'+o.h;gs[k]=(gs[k]||0)+1});Object.entries(gs).forEach(([k,n])=>{const[l,h]=k.split('|');S.f.push({m:E.marca+' sobre zapata',t:'VF',l:r3(l/1000),b:r3(E.W),h:r3(+h),n})});
   Object.entries(g).forEach(([l,n])=>{S.f.push({m:E.marca+(E.e?' corrida':''),t:'VF',l:r3(l/1000),b:r3(E.W),h:r3(E.h1),n});if(E.e)S.f.push({m:E.marca+(E.tipo==='Muro'?' muro':' viga'),t:E.tipo==='Muro'?'M':'VFS',l:r3(l/1000),b:r3(E.e),h:r3(E.h2),n})})});
@@ -489,8 +507,10 @@ window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.ho
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 if(window.ING_NORMA){const im=document.querySelector('.brand-logo'),d=document.querySelector('.brand-txt span');if(im)im.alt=ING_NORMA.empresa;if(d)d.textContent=ING_NORMA.direccion}
 /* ---------- PROYECTO: nuevo / abrir / guardar (archivo .json) ---------- */
-function pySync(){document.querySelectorAll('[data-py]').forEach(i=>{i.value=S.proy[i.dataset.py]||''})}
-document.addEventListener('input',e=>{const k=e.target.dataset&&e.target.dataset.py;if(!k)return;S.proy[k]=e.target.value;snap()});
+// datos del proyecto siempre en mayúsculas (norma ING), se escriban como se escriban
+function pyMay(){Object.keys(S.proy||{}).forEach(k=>{if(typeof S.proy[k]==='string')S.proy[k]=S.proy[k].toLocaleUpperCase('es-CL')})}
+function pySync(){pyMay();document.querySelectorAll('[data-py]').forEach(i=>{i.value=S.proy[i.dataset.py]||''})}
+document.addEventListener('input',e=>{const k=e.target.dataset&&e.target.dataset.py;if(!k)return;S.proy[k]=e.target.value.toLocaleUpperCase('es-CL');snap()});
 let PYF={nombre:'',fh:null};
 const pyNombre=()=>(PYF.nombre||((S.proy.codigo?S.proy.codigo+' - ':'')+(S.proy.nombre||'Proyecto')+' - Presupuesto.json')).replace(/[\\/:*?"<>|]+/g,'');
 function pyFileLbl(){$('pyFile').textContent='Archivo: '+(PYF.nombre?PYF.nombre+(PYF.fh?'':' (se reemplaza al guardar: confirme «Sí» si Windows pregunta)'):'nuevo (se crea al guardar)')}

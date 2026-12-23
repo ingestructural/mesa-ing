@@ -405,7 +405,7 @@ function cubicar(M) {
         const yf = Math.max(...bajo.map(q => q.y)), fila = bajo.filter(q => q.y > yf - 400);
         return fila.sort((a, b) => Math.abs(o.x - cx(a)) - Math.abs(o.x - cx(b)))[0] === pt;
       };
-      zonas.push({ v, marca: normMarca(m[1]), titulo: pt.s, D: v.D.filter(d => mio(d)), P: v.P.filter(p => mio({ x: (p.x0 + p.x1) / 2, y: (p.y0 + p.y1) / 2 })), T: v.T.filter(t => mio(t)) });
+      zonas.push({ v, marca: normMarca(m[1]), titulo: pt.s, D: v.D.filter(d => mio(d)), P: v.P.filter(p => mio({ x: (p.x0 + p.x1) / 2, y: (p.y0 + p.y1) / 2 })), T: v.T.filter(t => mio(t)), B: v.B.filter(b => mio(b)) });
     }));
     const marcasPl = []; plantas.forEach(pv => pv.T.forEach(t => { if (/^F\.?\d+[a-z]?$/i.test(t.s.trim()) && !RX_EXIST.test(t.capa)) marcasPl.push({ pv, t, k: normMarca(t.s.trim()) }); }));
     const rectsPl = new Map(); plantas.forEach(pv => rectsPl.set(pv, rectsDeLineas(pv.SG).concat(pv.P.filter(p => !p.ex && p.p.length <= 5))));
@@ -453,6 +453,10 @@ function cubicar(M) {
       if (top) { const [l, b] = top.split('x').map(Number); F.L = l / 1000; F.B = b / 1000; if (Object.keys(frec).length > 1) F.notas.push(`la planta muestra tamaños distintos para ${marca} (${Object.keys(frec).join(', ')}); se usa ${top}`); if (lados.length < ms.length) F.notas.push(`${ms.length - lados.length} de ${ms.length} marcas sin contorno ubicado en la planta`); }
       else if (anchos.length) { const a = [...new Set(anchos.map(Math.round))].sort((x, y) => y - x); F.L = a[0] / 1000; F.B = (a[1] || a[0]) / 1000; F.notas.push(a[1] ? 'L y B tomados de dos cortes (sin contorno en la planta)' : 'B supuesto igual a L: un solo corte y sin contorno en la planta (revisar)'); if (!a[1]) F.revisar = 'falta el segundo lado de la zapata'; }
       F.H = Hs.length ? Math.max(...Hs) / 1000 : null;
+      // nivel de sello de fundación (símbolo de nivel con «N.S.F.»)
+      const nsf = zs.flatMap(z => z.B).map(b => { const v = Object.values(b.at).map(x => limpiarTexto(x).trim()); if (!v.some(x => /N\.?\s?S\.?\s?F/i.test(x))) return null;
+        const n = v.map(x => x.replace(/%%P|±/i, '').match(/^([+-]?\d+[.,]\d{1,3})$/)).find(Boolean); return n ? parseFloat(n[1].replace(',', '.')) : null; }).filter(x => x != null);
+      if (nsf.length) { F.nsf = Math.min(...nsf); if (new Set(nsf).size > 1) F.notas.push(`los cortes indican sellos distintos (${[...new Set(nsf)].join(' / ')}); se usa el más bajo`); }
       if (new Set(Hs.map(Math.round)).size > 1) F.notas.push(`los cortes dan alturas distintas (${[...new Set(Hs.map(Math.round))].join(' / ')} mm); se usa la mayor`);
       const Hp = Hps.length ? Math.max(...Hps) : null;
       if (Hp) {
@@ -656,7 +660,15 @@ function cubicar(M) {
   const cods = M.hojas.map(h => h.cajetin && h.cajetin.map(x => (x.match(/[A-Z]{2,4}-\d{5,6}-[A-Z0-9]{1,3}-\d{3}-[A-Z]{2}-\d{3}/) || [])[0]).find(Boolean)).filter(Boolean);
   const dupC = cods.filter((c, i) => cods.indexOf(c) !== i);
   if (dupC.length) revision.push({ g: 'alta', s: `Código de lámina repetido: ${[...new Set(dupC)].join(', ')}.` });
-  return { fundaciones: fund, lineales, columnas: cols, perfiles, barras, revision, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
+  // nivel de terreno natural y napa, si el plano los indica
+  const ntnV = [];
+  W.B.forEach(b => { const v = Object.values(b.at).map(x => limpiarTexto(x).trim()); if (!v.some(x => /N\.?\s?T\.?\s?N|TERRENO NATURAL/i.test(x))) return;
+    const n = v.map(x => x.replace(/%%P|±/i, '').match(/^([+-]?\d+[.,]\d{1,3})$/)).find(Boolean); if (n) ntnV.push(parseFloat(n[1].replace(',', '.'))); });
+  W.T.forEach(t => { const m = t.s.match(/N\.?\s?T\.?\s?N\.?\s*[=:]?\s*(?:%%P|±)?([+-]?\d+[.,]\d{1,3})/i); if (m) ntnV.push(parseFloat(m[1].replace(',', '.'))); });
+  const ntn = ntnV.length ? Math.max(...ntnV) : null;
+  if (ntnV.length && new Set(ntnV).size > 1) avisos.push({ g: 'media', s: `El plano indica NTN distintos (${[...new Set(ntnV)].join(' / ')}); se usa el más alto para la excavación.` });
+  const napa = W.T.some(t => /\bNAPA\b/i.test(t.s));
+  return { ntn, napa, fundaciones: fund, lineales, columnas: cols, perfiles, barras, revision, avisos, lecturas, conteo, vistas: V.map(v => ({ id: v.id, hoja: v.hoja, esc: v.esc, titulos: v.titulos, secciones: v.secciones })) };
 }
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
