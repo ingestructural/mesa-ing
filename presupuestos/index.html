@@ -146,6 +146,12 @@ footer{color:var(--mut);font-size:.8rem}
 /* documento oficial (hoja ING) */
 #docv{position:fixed;inset:0;z-index:50;background:rgba(22,33,45,.55);overflow:auto;padding:0 0 40px}
 #docv[hidden]{display:none}
+#fT tr.ar td{padding:2px 6px 8px;border-bottom:1px solid var(--line);background:#F5F8FC;white-space:normal}
+#fT tr.el td{border-bottom:0}
+.ar-t{font:700 .66rem var(--mono);text-transform:uppercase;color:#1F3864;margin-right:8px}
+.ar-g{display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;font-size:.72rem}.ar-g b{font-weight:600;color:#444}
+.ar-f{display:inline-flex;align-items:center;gap:2px;font-size:.68rem;color:#666}.ar-f input{width:52px;padding:2px 4px;min-height:0;height:26px;font-size:.78rem}
+.ar-kg{float:right;font:700 .74rem var(--mono);color:#1F3864;margin-top:4px}
 #docq{position:fixed;inset:0;z-index:60;background:rgba(22,33,45,.55);display:flex;align-items:center;justify-content:center}#docq[hidden]{display:none}
 #docq .dq-box{background:var(--surface);max-width:460px;padding:20px 22px;border-top:4px solid #1F3864;box-shadow:0 6px 24px rgba(0,0,0,.3)}#docq .dq-box p{margin:0 0 14px;font-weight:600}
 .doc tr.sinq td{color:#777}
@@ -251,7 +257,10 @@ footer{color:var(--mut);font-size:.8rem}
 <div>
 <h3>Elementos de hormigón</h3>
 <div class="scroll"><table class="stack" id="fT"><thead><tr><th>Marca</th><th>Tipo</th><th class="n" title="Largo">L (m)</th><th class="n" title="Ancho">B (m)</th><th class="n" title="Alto o espesor">H (m)</th><th class="n">Cant.</th><th class="n">Horm. m³</th><th class="n">Mold. m²</th><th class="n">Empl. m³</th><th></th></tr></thead><tbody></tbody></table></div>
-<div class="row" style="margin-top:10px"><button class="x" id="fAdd">Agregar elemento</button></div>
+<div class="row" style="margin-top:10px"><button class="x" id="fAdd">Agregar elemento</button>
+<label class="ar-f" style="font-size:.78rem">Recubrimiento fundaciones (m) <input type="number" step="any" id="recF" style="width:64px"></label>
+<label class="ar-f" style="font-size:.78rem">Recubrimiento elevación (m) <input type="number" step="any" id="recE" style="width:64px"></label></div>
+<p class="note">Armadura de cada elemento en la línea bajo él (Ø en mm, separación @ en cm); su peso entra a «Enfierradura A63-42H». La tabla de enfierradura de al lado queda para barras adicionales: no repita ahí lo ingresado aquí. Número de barras = recorrido / @ + 1 (recorrido = lado − 2 recubrimientos). Ganchos según ACI 318-19, 25.3: barras de mallas de zapatas y corridas con gancho de 90° en ambos extremos (la inferior dobla hacia arriba y la superior hacia abajo), extensión 12 Ø y doblado interior 6 Ø hasta Ø25, 8 Ø de Ø28 a Ø36 (Tabla 25.3.1); barras de pedestales que nacen en la zapata llegan al fondo de ella con pata de 90°; barras de vigas con gancho de 90° en ambos extremos; estribos cerrados con dos ganchos de 135°, extensión máx(6 Ø, 75 mm) y doblado 4 Ø hasta Ø16, 6 Ø de Ø18 a Ø25 (Tabla 25.3.2). Recubrimientos por omisión: 0,05 m en fundaciones (planillas ING, sobre emplantillado) y 0,04 m en elevación (ACI 318-19, Tabla 20.5.1.3.1, vigas y columnas no expuestas).</p>
 </div>
 <div>
 <h3>Enfierradura A63-42H</h3>
@@ -357,7 +366,32 @@ const TIP={Z:['Zapata','F'],P:['Pedestal','F'],CZ:['Cáliz','F'],FC:['Corrida','
 const TIPL={Z:'Zapata',P:'Pedestal',CZ:'Pared de cáliz',FC:'Fundación corrida',VF:'Viga de fundación',VFS:'Viga o muro sobre corrida',M:'Muro',PI:'Columna',V:'Viga',L:'Losa',R:'Radier'};
 const fc=r=>{const n=r.n||0,v=r.l*r.b*r.h*n,m=r.t==='CZ'?2*r.l*r.h*n:r.t==='L'?(r.l*r.b+2*(r.l+r.b)*r.h)*n:2*(r.l+r.b)*r.h*n,e=(r.t==='Z'||r.t==='FC')?0.05*r.l*(r.b+0.2)*n:0;return{v,m,e}};
 const kgm=d=>Number(S.kg)*d*d;
-const cubTot=()=>{const o={v:0,m:0,e:0,vF:0,mF:0,vE:0,mE:0,vR:0,mR:0,a:0,kg:0,m2:0};S.f.forEach(r=>{const c=fc(r),g=(TIP[r.t]||TIP.Z)[1];o.v+=c.v;o.m+=c.m;o.e+=c.e;o['v'+g]+=c.v;o['m'+g]+=c.m});S.a.forEach(r=>o.a+=r.l*kgm(r.d)*r.n);(S.s||[]).forEach(r=>{o.kg+=r.l*r.n*(r.kg||0);o.m2+=r.l*r.n*(r.m2||0)});
+// ===== Armaduras por elemento (ACI 318-19, 25.3) =====
+// Gancho a 90°: diámetro interior de doblado D (Tabla 25.3.1: 6db hasta Ø25, 8db Ø28-36, 10db mayores) y extensión recta 12db.
+// Estribos (Tabla 25.3.2): D = 4db hasta Ø16, 6db Ø18-25; gancho de 135° con extensión ≥ máx(6db, 75 mm).
+// Largo agregado por gancho = extensión + arco por el eje de la barra − lo que ya cuenta el tramo recto (D/2 + db).
+const Dlong=d=>d<=25?6*d:d<=36?8*d:10*d,Dest=d=>d<=16?4*d:6*d;
+const g90=d=>{const D=Dlong(d);return(12*d+Math.PI/4*(D+d)-(D/2+d))/1000};
+const g135=d=>{const D=Dest(d);return(Math.max(6*d,75)+3*Math.PI/8*(D+d)-(D/2+d))/1000};
+const REC=()=>({f:+S.recF||0.05,e:+S.recE||0.04});
+const AR_T={Z:'mallas',FC:'mallas',P:'col',PI:'col',V:'viga',VF:'viga',VFS:'viga',M:'malla2',L:'malla2',R:'malla1'};
+function arF(r,i){const a=r.ar||{},N=r.n||0,o=[],F=(TIP[r.t]||TIP.Z)[1]==='F',rc=F?REC().f:REC().e,cnt=(x,s)=>s>0?Math.ceil(x/(s/100))+1:0,k=AR_T[r.t];
+ if(!k||!N)return o;
+ const malla=(nom,d,s,ext)=>{if(!(d>0&&s>0))return;const g=ext?g90(d):0;
+  o.push({e:`${r.m} ${nom} // L`,d,l:r.l-2*rc+2*g,n:cnt(r.b-2*rc,s)*N});
+  o.push({e:`${r.m} ${nom} // B`,d,l:r.b-2*rc+2*g,n:cnt(r.l-2*rc,s)*N})};
+ if(k==='mallas'){const[d1,s1]=a.mi||[],[d2,s2]=a.ms||[];malla('malla inf.',d1,s1,1);malla('malla sup.',d2,s2,1)}
+ if(k==='malla2'||k==='malla1'){const[d1,s1,c]=a.mc||[];if(d1>0&&s1>0){const B=r.t==='M'?r.h:r.b,cr=k==='malla1'?1:(c||2);
+  o.push({e:`${r.m} malla // L`,d:d1,l:r.l-2*rc,n:cnt(B-2*rc,s1)*cr*N},{e:`${r.m} malla // ${r.t==='M'?'H':'B'}`,d:d1,l:B-2*rc,n:cnt(r.l-2*rc,s1)*cr*N})}}
+ const est=(d,s,b,h,L)=>{if(!(d>0&&s>0))return;o.push({e:`${r.m} estribos`,d,l:2*(b-2*rc+h-2*rc)+2*g135(d),n:cnt(L-2*rc,s)*N})};
+ if(k==='col'){const[nb,d]=a.lo||[];const z=r.t==='P'&&r.dez?S.f[i-1]:null,hf=z&&z.t==='Z'?z.h:(+a.hf||0);
+  if(nb>0&&d>0)o.push({e:`${r.m} barras long.${hf>0?' con pata':''}`,d,l:r.h-rc+(hf>0?hf-REC().f+g90(d):-rc),n:nb*N});
+  const[de,se]=a.es||[];est(de,se,r.l,r.b,r.h)}
+ if(k==='viga'){const B=r.b,H=r.h;[['sup.',a.ls],['inf.',a.li]].forEach(([nm,v])=>{const[nb,d]=v||[];if(nb>0&&d>0)o.push({e:`${r.m} barras ${nm} con ganchos`,d,l:r.l-2*rc+2*g90(d),n:nb*N})});
+  const[de,se]=a.es||[];est(de,se,B,H,r.l)}
+ return o.filter(x=>x.n>0&&x.l>0)}
+const arKg=(r,i)=>arF(r,i).reduce((t,x)=>t+x.l*kgm(x.d)*x.n,0);
+const cubTot=()=>{const o={v:0,m:0,e:0,vF:0,mF:0,vE:0,mE:0,vR:0,mR:0,a:0,kg:0,m2:0};S.f.forEach(r=>{const c=fc(r),g=(TIP[r.t]||TIP.Z)[1];o.v+=c.v;o.m+=c.m;o.e+=c.e;o['v'+g]+=c.v;o['m'+g]+=c.m});S.a.forEach(r=>o.a+=r.l*kgm(r.d)*r.n);S.f.forEach((r,i)=>o.a+=arKg(r,i));(S.s||[]).forEach(r=>{o.kg+=r.l*r.n*(r.kg||0);o.m2+=r.l*r.n*(r.m2||0)});
  o.kgPB=0;o.nPer=0;o.kgPer=0;(S.pb||[]).forEach(r=>{o.kgPB+=pbKg(r);o.nPer+=pbNp(r);o.kgPer+=pbKgP(r)});
  const mt=mtCalc();o.exc=mt.exc;o.sel=mt.sel;o.mano=mt.exc*mt.pm/100;o.mas=mt.exc-o.mano;o.rel=Math.max(0,mt.exc-o.vF-o.e);o.exd=mt.exc-o.rel;o.napa=mt.napa&&mt.exc>0?1:0;return o};
 function mtCalc(){const M=S.mt=S.mt||{ntn:null,sa:1.6,pm:10,napa:false};const sa=+M.sa||0;let exc=0,sel=0;
@@ -368,8 +402,18 @@ function drawMT(){const M=mtCalc(),S0=S.mt;$('mtNtn').value=S0.ntn??'';$('mtSa')
  $('mtT').tBodies[0].innerHTML=M.filas.length?M.filas.map(f=>`<tr><td>${esc(f.r.m)}</td><td class="n">${nf(+f.r.l+(+S0.sa),2)} × ${nf(+f.r.b+(+S0.sa),2)}</td><td class="n">${nf(f.prof,2)}</td><td class="n">${f.r.n}</td><td class="n">${nf(f.ex,2)}</td><td class="n">${nf(f.a,2)}</td><td>${f.seg}</td></tr>`).join('')+`<tr><td><b>Total</b></td><td></td><td></td><td></td><td class="n"><b>${nf(M.exc,2)}</b></td><td class="n"><b>${nf(M.sel,2)}</b></td><td></td></tr>`:'<tr><td colspan="7">No hay zapatas en la cubicación.</td></tr>'}
 ['mtNtn','mtSa','mtPm','mtNapa'].forEach(id=>$(id).addEventListener('input',()=>{S.mt=S.mt||{};S.mt.ntn=$('mtNtn').value===''?null:+$('mtNtn').value;S.mt.sa=+$('mtSa').value||0;S.mt.pm=+$('mtPm').value||0;S.mt.napa=$('mtNapa').checked;drawMT();updCubK();snap()}));
 
-function drawCub(){
- $('fT').tBodies[0].innerHTML=S.f.map((r,i)=>{const c=fc(r);return `<tr><td><input class="t" data-k="f" data-i="${i}" data-p="m" value="${esc(r.m)}"></td><td><select data-k="f" data-i="${i}" data-p="t">${Object.entries(TIP).map(([k,t])=>`<option value="${k}" title="${TIPL[k]}"${r.t===k?' selected':''}>${t[0]}</option>`).join('')}</select></td>${['l','b','h','n'].map(p=>`<td class="n"><input type="number" step="any" data-k="f" data-i="${i}" data-p="${p}" value="${r[p]}"></td>`).join('')}<td class="n">${nf(c.v,2)}</td><td class="n">${nf(c.m,2)}</td><td class="n">${nf(c.e,2)}</td><td><button class="x" data-del="f" data-i="${i}" aria-label="Quitar">×</button></td></tr>`}).join('');
+// Fila de armaduras bajo cada elemento: casillas para llenar de inmediato (Ø en mm, @ en cm)
+function arRow(r,i){const k=AR_T[r.t];if(!k)return'';const a=r.ar||{},inp=(p,v,t,w)=>`<label class="ar-f">${t}<input type="number" step="any" min="0" data-k="fa" data-i="${i}" data-p="${p}" value="${v>0?v:''}" placeholder="–"></label>`;
+ const g=(nom,p,v)=>`<span class="ar-g"><b>${nom}</b>${inp(p+'.0',(v||[])[0],'Ø')}${inp(p+'.1',(v||[])[1],'@ cm')}</span>`,gb=(nom,p,v)=>`<span class="ar-g"><b>${nom}</b>${inp(p+'.0',(v||[])[0],'cant.')}${inp(p+'.1',(v||[])[1],'Ø')}</span>`;
+ let h='';
+ if(k==='mallas')h=g('Malla inferior (dobla hacia arriba)','mi',a.mi)+g('Malla superior (dobla hacia abajo)','ms',a.ms);
+ if(k==='malla2'||k==='malla1')h=`<span class="ar-g"><b>Malla</b>${inp('mc.0',(a.mc||[])[0],'Ø')}${inp('mc.1',(a.mc||[])[1],'@ cm')}${k==='malla2'?inp('mc.2',(a.mc||[])[2]||2,'caras'):''}</span>`;
+ if(k==='col')h=gb(r.t==='P'?'Barras long. (con pata en la zapata)':'Barras long.','lo',a.lo)+g('Estribos','es',a.es)+(r.t==='PI'||(r.t==='P'&&!r.dez)?`<span class="ar-g"><b>Parte de fundación</b>${inp('hf',a.hf,'H fund. m')}</span>`:'');
+ if(k==='viga')h=gb('Barras sup.','ls',a.ls)+gb('Barras inf.','li',a.li)+g('Estribos','es',a.es);
+ return `<tr class="ar"><td colspan="10"><span class="ar-t">Armadura</span>${h}<span class="ar-kg" data-akg="${i}">${nf(arKg(r,i),1)} kg</span></td></tr>`}
+function drawCub(){if($('recF')){$('recF').value=S.recF??0.05;$('recE').value=S.recE??0.04}
+
+ $('fT').tBodies[0].innerHTML=S.f.map((r,i)=>{const c=fc(r);return `<tr class="el"><td><input class="t" data-k="f" data-i="${i}" data-p="m" value="${esc(r.m)}"></td><td><select data-k="f" data-i="${i}" data-p="t">${Object.entries(TIP).map(([k,t])=>`<option value="${k}" title="${TIPL[k]}"${r.t===k?' selected':''}>${t[0]}</option>`).join('')}</select></td>${['l','b','h','n'].map(p=>`<td class="n"><input type="number" step="any" data-k="f" data-i="${i}" data-p="${p}" value="${r[p]}"></td>`).join('')}<td class="n">${nf(c.v,2)}</td><td class="n">${nf(c.m,2)}</td><td class="n">${nf(c.e,2)}</td><td><button class="x" data-del="f" data-i="${i}" aria-label="Quitar">×</button></td></tr>`+arRow(r,i)}).join('');
  $('aT').tBodies[0].innerHTML=S.a.map((r,i)=>`<tr><td><input class="t" data-k="a" data-i="${i}" data-p="e" value="${esc(r.e)}"></td>${['d','l','n'].map(p=>`<td class="n"><input type="number" step="any" data-k="a" data-i="${i}" data-p="${p}" value="${r[p]}"></td>`).join('')}<td class="n">${nf(kgm(r.d),4)}</td><td class="n">${nf(r.l*kgm(r.d)*r.n,1)}</td><td><button class="x" data-del="a" data-i="${i}" aria-label="Quitar">×</button></td></tr>`).join('');
  $('sT').tBodies[0].innerHTML=(S.s||[]).map((r,i)=>`<tr><td><input class="t" data-k="s" data-i="${i}" data-p="e" value="${esc(r.e||'')}"></td><td class="perf">${perfSel(r,i)}</td>${['l','n','kg','m2'].map(p=>`<td class="n"><input type="number" step="any" data-k="s" data-i="${i}" data-p="${p}" value="${r[p]??''}"></td>`).join('')}<td class="n">${nf(r.l*r.n*(r.kg||0),1)}</td><td class="n">${nf(r.l*r.n*(r.m2||0),2)}</td><td>${r.f?`<span class="tag${r.f==='Manual'||r.f==='sin dato'?' w':r.f.startsWith('ING')?' g':''}">${esc(r.f)}</span>`:''}</td><td><button class="x" data-del="s" data-i="${i}" aria-label="Quitar">×</button></td></tr>`).join('');
  drawPB();updCubK();
@@ -384,7 +428,7 @@ function perfSel(r,i){const fam=r.fam!=null&&r.fam!==''?r.fam:famDe(r.p),C=windo
  return fo+`<select data-k="s" data-i="${i}" data-p="psel" title="Perfil">${L.some(n=>normPerfil(n).replace(/\s+/g,'')===nk)?'':`<option value="" selected>— elija —</option>`}${L.map(n=>`<option${normPerfil(n).replace(/\s+/g,'')===nk?' selected':''}>${esc(n)}</option>`).join('')}</select>`}
 function updCubK(){const t=cubTot();try{drawMT()}catch(e){}
  if($('pbT'))[...$('pbT').tBodies[0].rows].forEach((tr,i)=>{const r=(S.pb||[])[i];if(!r||tr.cells.length<12)return;tr.cells[8].textContent=nf(pbKg(r),1);tr.cells[9].textContent=nf(pbNp(r));tr.cells[10].textContent=nf(pbKgP(r),1)});$('cubK').innerHTML=[['Hormigón total',nf(t.v,2)+' m³',1],['Moldaje',nf(t.m,2)+' m²'],['Emplantillado',nf(t.e,2)+' m³'],['Enfierradura',nf(t.a,0)+' kg'],['Acero estructural',nf(t.kg,0)+' kg'],['Excavación',nf(t.exc,2)+' m³']].map(k=>`<div class="kpi${k[2]?' hi':''}"><b>${k[1]}</b><span>${k[0]}</span></div>`).join('');
- [...$('fT').tBodies[0].rows].forEach((tr,i)=>{const c=fc(S.f[i]);tr.cells[6].textContent=nf(c.v,2);tr.cells[7].textContent=nf(c.m,2);tr.cells[8].textContent=nf(c.e,2)});
+ [...$('fT').tBodies[0].querySelectorAll('tr.el')].forEach((tr,i)=>{const c=fc(S.f[i]);const ak=document.querySelector(`#fT [data-akg="${i}"]`);if(ak)ak.textContent=nf(arKg(S.f[i],i),1)+' kg';tr.cells[6].textContent=nf(c.v,2);tr.cells[7].textContent=nf(c.m,2);tr.cells[8].textContent=nf(c.e,2)});
  [...$('aT').tBodies[0].rows].forEach((tr,i)=>{const r=S.a[i];tr.cells[4].textContent=nf(kgm(r.d),4);tr.cells[5].textContent=nf(r.l*kgm(r.d)*r.n,1)});
  [...$('sT').tBodies[0].rows].forEach((tr,i)=>{const r=S.s[i];tr.cells[6].textContent=nf(r.l*r.n*(r.kg||0),1);tr.cells[7].textContent=nf(r.l*r.n*(r.m2||0),2)});}
 /* Catálogo de perfiles de las planillas ING (kg/ml, m²/ml de pintura) y peso geométrico de respaldo */
@@ -463,6 +507,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'||e.shiftKey||e.ctrlKe
  const j=L.indexOf(t);if(j<0||j===L.length-1)return;e.preventDefault();t.dispatchEvent(new Event('change',{bubbles:true}));const n=L[j+1];n.focus();if(n.select&&n.tagName==='INPUT')n.select()});
 document.addEventListener('input',e=>{const t=e.target,k=t.dataset.k;
  if(k){const i=+t.dataset.i,p=t.dataset.p;
+  if(k==='fa'){const z=S.f[i];z.ar=z.ar||{};const[a,b]=p.split('.');if(b==null)z.ar[a]=+t.value||0;else{z.ar[a]=z.ar[a]||[];z.ar[a][+b]=+t.value||0}updCubK()}
   if(k==='f'){const z=S.f[i];z[p]=(p==='m'||p==='t')?t.value:(+t.value||0);const nx=S.f[i+1],lig=nx&&nx.t==='P'&&nx.dez;
    if(p==='t'&&z.t==='Z'&&!lig){S.f.splice(i+1,0,pedDe(z))}
    if(z.t==='Z'&&lig&&(p==='m'||p==='n')){if(p==='m')nx.m='Pedestal '+z.m;else nx.n=z.n;
@@ -473,7 +518,7 @@ document.addEventListener('input',e=>{const t=e.target,k=t.dataset.k;
   else if(k==='s'&&(p==='fam'||p==='psel')){const r=S.s[i];if(p==='fam'){r.fam=t.value;const C=window.CAT_PERF||[];const L=t.value==='ING'?Object.keys(CAT_ACERO):t.value==='otro'?null:(C[+t.value]?C[+t.value].it.map(x=>x[0]):[]);if(L)r.p=''}else{r.p=t.value;const c=perfilKg(r.p);if(c){r.kg=c.kg;r.m2=c.m2;r.f=c.f}else r.f='sin dato'}drawCub();const n=$('sT').tBodies[0].rows[i];if(n){const q=n.querySelector(p==='fam'?'[data-p="psel"],[data-p="p"]':'[data-p="l"]');if(q)q.focus()}}
   else if(k==='s'){const r=S.s[i];if(p==='p'||p==='e'){r[p]=t.value;if(p==='p'){const c=perfilKg(t.value);if(c){r.kg=c.kg;r.m2=c.m2;r.f=c.f}else{r.f='sin dato'}const tr=t.closest('tr');tr.cells[4].querySelector('input').value=r.kg??'';tr.cells[5].querySelector('input').value=r.m2??'';tr.cells[8].innerHTML=`<span class="tag${r.f.startsWith('ING')?' g':r.f==='sin dato'?' w':''}">${esc(r.f)}</span>`}}else{r[p]=+t.value||0;if(p==='kg'||p==='m2')r.f='Manual'}updCubK()}
   else if(k==='b'){const x=S.b[i];if(p==='q')x.q=+t.value||0;else{x.p=S.pm==='adj'?(+t.value||0)/FX:(+t.value||0);x.f='Manual';const tg=t.closest('tr').querySelector('td:nth-child(2) .tag');if(tg){tg.className='tag m';tg.textContent='Precio manual';tg.title=ORIG_T.Manual}}updBud()}
- }else{const id=t.id;if(id==='kgF'){S.kg=t.value;updCubK()}else if(id==='pMode'){S.pm=t.value;drawBud()}else if(id==='gg'){S.gg=+t.value||0;updBud()}else if(id==='ut'){S.ut=+t.value||0;updBud()}else if(id==='pq'){S.pq=t.value;drawBud()}else if(id==='bq'){S.bq=t.value;drawP()}else if(id==='sup'){S.sup=+t.value||0;drawCap()}else if(id==='cont'){S.cont=+t.value||0;drawCap()}}
+ }else{const id=t.id;if(id==='recF'||id==='recE'){S[id]=t.value===''?null:+t.value;updCubK()}else if(id==='kgF'){S.kg=t.value;updCubK()}else if(id==='pMode'){S.pm=t.value;drawBud()}else if(id==='gg'){S.gg=+t.value||0;updBud()}else if(id==='ut'){S.ut=+t.value||0;updBud()}else if(id==='pq'){S.pq=t.value;drawBud()}else if(id==='bq'){S.bq=t.value;drawP()}else if(id==='sup'){S.sup=+t.value||0;drawCap()}else if(id==='cont'){S.cont=+t.value||0;drawCap()}}
  snap()});
 document.addEventListener('change',e=>{if(e.target.dataset.p==='t')drawCub()});
 document.addEventListener('click',e=>{const t=e.target;if(t.dataset.del){S[t.dataset.del].splice(+t.dataset.i,1);drawCub();snap()}});
@@ -713,7 +758,7 @@ const T=(cab,filas,cls)=>`<table${cls?` class="${cls}"`:''}><thead><tr>${cab.map
 function secCub(n){const p=n?n+'.':'';const t=cubTot();
  const fe=S.f.map(r=>{const c=fc(r);return `<tr><td>${esc(r.m)}</td><td>${TIPL[r.t]||TIPL.Z}</td><td class="n">${nf(r.l,2)}</td><td class="n">${nf(r.b,2)}</td><td class="n">${nf(r.h,2)}</td><td class="n">${nf(r.n)}</td><td class="n">${nf(c.v,2)}</td><td class="n">${nf(c.m,2)}</td><td class="n">${nf(c.e,2)}</td></tr>`}).join('')
   +`<tr class="tot"><td colspan="6">Total</td><td class="n">${nf(t.v,2)}</td><td class="n">${nf(t.m,2)}</td><td class="n">${nf(t.e,2)}</td></tr>`;
- const fa=S.a.map(r=>`<tr><td>${esc(r.e)}</td><td class="n">${nf(r.d)}</td><td class="n">${nf(r.l,2)}</td><td class="n">${nf(r.n)}</td><td class="n">${nf(kgm(r.d),4)}</td><td class="n">${nf(r.l*kgm(r.d)*r.n,1)}</td></tr>`).join('')
+ const fa=S.f.flatMap((r,i)=>arF(r,i)).concat(S.a).map(r=>`<tr><td>${esc(r.e)}</td><td class="n">${nf(r.d)}</td><td class="n">${nf(r.l,2)}</td><td class="n">${nf(r.n)}</td><td class="n">${nf(kgm(r.d),4)}</td><td class="n">${nf(r.l*kgm(r.d)*r.n,1)}</td></tr>`).join('')
   +`<tr class="tot"><td colspan="5">Total enfierradura</td><td class="n">${nf(t.a,1)}</td></tr>`;
  const fs=(S.s||[]).map(r=>`<tr><td>${esc(r.e||'')}</td><td>${esc(r.p)}</td><td class="n">${nf(r.l,2)}</td><td class="n">${nf(r.n)}</td><td class="n">${nf(r.kg||0,2)}</td><td class="n">${nf(r.l*r.n*(r.kg||0),1)}</td><td class="n">${nf(r.l*r.n*(r.m2||0),2)}</td></tr>`).join('')
   +`<tr class="tot"><td colspan="5">Total acero estructural</td><td class="n">${nf(t.kg,1)}</td><td class="n">${nf(t.m2,2)}</td></tr>`;
