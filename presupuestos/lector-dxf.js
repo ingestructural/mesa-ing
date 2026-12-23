@@ -1010,6 +1010,6 @@ function cubicar(M) {
 
 root.LectorDXF = { leer, cubicar, limpiarMText, limpiarTexto };
 root.LectorDXF._preparar = preparar;
-root.LectorDXF._tramosBanda = tramosBanda; root.LectorDXF._rectsDeLineas = rectsDeLineas;
+root.LectorDXF._tramosBanda = tramosBanda; root.LectorDXF._rectsDeLineas = rectsDeLineas; root.LectorDXF.version = '20261223-46';
 if (typeof module !== 'undefined') module.exports = root.LectorDXF;
 })(typeof window !== 'undefined' ? window : globalThis);
