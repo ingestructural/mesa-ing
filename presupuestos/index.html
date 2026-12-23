@@ -93,6 +93,7 @@ label{display:grid;gap:4px;font-size:.91rem;color:var(--mut);font-weight:400}
 .alert ul{margin:6px 0 0;padding-left:20px}
 .drop{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;min-height:110px;border:2px dashed var(--y);border-radius:8px;background:var(--surface);color:var(--y);font-weight:600;padding:16px;margin:0 0 16px;text-align:center;cursor:pointer}
 .drop.on{background:var(--in-bg)}
+.dxfest{margin:0 0 14px;padding:10px 14px;border-left:6px solid #A6A6A6;background:var(--surface);font-weight:600}.dxfest.ok{border-left-color:#2E7D32;background:#E8F5E9;color:#1B5E20}.dxfest.lee{border-left-color:#F2B705;background:#FFF8E1}.dxfest.err{border-left-color:#C00000;background:#FDE2E2;color:#8B0000}
 .vias{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px;margin:0 0 14px}
 .vias a{display:block;padding:10px 14px;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--y);border-radius:6px;color:var(--ink);text-decoration:none;font-size:.9rem}
 .vias a b{color:var(--y)}
@@ -242,7 +243,7 @@ footer{color:var(--mut);font-size:.8rem}
 <div class="h2row"><h2>Lectura de planos DXF</h2></div>
 <p class="sub">Arrastre el DXF del proyecto (AutoCAD 2000 o posterior, guardado como DXF ASCII). La app no depende del nombre de las capas: ubica las láminas por sus presentaciones, las vistas por sus títulos («PLANTA DE FUNDACIONES», «FUNDACIÓN F1», «SECCIÓN A»), cuenta las marcas en planta, lee las cotas y los contornos de cada vista y cubica con el método de las planillas ING. Las capas solo se usan para dejar fuera lo existente y lo por demoler. Lo dudoso queda marcado «revisar» y no se suma solo.</p>
 <label class="drop" id="dxfDrop">📂 Elegir archivo DXF o arrastrarlo aquí<input type="file" id="dxfIn" accept=".dxf" hidden></label>
-<div class="note" id="dxfEst">Ningún plano leído.</div>
+<div class="dxfest" id="dxfEst">Ningún plano leído.</div>
 <div class="kpis" id="dxfK" style="margin-top:12px"></div>
 <div id="dxfChk"></div>
 <h3>Fundaciones ubicadas en el plano</h3>
@@ -695,19 +696,29 @@ function drawDXF(){const R=S.dxf;if(!R){$('dxfLlevar').disabled=$('dxfTodo').dis
  $('dxfA').tBodies[0].innerHTML=R.barras.map(b=>`<tr><td>${esc(b.el)}</td><td>${esc(b.txt)}</td><td class="n">${b.d}</td><td class="n">${b.sep==null?'—':nf(b.sep,2)}</td><td class="n">${nf(b.l,2)}</td><td class="n">${b.rec==null?'—':nf(b.rec,2)}</td><td class="n">${nf(b.nb/(b.N||1))}</td><td class="n">${nf(b.nb)}</td></tr>`).join('');
  $('dxfV').tBodies[0].innerHTML=R.vistas.filter(v=>v.titulos.length||v.secciones.length).map(v=>`<tr><td>${esc(v.hoja)}</td><td class="n">${v.esc||''}</td><td>${esc(v.titulos.join(' · '))}</td><td>${esc(v.secciones.join(', '))}</td></tr>`).join('');
  $('dxfLlevar').disabled=$('dxfTodo').disabled=!fOk.length}
-async function leerDXF(f){if(!f)return;if(!/\.dxf$/i.test(f.name)){$('dxfEst').textContent='El archivo debe ser .dxf (en AutoCAD: Guardar como → DXF). Los DWG no se pueden leer en el navegador.';return}
- $('dxfEst').textContent=`Leyendo ${f.name} (${nf(f.size/1048576,1)} MB)…`;await new Promise(r=>setTimeout(r,30));
+async function leerDXF(f){if(!f)return;if(!/\.dxf$/i.test(f.name)){$('dxfEst').className='dxfest err';$('dxfEst').textContent='✗ El archivo debe ser .dxf (en AutoCAD: Guardar como → DXF). Los DWG no se pueden leer en el navegador.';return}
+ const E=$('dxfEst');E.className='dxfest lee';E.textContent=`⏳ Leyendo ${f.name} (${nf(f.size/1048576,1)} MB)… puede tardar unos segundos.`;E.scrollIntoView({block:'center'});await new Promise(r=>setTimeout(r,30));
  try{const txt=decodDXF(await f.arrayBuffer());if(!/^\s*0\s*\r?\n\s*SECTION/.test(txt.slice(0,200)))throw new Error('no es un DXF ASCII (si es DXF binario, guárdelo de nuevo como DXF ASCII)');
-  const M=LectorDXF.leer(txt),R=LectorDXF.cubicar(M);R.archivo=f.name;S.dxf=R;drawDXF();snap();
- }catch(err){$('dxfEst').textContent='No se pudo leer el plano: '+err.message}}
+  const M=LectorDXF.leer(txt),R=LectorDXF.cubicar(M);R.archivo=f.name;S.dxf=R;drawDXF();
+  try{snap()}catch(e){}
+  E.className='dxfest ok';E.textContent='✓ Plano leído: '+E.textContent+' Resultados abajo; para cubicar y presupuestar use «Llevar a la cubicación y al presupuesto».';E.scrollIntoView({block:'start',behavior:'smooth'});
+ }catch(err){E.className='dxfest err';E.textContent='✗ No se pudo leer el plano: '+err.message}}
 $('dxfTodo').onclick=()=>{$('dxfLlevar').click();if(location.hash!=='#cubicacion')return;
  // vía DXF: el presupuesto se arma solo con las partidas que salen de los planos (el anterior queda en el historial)
  if(S.b.some(x=>x.t==='it')&&!confirm('¿Crear un presupuesto nuevo solo con las partidas leídas de los planos? El presupuesto actual se reemplaza; queda una copia de respaldo en este navegador.'))return;
  try{localStorage.setItem('ing-ppto-respaldo',JSON.stringify(S.b))}catch(e){}
  S.b=[{t:'cap',c:'B',d:'OBRA GRUESA'}];$('toBud').click();location.hash='#presupuesto'};
 $('dxfIn').onchange=e=>leerDXF(e.target.files[0]);
-const dz=$('dxfDrop');['dragenter','dragover'].forEach(t=>dz.addEventListener(t,e=>{e.preventDefault();dz.classList.add('on')}));['dragleave','drop'].forEach(t=>dz.addEventListener(t,e=>{e.preventDefault();dz.classList.remove('on')}));
-dz.addEventListener('drop',e=>leerDXF(e.dataTransfer.files[0]));
+// Arrastrar DXF: se acepta en toda la ventana (no solo en el recuadro); si no llega un archivo (p. ej. desde un .zip o un correo) se avisa.
+const dz=$('dxfDrop');let dzN=0;
+const dxfDe=e=>{const dt=e.dataTransfer;if(!dt)return null;let f=dt.files&&dt.files[0];if(!f&&dt.items)for(const it of dt.items){if(it.kind==='file'){f=it.getAsFile();if(f)break}}return f};
+addEventListener('dragenter',e=>{if(![...(e.dataTransfer?.types||[])].includes('Files'))return;e.preventDefault();dzN++;dz.classList.add('on')});
+addEventListener('dragover',e=>{if(e.target.matches&&e.target.matches('input[type=file]')&&e.target.id!=='dxfIn')return;e.preventDefault();if(e.dataTransfer)e.dataTransfer.dropEffect='copy'});
+addEventListener('dragleave',e=>{if(--dzN<=0){dzN=0;dz.classList.remove('on')}});
+addEventListener('drop',e=>{if(e.target.matches&&e.target.matches('input[type=file]')&&e.target.id!=='dxfIn')return;e.preventDefault();dzN=0;dz.classList.remove('on');const f=dxfDe(e);
+ if(!f){if(location.hash==='#planos')$('dxfEst').textContent='No llegó ningún archivo. Si lo arrastra desde un .zip, un correo o un visor, guárdelo antes en una carpeta y arrástrelo desde ahí, o use «Elegir archivo».';return}
+ if(/\.dxf$/i.test(f.name)){if(location.hash!=='#planos')location.hash='#planos';$('dxfEst').textContent=`Recibido ${f.name}…`;leerDXF(f)}
+ else if(location.hash==='#planos')leerDXF(f)});
 $('dxfLlevar').onclick=()=>{const R=S.dxf;if(!R)return;const ok=R.fundaciones.filter(f=>!f.revisar&&f.H!=null&&f.N>0);
  if(S.f.length&&!confirm('¿Reemplazar los elementos de fundación y la enfierradura de la pestaña Cubicación por lo leído en el plano?'))return;
  const r3=x=>+(+x).toFixed(3);

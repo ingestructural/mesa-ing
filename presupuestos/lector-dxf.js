@@ -497,7 +497,7 @@ function cubicar(M) {
         });
       });
       if (!vistos.size) avisos.push({ g: 'media', s: `${F.marca}: no se ubicaron las mallas en sus cortes.` });
-      else if (vistos.size === 1 && !cerca(F.L, F.B, 0.001)) F.notas.push('los cortes muestran la malla en una sola dirección; la otra no se cubicó');
+      else if (vistos.size === 1 && !cerca(F.L, F.B, 0.001)) F.notas.push('los cortes muestran la malla en una sola dirección; en la cubicación se aplica la misma malla en ambas direcciones (revisar)');
       return;
     }
     const vs = V.filter(v => v.titulos.some(t => normMarca((t.match(/^FUNDACI[OÓ]N\s+(F[\w.]*)/i) || [])[1] || '') === F.marca));
