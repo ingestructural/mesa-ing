@@ -377,6 +377,9 @@
   #powerSel .ps-soltar.sobre{background:rgba(0,96,193,.14);}
   #powerSel .ps-aviso{color:#9a3412; font-size:.85rem;}
   .calc-power .cp-falta{color:#9a3412;}
+  #powerSel .ps-it.ps-est{border-bottom:2px solid var(--panel,#fff); align-items:center;}
+  #powerSel .ps-it.ps-est span{flex:1 1 auto;}
+  #powerSel .ps-pill{flex:0 0 auto; font-style:normal; font-weight:700; font-size:10.5px; letter-spacing:.02em; text-transform:uppercase; border-radius:5px; border:1px solid rgba(0,0,0,.18); padding:3px 6px; min-width:150px; text-align:center; white-space:nowrap;}
   #powerSel .ps-paso{display:flex; align-items:center; gap:.5rem; padding:.45rem .2rem; font-size:.85rem; color:var(--ink-muted, #5b6573); border-bottom:1px solid var(--line, #e3e7ee);}
   .calc-power .cp-nada{flex:1 1 14rem; color:#7a5a00;}
   .calc-power.indep{border-color:#c9ced6; border-left-color:#5b6573; background:rgba(91,101,115,.06);}
@@ -1066,6 +1069,31 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
     return L.filter(function(p){ return p && p.codigo; }).sort(function(a, b){
       return String(b.creado || '').localeCompare(String(a.creado || '')) || String(b.codigo).localeCompare(String(a.codigo)); });
   }
+  // Proyectos vigentes (ING, 2026-12-29): los de las etapas de POWER Facturar, Solicitar (ODC y HES/WE/HAS), En ejecución y
+  // Por cobrar (estado «Facturado»). Estados antiguos de POWER se traducen igual que en POWER (estActual):
+  // Adjudicado → Solicitar ODC / En ejecución; Entregado → Solicitar HES/WE/HAS.
+  var POWER_VIGENTES = ['Facturar', 'Solicitar ODC', 'Solicitar HES/WE/HAS', 'En ejecución', 'Facturado', 'Adjudicado', 'Entregado'];
+  // estado vigente según POWER (estActual de power-ing): estados antiguos → actuales
+  function powerEstado(p){ var e = String((p && p.estado) || ''); if (e === 'Adjudicado') return p.oc ? 'En ejecución' : 'Solicitar ODC'; if (e === 'Entregado') return 'Solicitar HES/WE/HAS'; return e; }
+  // orden pedido por ING (2026-12-29): primero En ejecución; luego el orden de urgencia de POWER (ORD_URG)
+  var POWER_ORD = ['En ejecución', 'Facturar', 'Solicitar HES/WE/HAS', 'Solicitar ODC', 'Facturado'];
+  function powerOrdEst(p){ var i = POWER_ORD.indexOf(powerEstado(p)); return i < 0 ? 99 : i; }
+  // colores de la página principal de POWER (power-ing, EST_VIS «opción 2A»: fila teñida + franja lateral + etiqueta del estado)
+  var POWER_EST_VIS = {
+    'Solicitar ODC': {f: '#E57AE5', p: '#E57AE5', t: '#111111'},
+    'En ejecución': {f: '#D4D41F', p: '#E3E33A', t: '#111111'},
+    'Solicitar HES/WE/HAS': {f: '#4FB3E8', p: '#4FB3E8', t: '#111111'},
+    'Facturar': {f: '#E5484D', p: '#E5484D', t: '#FFFFFF', tint: 20},
+    'Facturado': {f: '#2F6FDB', p: '#2F6FDB', t: '#FFFFFF'},
+    'Boleta emitida': {f: '#2BB5A0', p: '#2BB5A0', t: '#111111'} };
+  function powerEstVis(p){
+    var e = powerEstado(p), doc = p && p.documento, k = (e === 'Facturado' && doc === 'B') ? 'Boleta emitida' : e, v = POWER_EST_VIS[k];
+    if (!v) return null;
+    var txt = e === 'Facturar' ? (doc === 'B' ? 'Emitir boleta' : doc === 'F' ? 'Facturar' : 'Facturar / Emitir boleta')
+            : e === 'Facturado' ? (doc === 'B' ? 'Boleta emitida' : doc === 'F' ? 'Facturado' : 'Facturado / Boleta emitida') : e;
+    return {f: v.f, p: v.p, t: v.t, tint: v.tint, txt: txt};
+  }
+  function powerVigente(p){ return !!p && POWER_VIGENTES.indexOf(String(p.estado || '')) >= 0; }
   function powerNorm(s){ return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
   // ventana para elegir el proyecto: buscador + lista de POWER (pide iniciar sesión si hace falta)
   function powerSelector(){
@@ -1147,13 +1175,15 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
         return;
       }
       q.placeholder = 'Buscar proyecto de ' + cli;
-      var P = L.filter(function(p){ return powerCliente(p) === cli; });
+      var P = L.filter(function(p){ return powerCliente(p) === cli; }).sort(function(a, b){ return powerOrdEst(a) - powerOrdEst(b); });
       var F0 = P.filter(function(p){ var t = powerNorm([p.codigo, p.proyecto].join(' ')); return w.every(function(x){ return t.indexOf(x) >= 0; }); });
       lista.innerHTML = '<div class="ps-paso"><button type="button" class="cp-btn" data-volver="1">← Clientes</button> 2. Elija el <b>proyecto</b> de <b>' + escapeHtmlAttr(cli) + '</b></div>'
         + (F0.length ? F0.map(function(p){
           var sel = PROYECTO_POWER && String(PROYECTO_POWER.codigo) === String(p.codigo);
-          return '<button type="button" class="ps-it' + (sel ? ' sel' : '') + '" data-cod="' + escapeHtmlAttr(p.codigo) + '"><b>' + escapeHtmlAttr(p.codigo) + '</b>'
-            + '<span>' + escapeHtmlAttr(p.proyecto || '') + '</span></button>';
+          var ev = powerEstVis(p), st = ev ? ' style="background:' + (ev.tint === 0 ? 'var(--panel,#fff)' : 'color-mix(in srgb,' + ev.f + ' ' + (ev.tint || 16) + '%,var(--panel,#fff))') + ';box-shadow:inset 8px 0 0 ' + ev.f + ';padding-left:16px"' : '';
+          return '<button type="button" class="ps-it ps-est' + (sel ? ' sel' : '') + '" data-cod="' + escapeHtmlAttr(p.codigo) + '"' + st + '><b>' + escapeHtmlAttr(p.codigo) + '</b>'
+            + '<span>' + escapeHtmlAttr(p.proyecto || '') + '</span>'
+            + (ev ? '<i class="ps-pill" style="background:' + ev.p + ';color:' + ev.t + '">' + escapeHtmlAttr(ev.txt) + '</i>' : '') + '</button>';
         }).join('') : '<div class="ps-vacio">' + (P.length ? 'Ningún proyecto coincide con la búsqueda.' : 'Este cliente no tiene proyectos en POWER.') + '</div>');
       return;
       var F = L.filter(function(p){ var t = powerNorm([p.codigo, p.mandante, p.proyecto].join(' ')); return w.every(function(x){ return t.indexOf(x) >= 0; }); });
@@ -1164,7 +1194,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       }).join('') : (L.length ? '<div class="ps-vacio">Ningún proyecto coincide con la búsqueda.</div>' : '');
     }
     q.addEventListener('input', pintar);
-    function usar(lst, aviso){ L = powerOrden(lst); est.textContent = aviso || ''; pintar(); setTimeout(function(){ try { q.focus(); } catch (e) {} }, 0); }
+    function usar(lst, aviso){ L = powerOrden(lst).filter(powerVigente); est.textContent = aviso || ''; pintar(); setTimeout(function(){ try { q.focus(); } catch (e) {} }, 0); }
     // lista guardada de la última lectura: se muestra al tiro (sirve sin conexión) y se refresca desde POWER
     var cache = null; try { cache = JSON.parse(localStorage.getItem(POWER_CACHE_LS) || 'null'); } catch (e) {}
     if (POWER_PROY) usar(POWER_PROY); else if (cache && cache.length) usar(cache, 'Leyendo POWER…'); else est.textContent = 'Leyendo POWER…';
@@ -1173,8 +1203,8 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       function leer(){
         est.textContent = L.length ? 'Actualizando lista desde POWER…' : 'Leyendo POWER…';
         A.proyectos().then(function(lst){
-          POWER_PROY = lst; try { localStorage.setItem(POWER_CACHE_LS, JSON.stringify(powerOrden(lst).map(function(p){ return {codigo: p.codigo, mandante: p.mandante || '', proyecto: p.proyecto || '', creado: p.creado || ''}; }))); } catch (e) {}
-          usar(lst, (A.email ? 'Cuenta ' + A.email + ' · ' : '') + powerOrden(lst).length + ' proyectos.');
+          POWER_PROY = lst; try { localStorage.setItem(POWER_CACHE_LS, JSON.stringify(powerOrden(lst).map(function(p){ return {codigo: p.codigo, mandante: p.mandante || '', proyecto: p.proyecto || '', creado: p.creado || '', estado: p.estado || '', oc: p.oc ? 1 : 0, documento: p.documento || ''}; }))); } catch (e) {}
+          usar(lst, (A.email ? 'Cuenta ' + A.email + ' · ' : '') + powerOrden(lst).filter(powerVigente).length + ' proyectos vigentes.');
         }).catch(function(e){ if (e && e.code === 'auth') login(e.message); else est.textContent = 'No se pudo leer POWER: ' + ((e && e.message) || e) + (L.length ? ' (lista guardada)' : ''); });
       }
       function login(msg){
