@@ -68716,17 +68716,23 @@ function calcVentilacion(s) {
   req('N', 'N° de trabajadores', v => v >= 0); req('Te', 'T exterior', v => v > -30 && v < 50); req('dT', 'ΔT', v => v > 0 && v <= 20);
   req('z0', 'altura del antepecho z₀', v => v >= 0); req('alt', 'altitud', v => v >= 0 && v < 5000);
   req('M', 'M por persona', v => v > 0); req('I', 'irradiancia I', v => v >= 0);
-  req('fu', '% de largo útil de muro', v => v > 0 && v <= 100); req('phiI', '% área libre inferior', v => v > 0 && v <= 100);
+  if (s.modo === 'vanos') { req('sep', 'separación entre marcos', v => v > 0); req('bv', 'ancho de cada ventana', v => v > 0); req('nv', 'ventanas por tramo', v => v >= 1 && Number.isInteger(v)); }
+  else req('fu', '% de largo útil de muro', v => v > 0 && v <= 100);
+  req('phiI', '% área libre inferior', v => v > 0 && v <= 100);
   req('rel', 'relación A_sup/A_inf', v => v > 0);
   if (s.sal !== 'muro') { req('w', 'ancho de garganta de cumbrera', v => v > 0); req('phiC', '% área libre cumbrera', v => v > 0 && v <= 100); }
   if (s.sal !== 'cumbrera') req('phiS', '% área libre superior', v => v > 0 && v <= 100);
   if (s.sal === 'ambos') req('fr', '% de salida por cumbrera', v => v > 0 && v < 100);
   if (s.ais) { req('e', 'espesor de aislación', v => v > 0); req('lam', 'λ de la aislación', v => v > 0); }
   if (isFinite(s.ha) && isFinite(s.hc) && s.hc < s.ha) r.invalido.push('h cumbrera menor que h alero');
+  if (s.modo === 'vanos' && isFinite(s.sep) && isFinite(s.L) && s.sep > s.L) r.invalido.push('separación entre marcos mayor que L');
   r.ok = !r.falta.length && !r.invalido.length;
   if (!r.ok) return r;
 
   const Ti = s.Te + s.dT; r.Ti = Ti;
+  // largo útil de aberturas por muro: franja continua (% de L) o ventanas discretas por tramo entre marcos
+  { const t = vnTramos(s, s.L); r.nT = t.n; r.bT = t.b; }
+  r.Lu = s.modo === 'vanos' ? r.nT * s.nv * s.bv : s.L * s.fu / 100;
   // geometría
   const f = s.hc - s.ha;                                           // flecha del techo
   r.Aplanta = s.L * s.B;
@@ -68762,11 +68768,11 @@ function calcVentilacion(s) {
   if (r.Qfr > 0) r.avisos.push('Frentes abiertos: el cálculo supone que el aire de la nave queda mezclado. En una nave larga, el aire que entra por los frentes no alcanza a renovar la zona central, así que conviene repartir aberturas en los muros laterales aunque los frentes basten.');
   r.Qab = Math.max(0, r.Q - r.Qfr);                                // lo que deben dar las aberturas de muro / cumbrera
   // aberturas: iteración en Δh (las franjas dependen del área)
-  const fu = s.fu / 100, phiI = s.phiI / 100, phiS = (s.phiS || 100) / 100, phiC = (s.phiC || 100) / 100;
+  const phiI = s.phiI / 100, phiS = (s.phiS || 100) / 100, phiC = (s.phiC || 100) / 100;
   const frC = s.sal === 'cumbrera' ? 1 : s.sal === 'muro' ? 0 : s.fr / 100;
   const geo = (AiEf, AsEf) => {
-    const hi = AiEf / phiI / (r.nInf * s.L * fu);
-    const hs = (1 - frC) * AsEf / phiS / (r.nSup * s.L * fu);
+    const hi = AiEf / phiI / (r.nInf * r.Lu);
+    const hs = (1 - frC) * AsEf / phiS / (r.nSup * r.Lu);
     const Lc = frC * AsEf / phiC / (s.w || 1);
     const zi = s.z0 + hi / 2;
     const zsM = r.hUp - hs / 2, zsC = r.zC;
@@ -68795,6 +68801,7 @@ function calcVentilacion(s) {
   const chk = (nom, ok, txt) => { r.checks.push({ nom, ok, txt }); if (!ok) r.fallas.push(nom); };
   if (r.Qab > 0) {
     chk('Δh positivo', g.dh > 0, `Δh = ${vnN(g.dh, 2)} m`);
+    if (s.modo === 'vanos') chk('Ventanas caben en el tramo entre marcos', s.nv * s.bv <= r.bT + 1e-9, `${s.nv > 1 ? s.nv + ' · ' : ''}b = ${vnN(s.nv * s.bv, 2)} m ≤ tramo = ${vnN(r.bT, 2)} m`);
     chk('Franja inferior cabe en el muro bajo', s.z0 + g.hi <= s.ha + 1e-9, `z₀ + h_inf = ${vnN(s.z0 + g.hi, 2)} m ≤ h alero = ${vnN(s.ha, 2)} m`);
     if (frC < 1) chk('Franjas inferior y superior no se traslapan', s.z0 + g.hi <= r.hUp - g.hs + 1e-9, `z₀ + h_inf = ${vnN(s.z0 + g.hi, 2)} m ≤ ${vnN(r.hUp - g.hs, 2)} m (borde inferior de la franja superior)`);
     if (frC > 0) chk('Cumbrera ventilada cabe en el largo de la nave', g.Lc <= s.L + 1e-9, `L_c = ${vnN(g.Lc, 1)} m ≤ L = ${vnN(s.L, 1)} m`);
@@ -68803,9 +68810,9 @@ function calcVentilacion(s) {
   // capacidad máxima geométrica si no cabe: mitad del muro para cada franja y cumbrera en todo el largo
   if (!r.cumpleGeo || !(g.dh > 0)) {
     const hiM = s.techo === '2a' ? Math.max(0, (s.ha - s.z0) / 2) : Math.max(0, s.ha - s.z0) / 2;
-    const AiMx = hiM * r.nInf * s.L * fu * phiI;
+    const AiMx = hiM * r.nInf * r.Lu * phiI;
     const hsM = Math.max(0, (r.hUp - s.z0) / 2);
-    const AsMxM = frC < 1 ? hsM * r.nSup * s.L * fu * phiS : 0;
+    const AsMxM = frC < 1 ? hsM * r.nSup * r.Lu * phiS : 0;
     const AsMxC = frC > 0 ? s.L * (s.w || 0) * phiC : 0;
     const AsMx = AsMxM + AsMxC;
     const zs = AsMx > 0 ? (AsMxM * (r.hUp - hsM / 2) + AsMxC * r.zC) / AsMx : 0;
@@ -68890,6 +68897,20 @@ function svgVentilacion(s, r, opt) {
 
 
 /* Elevación de un muro lateral con sus franjas de aberturas, y planta de cubierta con la cumbrera ventilada */
+function vnTramos(s, L) {        // tramos iguales entre marcos: n = L/separación redondeado
+  const n = (isFinite(s.sep) && s.sep > 0) ? Math.max(1, Math.round(L / s.sep)) : 1;
+  return { n, b: L / n };
+}
+function vnAberturasMuro(s, L) {  // [x0, x1] de cada abertura del muro
+  const t = vnTramos(s, L), out = [];
+  if (s.modo === 'vanos') {
+    for (let i = 0; i < t.n; i++) for (let j = 0; j < s.nv; j++) { const c = i * t.b + t.b * (j + 0.5) / s.nv, a = Math.min(s.bv, t.b / s.nv); out.push([c - a / 2, c + a / 2]); }
+  } else { const a = L * s.fu / 100; out.push([(L - a) / 2, (L + a) / 2]); }
+  return { n: t.n, b: t.b, out };
+}
+function vnLuTxt(s, r) {         // expresión del largo útil de aberturas por muro
+  return s.modo === 'vanos' ? `L<sub>u</sub> = ${r.nT} tramos · ${s.nv} · b = ${r.nT}·${s.nv}·${vnN(s.bv, 2)} = ${vnN(r.Lu, 2)} m` : `L<sub>u</sub> = L · ${vnN(s.fu, 0)} % = ${vnN(r.Lu, 2)} m`;
+}
 function vnVanos(s, L, frac) {   // tramos [x0, x1] de aberturas a lo largo del muro (por vano entre marcos si hay separación)
   const n = (isFinite(s.sep) && s.sep > 0) ? Math.max(1, Math.round(L / s.sep)) : 1, b = L / n, out = [];
   for (let i = 0; i < n; i++) { const c = (i + 0.5) * b, a = b * Math.min(1, frac); out.push([c - a / 2, c + a / 2]); }
@@ -68897,14 +68918,14 @@ function vnVanos(s, L, frac) {   // tramos [x0, x1] de aberturas a lo largo del 
 }
 function svgVnElevacion(s, r, muro, opt) {
   // muro: 'lat' (ambos iguales), 'bajo' o 'alto' (techo a una agua)
-  const W = 680, H = 230, mL = 50, mR = 70, mT = 30, mB = 46;
+  const W = 680, H = 240, mL = 50, mR = 70, mT = 30, mB = 56;
   const L = s.L, hw = muro === 'alto' ? s.hc : s.ha, g = r.g;
   const sx = (W - mL - mR) / L, sz0 = (H - mT - mB) / Math.max(hw, 1), szR = sx, k = Math.max(1, sz0 / szR);
   const sz = Math.min(sz0, szR * Math.max(1, Math.round(k)));
   const ex = sz / sx;
   const X = x => mL + x * sx, Y = z => H - mB - z * sz;
   const conSup = r.frC < 1 && (muro === 'lat' || muro === 'alto');
-  const v = vnVanos(s, L, s.fu / 100);
+  const v = vnAberturasMuro(s, L);
   let gtx = `<rect x="${X(0)}" y="${Y(hw)}" width="${L * sx}" height="${hw * sz}" fill="#f4f4f4" stroke="#111" stroke-width="1.6"/>`;
   gtx += `<line x1="${X(0) - 15}" y1="${Y(0)}" x2="${X(L) + 15}" y2="${Y(0)}" stroke="#555" stroke-width="1.2"/>`;
   if (v.n > 1) for (let i = 0; i <= v.n; i++) gtx += `<line x1="${X(i * v.b)}" y1="${Y(0)}" x2="${X(i * v.b)}" y2="${Y(hw)}" stroke="#888" stroke-width="1" stroke-dasharray="3 2"/>`;
@@ -68919,7 +68940,17 @@ function svgVnElevacion(s, r, muro, opt) {
   gtx += cota(s.z0, s.z0 + hi, vnN(g.hi, 2), '#0060c1');
   if (conSup) gtx += cota(hw - hs, hw, vnN(g.hs, 2), '#c0392b');
   gtx += `<text x="${X(0) - 6}" y="${Y(hw) + 4}" font-size="10" text-anchor="end">${vnN(hw, 2)}</text>`;
-  gtx += `<text x="${X(L / 2)}" y="${Y(0) + 15}" font-size="11" text-anchor="middle">L = ${vnN(L, 2)} m${v.n > 1 ? ` · ${v.n} vanos de ${vnN(v.b, 2)} m, abertura de ${vnN(v.b * s.fu / 100, 2)} m por vano` : `, abertura continua de ${vnN(L * s.fu / 100, 2)} m`}</text>`;
+  // cota horizontal de la primera abertura y del primer tramo, y rótulo ancho × alto
+  { const [a, b] = v.out[0], yD = Y(0) + 14, col = '#0060c1';
+    const hd = (x1, x2, y, t, c) => `<line x1="${X(x1)}" y1="${y}" x2="${X(x2)}" y2="${y}" stroke="${c}" stroke-width="1"/><line x1="${X(x1)}" y1="${y - 4}" x2="${X(x1)}" y2="${y + 4}" stroke="${c}"/><line x1="${X(x2)}" y1="${y - 4}" x2="${X(x2)}" y2="${y + 4}" stroke="${c}"/><text x="${(X(x1) + X(x2)) / 2}" y="${y - 3}" font-size="10" fill="${c}" text-anchor="middle">${t}</text>`;
+    gtx += hd(a, b, Y(s.z0 + hi) - 6, 'b = ' + vnN(b - a, 2), col);
+    const dentro = (b - a) * sx >= 90, xm = dentro ? (X(a) + X(b)) / 2 : X(a), an = dentro ? 'middle' : 'start';
+    gtx += `<text x="${xm}" y="${dentro ? Y(s.z0 + hi / 2) + 4 : Y(s.z0 + hi) - 20}" font-size="10" font-weight="700" fill="${col}" text-anchor="${an}">${dentro ? '' : 'ventana inferior b × h = '}${vnN(b - a, 2)} × ${vnN(g.hi, 2)}</text>`;
+    if (conSup) gtx += `<text x="${xm}" y="${Y(hw - hs) + 13}" font-size="10" font-weight="700" fill="#c0392b" text-anchor="${an}">${dentro ? '' : 'ventana superior b × h = '}${vnN(b - a, 2)} × ${vnN(g.hs, 2)}</text>`;
+    if (v.n > 1) gtx += hd(0, v.b, yD + 4, 'tramo ' + vnN(v.b, 2), '#555');
+  }
+  const nAb = v.out.length;
+  gtx += `<text x="${X(L / 2)}" y="${Y(0) + 34}" font-size="11" text-anchor="middle">L = ${vnN(L, 2)} m · ${s.modo === 'vanos' ? `${v.n} tramos de ${vnN(v.b, 2)} m, ${nAb} ventanas de ${vnN(s.bv, 2)} × ${vnN(g.hi, 2)} m (ancho × alto)` : `franja continua de ${vnN(L * s.fu / 100, 2)} × ${vnN(g.hi, 2)} m (largo × alto)`}</text>`;
   const tit = muro === 'lat' ? 'Elevación muros laterales (ambos iguales)' : muro === 'bajo' ? 'Elevación muro bajo' : 'Elevación muro alto';
   gtx += `<text x="${mL}" y="16" font-size="12" font-weight="700">${tit}</text>`;
   gtx += `<text x="${W - 4}" y="${H - 8}" font-size="9" fill="#666" text-anchor="end">cotas en m${ex > 1.05 ? ` · escala vertical ×${vnN(ex, 1)}` : ''}</text>`;
@@ -69011,9 +69042,12 @@ function renderVentilacion(container) {
       <div class="field-grid">
         ${sel('vn_sal', 'Salida del aire', [['muro', 'Parte alta de los muros laterales'], ['cumbrera', 'Cumbrera ventilada (o aireador en el punto alto)'], ['ambos', 'Parte alta de los muros + cumbrera']])}
         ${fld('vn_z0', 'z₀ — altura del borde inferior de las aberturas inferiores sobre el piso [m]')}
+        ${sel('vn_modo', 'Disposición de las aberturas en los muros', [['continua', 'Franja continua a lo largo del muro'], ['vanos', 'Ventanas discretas en cada tramo entre marcos']])}
         ${fld('vn_fu', 'Largo de muro disponible para aberturas (descontando pilares, portones, etc.) [% de L]', '100')}
         ${fld('vn_rel', 'Relación entre áreas efectivas A_sup/A_inf [–]', '1')}
-        ${fld('vn_sep', 'Separación entre marcos, para repartir las aberturas por vano (opcional) [m]')}
+        ${fld('vn_sep', 'Separación entre marcos o pilares [m]')}
+        ${fld('vn_bv', 'b — ancho de cada ventana, persiana o celosía [m]')}
+        ${fld('vn_nv', 'Ventanas por tramo entre marcos [–]', '1')}
         ${fldS('vn_phiI', 'Área libre de la persiana o celosía inferior, de su ficha [%]', '100')}
         ${fldS('vn_phiS', 'Área libre de la persiana o celosía superior, de su ficha [%]', '100')}
         ${fld('vn_w', 'w — ancho libre de la garganta de la cumbrera [m]')}
@@ -69058,12 +69092,12 @@ function renderVentilacion(container) {
       Peq: num('vn_Peq'), fuEq: num('vn_fuEq'), Ppr: num('vn_Ppr'), Wil: num('vn_Wil'), color: $('vn_color').value, I: num('vn_I'),
       ais: $('vn_ais').value === 'si', e: num('vn_e'), lam: num('vn_lam'), Te: num('vn_Te'), dT: num('vn_dT'),
       sal: $('vn_sal').value, z0: num('vn_z0'), fu: num('vn_fu'), rel: num('vn_rel'), phiI: num('vn_phiI'), phiS: num('vn_phiS'), w: num('vn_w'), phiC: num('vn_phiC'), fr: num('vn_fr'),
-      U: num('vn_U'), Cv: parseFloat($('vn_Cv').value), qExt: num('vn_qExt'), sep: num('vn_sep'), anexo: $('vn_anexo').checked };
+      U: num('vn_U'), Cv: parseFloat($('vn_Cv').value), qExt: num('vn_qExt'), sep: num('vn_sep'), modo: $('vn_modo').value, bv: num('vn_bv'), nv: num('vn_nv'), anexo: $('vn_anexo').checked };
   }
   const m3h = q => N(q * 3600, 0);
   function recalc() {
     const s = leer();
-    const vis = { vn_e: s.ais, vn_lam: s.ais, vn_phiS: s.sal !== 'cumbrera', vn_w: s.sal !== 'muro', vn_phiC: s.sal !== 'muro', vn_fr: s.sal === 'ambos' };
+    const vis = { vn_fu: s.modo !== 'vanos', vn_bv: s.modo === 'vanos', vn_nv: s.modo === 'vanos', vn_e: s.ais, vn_lam: s.ais, vn_phiS: s.sal !== 'cumbrera', vn_w: s.sal !== 'muro', vn_phiC: s.sal !== 'muro', vn_fr: s.sal === 'ambos' };
     Object.entries(vis).forEach(([k, v]) => { $(k + '_f').style.display = v ? '' : 'none'; });
     const r = calcVentilacion(s);
     window.VN_LAST = { s, r };
@@ -69125,9 +69159,9 @@ function renderVentilacion(container) {
       <tr><td>Área efectiva inferior</td><td>${r.vlim ? 'A<sub>inf</sub> = Q/1,0 m/s (manda la velocidad, DS 594 Art. 35)' : 'A<sub>inf</sub> = A*·√(1 + 1/r²), r = ' + N(s.rel, 2)}</td><td class="num">${N(r.AiEf, 2)} m²</td></tr>
       <tr><td>Área efectiva superior</td><td>${r.vlim ? '1/A<sub>sup</sub>² = 1/A*² − 1/A<sub>inf</sub>²' : 'A<sub>sup</sub> = r·A<sub>inf</sub>'}</td><td class="num">${N(r.AsEf, 2)} m²</td></tr>
       <tr><td><b>Área bruta inferior</b></td><td>A<sub>inf</sub>/área libre (${N(s.phiI, 0)} %)</td><td class="num"><b>${N(r.AiBr, 2)} m²</b></td></tr>
-      <tr><td>Altura de la franja inferior</td><td>área bruta/(2 muros · L · ${N(s.fu, 0)} %)</td><td class="num">${N(g.hi, 2)} m (de ${N(s.z0, 2)} a ${N(s.z0 + g.hi, 2)} m)</td></tr>
+      <tr><td>${s.modo === 'vanos' ? 'Alto de las ventanas inferiores' : 'Altura de la franja inferior'}</td><td>área bruta/(2 muros · L<sub>u</sub>), ${vnLuTxt(s, r)}</td><td class="num">${N(g.hi, 2)} m (de ${N(s.z0, 2)} a ${N(s.z0 + g.hi, 2)} m)</td></tr>
       ${r.frC < 1 ? `<tr><td><b>Área bruta superior en muros</b></td><td>${r.frC > 0 ? N(100 - s.fr, 0) + ' % de A<sub>sup</sub>' : 'A<sub>sup</sub>'}/área libre (${N(s.phiS, 0)} %)</td><td class="num"><b>${N(r.AsMBr, 2)} m²</b></td></tr>
-      <tr><td>Altura de la franja superior</td><td>área bruta/(${r.nSup} muro${r.nSup > 1 ? 's' : ''} · L · ${N(s.fu, 0)} %)</td><td class="num">${N(g.hs, 2)} m (de ${N(r.hUp - g.hs, 2)} a ${N(r.hUp, 2)} m)</td></tr>` : ''}
+      <tr><td>${s.modo === 'vanos' ? 'Alto de las ventanas superiores' : 'Altura de la franja superior'}</td><td>área bruta/(${r.nSup} muro${r.nSup > 1 ? 's' : ''} · L<sub>u</sub>)</td><td class="num">${N(g.hs, 2)} m (de ${N(r.hUp - g.hs, 2)} a ${N(r.hUp, 2)} m)</td></tr>` : ''}
       ${r.frC > 0 ? `<tr><td><b>Área bruta de cumbrera</b></td><td>${r.frC < 1 ? N(s.fr, 0) + ' % de A<sub>sup</sub>' : 'A<sub>sup</sub>'}/área libre (${N(s.phiC, 0)} %)</td><td class="num"><b>${N(r.AsCBr, 2)} m²</b></td></tr>
       <tr><td>Largo de cumbrera ventilada</td><td>L<sub>c</sub> = área bruta/w, w = ${N(s.w, 2)} m</td><td class="num">${N(g.Lc, 1)} m</td></tr>` : ''}</table>
       <p class="note">El área efectiva es el área libre por donde pasa el aire; el área bruta es el vano que hay que dejar en el muro o en la cubierta para la persiana o celosía elegida.${s.sal === 'ambos' ? ' Con salida por muros y cumbrera, z<sub>sup</sub> es el promedio de ambas cotas ponderado por el área.' : ''}</p>`
@@ -69182,7 +69216,7 @@ function renderVentilacion(container) {
       ${row('Equipos [kW] × factor de uso [–]', N(isFinite(s.Peq) ? s.Peq : 0, 1) + ' × ' + N(isFinite(s.fuEq) ? s.fuEq : 1, 2))}${row('Procesos [kW]', N(isFinite(s.Ppr) ? s.Ppr : 0, 1))}${row('Iluminación [W/m²]', N(isFinite(s.Wil) ? s.Wil : 0, 1))}
       ${row('Cubierta: color ; I [W/m²] ; aislación', (s.color === 'clara' ? 'clara' : 'oscura') + ' ; ' + N(s.I, 0) + ' ; ' + (s.ais ? N(s.e, 0) + ' mm, λ = ' + N(s.lam, 3) + ' W/(m·K)' : 'sin aislación'))}
       ${row('T exterior [°C] ; ΔT [°C]', N(s.Te, 1) + ' ; ' + N(s.dT, 1))}
-      ${row('Salida del aire', salN)}${row('z₀ [m] ; largo útil [%] ; A_sup/A_inf [–]', N(s.z0, 2) + ' ; ' + N(s.fu, 0) + ' ; ' + N(s.rel, 2))}
+      ${row('Salida del aire', salN)}${row('z₀ [m] ; A_sup/A_inf [–]', N(s.z0, 2) + ' ; ' + N(s.rel, 2))}${s.modo === 'vanos' ? row('Ventanas por tramo ; ancho b [m] ; separación de marcos [m]', N(s.nv, 0) + ' ; ' + N(s.bv, 2) + ' ; ' + N(s.sep, 2)) : row('Franja continua: largo útil [% de L]', N(s.fu, 0) + (isFinite(s.sep) ? ' ; marcos a ' + N(s.sep, 2) + ' m' : ''))}
       ${row('Área libre inferior ; superior ; cumbrera [%]', N(s.phiI, 0) + ' ; ' + (s.sal !== 'cumbrera' ? N(s.phiS, 0) : '—') + ' ; ' + (s.sal !== 'muro' ? N(s.phiC, 0) + ' (w = ' + N(s.w, 2) + ' m)' : '—'))}</tbody></table>`;
     const fig = `<div style="text-align:center;margin:.4rem 0">${svgVentilacion(s, r, { id: 'vnPrintFig' })}</div>`;
     const vnSub = '<div style="font-size:9.5pt;font-weight:700;color:#1F3864;margin:8px 0 3px">';
@@ -69206,7 +69240,7 @@ function renderVentilacion(container) {
           + (r.frC > 0 ? `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnCubierta(s, r)}</div>` : '') : '');
       const okTot = r.cumpleGeo && !r.fallas.length;
       const concl = `<div style="break-inside:avoid;page-break-inside:avoid"><div class="xlsx-section">7. Conclusión</div>` + p9(okTot
-        ? `La ventilación natural resuelve el caudal de diseño de ${m3h(r.Q)} m³/h (${N(r.ach, 1)} renovaciones por hora).${r.Qab > 0 ? ` Se requieren aberturas inferiores con ${N(r.AiBr, 2)} m² de vano en los muros laterales (franja de ${N(r.g.hi, 2)} m desde ${N(s.z0, 2)} m)${r.frC < 1 ? `, aberturas superiores con ${N(r.AsMBr, 2)} m² (franja de ${N(r.g.hs, 2)} m bajo el alero)` : ''}${r.frC > 0 ? ` y una cumbrera ventilada de ${N(r.g.Lc, 1)} m de largo con garganta de ${N(s.w, 2)} m` : ''}.` : ' Los frentes abiertos bastan.'} Se cumplen el volumen por trabajador y la velocidad máxima de 1 m/s del DS 594.`
+        ? `La ventilación natural resuelve el caudal de diseño de ${m3h(r.Q)} m³/h (${N(r.ach, 1)} renovaciones por hora).${r.Qab > 0 ? ` Se requieren aberturas inferiores con ${N(r.AiBr, 2)} m² de vano en los muros laterales (${s.modo === 'vanos' ? `${r.nT * s.nv} ventanas por muro de ${N(s.bv, 2)} × ${N(r.g.hi, 2)} m, ${s.nv > 1 ? s.nv : 'una'} por tramo entre marcos,` : `franja continua de ${N(r.Lu, 2)} × ${N(r.g.hi, 2)} m`} desde ${N(s.z0, 2)} m)${r.frC < 1 ? `, aberturas superiores con ${N(r.AsMBr, 2)} m² (${s.modo === 'vanos' ? `ventanas de ${N(s.bv, 2)} × ${N(r.g.hs, 2)} m` : `franja continua de ${N(r.Lu, 2)} × ${N(r.g.hs, 2)} m`} bajo el alero)` : ''}${r.frC > 0 ? ` y una cumbrera ventilada de ${N(r.g.Lc, 1)} m de largo con garganta de ${N(s.w, 2)} m` : ''}.` : ' Los frentes abiertos bastan.'} Se cumplen el volumen por trabajador y la velocidad máxima de 1 m/s del DS 594.`
         : `Las aberturas necesarias no caben en la nave con los datos adoptados. La capacidad natural máxima es de ${m3h(r.Qmax)} m³/h y se requiere extracción mecánica de ${m3h(r.Qmec)} m³/h${isFinite(r.nExt) ? ` (${r.nExt} extractores)` : ''}, o bien modificar las aberturas según lo indicado en las verificaciones.`) + '</div>';
       res = intro + `<div class="xlsx-section">3. Cargas térmicas</div><table class="xlsx-table"><tbody>${hd}
         ${t3('Área de planta [m²]', 'L·B', N(r.Aplanta, 1))}
@@ -69241,9 +69275,9 @@ function renderVentilacion(container) {
           + t3('Área efectiva inferior A<sub>inf</sub> [m²]', r.vlim ? 'Q/1,0 m/s (manda la velocidad, DS 594 Art. 35)' : 'A*·√(1 + 1/r²), r = ' + N(s.rel, 2), N(r.AiEf, 2))
           + t3('Área efectiva superior A<sub>sup</sub> [m²]', r.vlim ? '1/A<sub>sup</sub>² = 1/A*² − 1/A<sub>inf</sub>²' : 'r·A<sub>inf</sub>', N(r.AsEf, 2))
           + t3('<b>Área bruta inferior [m²]</b>', 'A<sub>inf</sub>/área libre (' + N(s.phiI, 0) + ' %)', '<b>' + N(r.AiBr, 2) + '</b>')
-          + t3('Franja inferior [m]', 'área bruta/(2 muros · L · ' + N(s.fu, 0) + ' %)', N(g.hi, 2) + ' (de ' + N(s.z0, 2) + ' a ' + N(s.z0 + g.hi, 2) + ' m)')
+          + t3(s.modo === 'vanos' ? 'Alto de las ventanas inferiores [m]' : 'Franja inferior [m]', 'área bruta/(2 muros · L<sub>u</sub>), ' + vnLuTxt(s, r), N(g.hi, 2) + ' (de ' + N(s.z0, 2) + ' a ' + N(s.z0 + g.hi, 2) + ' m)')
           + (r.frC < 1 ? t3('<b>Área bruta superior en muros [m²]</b>', (r.frC > 0 ? N(100 - s.fr, 0) + ' % de A<sub>sup</sub>' : 'A<sub>sup</sub>') + '/área libre (' + N(s.phiS, 0) + ' %)', '<b>' + N(r.AsMBr, 2) + '</b>')
-            + t3('Franja superior [m]', 'área bruta/(' + r.nSup + ' muro' + (r.nSup > 1 ? 's' : '') + ' · L · ' + N(s.fu, 0) + ' %)', N(g.hs, 2) + ' (de ' + N(r.hUp - g.hs, 2) + ' a ' + N(r.hUp, 2) + ' m)') : '')
+            + t3(s.modo === 'vanos' ? 'Alto de las ventanas superiores [m]' : 'Franja superior [m]', 'área bruta/(' + r.nSup + ' muro' + (r.nSup > 1 ? 's' : '') + ' · L<sub>u</sub>)', N(g.hs, 2) + ' (de ' + N(r.hUp - g.hs, 2) + ' a ' + N(r.hUp, 2) + ' m)') : '')
           + (r.frC > 0 ? t3('<b>Área bruta de cumbrera [m²]</b>', (r.frC < 1 ? N(s.fr, 0) + ' % de A<sub>sup</sub>' : 'A<sub>sup</sub>') + '/área libre (' + N(s.phiC, 0) + ' %)', '<b>' + N(r.AsCBr, 2) + '</b>')
             + t3('Largo de cumbrera ventilada L<sub>c</sub> [m]', 'área bruta/w, w = ' + N(s.w, 2) + ' m', N(g.Lc, 1)) : '')
           : t3('Aberturas', 'los frentes abiertos dan el caudal', '—')}</tbody></table>
@@ -69275,7 +69309,8 @@ window.REDISENO_DIAG['ventilacion'] = function () {
   if (!r.ok) return out;
   (r.checks || []).filter(c => !c.ok).forEach(c => {
     let p = '';
-    if (/inferior cabe|traslapan/.test(c.nom)) p = s.sal === 'muro' ? 'Sacar parte de la salida por la cumbrera (opción «muros + cumbrera» o «cumbrera»), bajar z₀, usar persianas con mayor % de área libre según ficha, o aumentar ΔT si el proceso lo admite.' : 'Bajar z₀, usar persianas inferiores con mayor % de área libre según ficha, aumentar el largo útil de muro o aumentar ΔT si el proceso lo admite.';
+    if (/inferior cabe|traslapan/.test(c.nom)) p = s.sal === 'muro' ? 'Sacar parte de la salida por la cumbrera (opción «muros + cumbrera» o «cumbrera»), bajar z₀, usar persianas con mayor % de área libre según ficha, o aumentar ΔT si el proceso lo admite.' : 'Bajar z₀, usar persianas inferiores con mayor % de área libre según ficha, aumentar el largo útil de muro (o el ancho b / n.º de ventanas por tramo) o aumentar ΔT si el proceso lo admite.';
+    else if (/Ventanas caben/.test(c.nom)) p = `Reducir el ancho b o el número de ventanas por tramo (n · b ≤ ${vnN(r.bT, 2)} m), o pasar a franja continua.`;
     else if (/Cumbrera/.test(c.nom)) p = `Aumentar el ancho de garganta w (L_c debe ser ≤ ${vnN(s.L, 1)} m), usar un aireador con más % de área libre según ficha, o repartir la salida con la parte alta de los muros.`;
     else p = 'Revisar la geometría ingresada.';
     out.push({ el: 'Aberturas', falla: `${c.nom}: ${c.txt.replace(/<[^>]+>/g, '')}.`, falta: p + (r.Qmec > 0 ? ` Si no es factible, extracción mecánica de ${vnN(r.Qmec * 3600, 0)} m³/h (§10).` : '') });
