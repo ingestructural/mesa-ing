@@ -3329,6 +3329,9 @@ const TOOLS = [
     desc:'Cargas de diseño de puentes de un tramo (losa sobre vigas de acero, HA o pretensadas; losa maciza; pasarela): DC y DW, HL-93 con camión HS20-44 + 20 % (MC 3.1000), impacto, factores de distribución con regla de la palanca, sección rígida y esviaje, franja equivalente, peatonal, frenado, centrífuga, viento, temperatura, sismo por coeficiente sísmico del MC y combinaciones LRFD, con memoria de cálculo.',
     tag:'MC Vol. 3 · AASHTO LRFD', calc:'cargasPuentes' },
 
+  { id:'ventilacion', cat:'Ventilación', name:'Ventilación Natural de Naves y Galpones', file:null,
+    desc:'Galpón a una o dos aguas, cerrado o de dos muros con techo: calor interior (personas, equipos, procesos, iluminación y sol sobre la cubierta), caudal de diseño con el mínimo del DS 594, y superficie de aberturas inferiores, superiores y de cumbrera por efecto chimenea en calma. Verifica velocidad ≤ 1 m/s, volumen por trabajador, referencia TGBH, viento y, si no alcanza, el caudal de extracción mecánica.',
+    tag:'ASHRAE Fundamentals 2025 · CIBSE AM10 · DS 594', calc:'ventilacion' },
   { id:'empuje-ventilador', cat:'Cargas', name:'Empuje Axial de Ventilador (fuerza del rotor sobre el eje)', file:'Empuje_Axial_Ventilador.xlsx',
     desc:'Ventilador axial usado, sin curva ni fabricante: empuje aerodinámico que la hélice transmite al eje con diámetro y RPM, F = C_T·ρ·n²·D⁴, con escenarios de C_T y su fuente, y cotas físicas con potencia de placa, velocidad o presión medidas. Resultado en tf, kgf y kN para apoyos y fundación.',
     tag:'Teoría de cantidad de movimiento · ISO 13350', calc:'empujeVentilador' },
@@ -3350,7 +3353,7 @@ const TOOLS = [
     desc:'Acceso rápido a las normas y reglamentos más usados en estructuras, arquitectura, hidráulica y mecánica (NCh, OGUC, RIDAA, ACI, AISC, ASCE, AWWA, API, ASME, NFPA, Eurocódigos), con enlaces a la fuente oficial, búsqueda, favoritas y enlace a su propia copia de cada norma.',
     tag:'NCh · OGUC · ACI · AISC · AWWA · ASME', calc:'bibliotecaNormas' },
 ];
-const CATS = ['Documentos','Acero','Conexiones','Hormigón armado','Geotecnia y fundaciones','Madera','Cargas','Hidráulica y pavimentación','Estudios contra el fuego','Protección contra caídas'];
+const CATS = ['Documentos','Acero','Conexiones','Hormigón armado','Geotecnia y fundaciones','Madera','Cargas','Hidráulica y pavimentación','Ventilación','Estudios contra el fuego','Protección contra caídas'];
 
 /* =========================================================================
    CATÁLOGOS (extraídos de las planillas .xlsx subidas por el usuario)
@@ -54745,9 +54748,9 @@ function renderMemoriaSimple(container) {
    Todo se transcribe de las planillas: nada se supone.
    ========================================================================= */
 const MCO_LS = 'mesaMemConsol.v1';
-const MCO_ORDEN = ['Cargas', 'Acero', 'Madera', 'Hormigón armado', 'Conexiones', 'Geotecnia y fundaciones', 'Hidráulica y pavimentación', 'Estudios contra el fuego', 'Protección contra caídas'];
+const MCO_ORDEN = ['Cargas', 'Acero', 'Madera', 'Hormigón armado', 'Conexiones', 'Geotecnia y fundaciones', 'Hidráulica y pavimentación', 'Ventilación', 'Estudios contra el fuego', 'Protección contra caídas'];
 const MCO_CAPS = {'Cargas':'CARGAS Y SOLICITACIONES', 'Acero':'ELEMENTOS DE ACERO', 'Madera':'ELEMENTOS DE MADERA', 'Hormigón armado':'ELEMENTOS DE HORMIGÓN ARMADO', 'Conexiones':'CONEXIONES',
-  'Geotecnia y fundaciones':'GEOTECNIA Y FUNDACIONES', 'Hidráulica y pavimentación':'HIDRÁULICA Y PAVIMENTACIÓN', 'Estudios contra el fuego':'ESTUDIOS CONTRA EL FUEGO', 'Protección contra caídas':'PROTECCIÓN CONTRA CAÍDAS'};
+  'Geotecnia y fundaciones':'GEOTECNIA Y FUNDACIONES', 'Hidráulica y pavimentación':'HIDRÁULICA Y PAVIMENTACIÓN', 'Ventilación':'VENTILACIÓN', 'Estudios contra el fuego':'ESTUDIOS CONTRA EL FUEGO', 'Protección contra caídas':'PROTECCIÓN CONTRA CAÍDAS'};
 function mcoDef() { return {v:1, sub1:'', sub2:'', intro:null, desc:'', concl:null, alc:null, normExtra:'', anexos:null, items:[], img:null}; }
 function mcoLoad() { const s = mcmLsLeer(MCO_LS), o = Object.assign(mcoDef(), s && typeof s === 'object' ? s : {}); if (!Array.isArray(o.items)) o.items = []; return o; }
 const mcoGuardar = K => mcmLsGuardar(MCO_LS, K, 'La memoria consolidada es grande para el autoguardado (imagen de portada): quítela o use una más liviana.');
@@ -68639,7 +68642,480 @@ window.REDISENO_DIAG['fuerzas-correa'] = function () {
   return out;
 };
 
-const CALC_RENDERERS = { fuerzasCorrea: renderFuerzasCorrea, impactoCaida: renderImpactoCaida, empujeVentilador: renderEmpujeVentilador, soCalzado: renderSoCalzado, arriostramientos: renderArriostramientos, informes: renderInformes, murosTrafo: renderMurosTrafo, memorias: renderMemorias, eett: renderEETT, vigaFundTorsion: renderVigaFundTorsion, costaneras: renderCostaneras, perfilesH: renderPerfilesH, flexionAtiesadores: renderFlexionAtiesadores,
+/* =========================================================================
+   VENTILACIÓN NATURAL DE NAVES Y GALPONES (efecto chimenea, sin viento)
+   Balance de calor sensible + aberturas inferiores / superiores / cumbrera.
+   Fuentes:
+   - ASHRAE Handbook Fundamentals 2025, cap. 16 (efecto chimenea con Cd = 0,65;
+     viento Q = Cv·A·U, Cv 0,5–0,6 perpendicular, 0,25–0,35 diagonal; plano
+     neutro a media altura de una abertura única), cap. 18 (temperatura
+     sol-aire: α/ho = 0,15 clara / 0,30 oscura [h·ft²·°F/Btu]; εΔR/ho = 7 °F
+     horizontal), cap. 1 (presión atmosférica según altitud).
+   - CIBSE AM10 2ª ed. (2026) y BS 5925:1991: aberturas en serie
+     1/A*² = 1/A_inf² + 1/A_sup².
+   - ISO 6946:2017: Rsi = 0,17 m²K/W (flujo descendente), Rse = 0,04 m²K/W.
+   - DS 594 MINSAL: Art. 33 (captar contaminantes en su origen), Art. 34
+     (10 m³ por trabajador; 20 m³/h·persona o 6 cambios/h con renovación
+     mecánica), Art. 35 (aire de reposición; v ≤ 1 m/s en zona ocupada),
+     Art. 96 (límites TGBH y categorías de carga de trabajo en kcal/h).
+   Unidades internas: m, s, K, W, m³/s.
+   ========================================================================= */
+const VN_G = 9.80665, VN_CP = 1006, VN_RA = 287.055;
+const VN_CD = 0.65;                 // ASHRAE F2025 cap. 16
+const VN_RSI = 0.17, VN_RSE = 0.04; // ISO 6946:2017, flujo descendente
+const VN_IHO = 0.17611;             // 1 h·ft²·°F/Btu = 0,17611 m²·K/W
+const VN_ALFA = { clara: 0.15 * VN_IHO, oscura: 0.30 * VN_IHO };   // α/ho [m²K/W]
+const VN_ERH = 7 / 1.8;             // εΔR/ho = 7 °F → 3,89 K (superficie horizontal)
+const VN_CLASE = {                  // DS 594 Art. 96 (M en kcal/h)
+  liviana:  { nom: 'Liviana (M < 375 kcal/h)', M: 375, tgbh: 30.0 },
+  moderada: { nom: 'Moderada (375 ≤ M ≤ 450 kcal/h)', M: 450, tgbh: 26.7 },
+  pesada:   { nom: 'Pesada (M > 450 kcal/h)', M: NaN, tgbh: 25.0 }
+};
+const VN_KCALH_W = 1.163;           // 1 kcal/h = 1,163 W
+
+function vnN(v, d) { return (typeof v === 'number' && isFinite(v)) ? v.toLocaleString('es-CL', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—'; }
+
+/* Caudal por efecto chimenea de aberturas en serie, m³/s */
+function vnQchim(Aef, dh, Ti, Te) { return (Aef > 0 && dh > 0 && Ti > Te) ? VN_CD * Aef * Math.sqrt(2 * VN_G * dh * (Ti - Te) / (Ti + 273.15)) : 0; }
+/* Abertura vertical única grande (frontis abierto), plano neutro a media altura: Q = Cd/3·W·H·√(g·H·ΔT/Ti) */
+function vnQfrontis(W, H, Ti, Te) { return (W > 0 && H > 0 && Ti > Te) ? VN_CD / 3 * W * H * Math.sqrt(VN_G * H * (Ti - Te) / (Ti + 273.15)) : 0; }
+
+function calcVentilacion(s) {
+  const r = { falta: [], invalido: [], fallas: [], avisos: [] };
+  const req = (k, nom, cond) => { if (!isFinite(s[k])) r.falta.push(nom); else if (cond && !cond(s[k])) r.invalido.push(nom + ' fuera de rango'); };
+  req('L', 'L', v => v > 0); req('B', 'B', v => v > 0); req('ha', 'h alero', v => v > 0); req('hc', 'h cumbrera', v => v > 0);
+  req('N', 'N° de trabajadores', v => v >= 0); req('Te', 'T exterior', v => v > -30 && v < 50); req('dT', 'ΔT', v => v > 0 && v <= 20);
+  req('z0', 'altura del antepecho z₀', v => v >= 0); req('alt', 'altitud', v => v >= 0 && v < 5000);
+  req('M', 'M por persona', v => v > 0); req('I', 'irradiancia I', v => v >= 0);
+  req('fu', '% de largo útil de muro', v => v > 0 && v <= 100); req('phiI', '% área libre inferior', v => v > 0 && v <= 100);
+  req('rel', 'relación A_sup/A_inf', v => v > 0);
+  if (s.sal !== 'muro') { req('w', 'ancho de garganta de cumbrera', v => v > 0); req('phiC', '% área libre cumbrera', v => v > 0 && v <= 100); }
+  if (s.sal !== 'cumbrera') req('phiS', '% área libre superior', v => v > 0 && v <= 100);
+  if (s.sal === 'ambos') req('fr', '% de salida por cumbrera', v => v > 0 && v < 100);
+  if (s.ais) { req('e', 'espesor de aislación', v => v > 0); req('lam', 'λ de la aislación', v => v > 0); }
+  if (isFinite(s.ha) && isFinite(s.hc) && s.hc < s.ha) r.invalido.push('h cumbrera menor que h alero');
+  r.ok = !r.falta.length && !r.invalido.length;
+  if (!r.ok) return r;
+
+  const Ti = s.Te + s.dT; r.Ti = Ti;
+  // geometría
+  const f = s.hc - s.ha;                                           // flecha del techo
+  r.Aplanta = s.L * s.B;
+  r.V = s.L * (s.B * s.ha + (s.techo === '2a' ? s.B * f / 2 : s.B * f / 2));
+  r.Atecho = s.techo === '2a' ? s.L * 2 * Math.hypot(s.B / 2, f) : s.L * Math.hypot(s.B, f);
+  r.nInf = 2;                                                      // aberturas inferiores en ambos muros largos
+  r.nSup = s.techo === '2a' ? 2 : 1;                               // 1 agua: solo el muro alto
+  r.hUp = s.techo === '2a' ? s.ha : s.hc;                          // borde superior del muro con salida
+  r.zC = s.hc;                                                     // cota de la cumbrera / aireador alto
+  // aire
+  r.p = 101325 * Math.pow(1 - 2.25577e-5 * s.alt, 5.2559);         // ASHRAE F cap. 1, ec. 3
+  r.rho = r.p / (VN_RA * (s.Te + 273.15));
+  // cargas [W]
+  r.Hp = s.N * s.M * VN_KCALH_W;
+  r.He = (isFinite(s.Peq) ? s.Peq : 0) * 1000 * (isFinite(s.fuEq) ? s.fuEq : 1);
+  r.Hpr = (isFinite(s.Ppr) ? s.Ppr : 0) * 1000;
+  r.Hil = (isFinite(s.Wil) ? s.Wil : 0) * r.Aplanta;
+  r.Rt = VN_RSI + VN_RSE + (s.ais ? (s.e / 1000) / s.lam : 0);
+  r.U = 1 / r.Rt;
+  r.aho = VN_ALFA[s.color];
+  r.Tsol = s.Te + r.aho * s.I - VN_ERH;
+  r.Ht = Math.max(0, r.U * r.Atecho * (r.Tsol - Ti));
+  r.H = r.Hp + r.He + r.Hpr + r.Hil + r.Ht;
+  // caudales [m³/s]
+  r.Qcal = r.H / (r.rho * VN_CP * s.dT);
+  r.Qper = s.N * 20 / 3600;                                        // DS 594 Art. 34
+  r.Q = Math.max(r.Qcal, r.Qper);
+  r.manda = r.Qcal >= r.Qper ? 'calor' : 'personas';
+  r.ach = r.Q * 3600 / r.V;
+  r.Vtrab = s.N > 0 ? r.V / s.N : Infinity;
+  // frontis abiertos (edificio de dos muros)
+  r.Qfr = s.tipo === 'dosmuros' ? 2 * vnQfrontis(s.B, s.ha, Ti, s.Te) : 0;
+  if (r.Qfr > 0) r.avisos.push('Frentes abiertos: el cálculo supone que el aire de la nave queda mezclado. En una nave larga, el aire que entra por los frentes no alcanza a renovar la zona central, así que conviene repartir aberturas en los muros laterales aunque los frentes basten.');
+  r.Qab = Math.max(0, r.Q - r.Qfr);                                // lo que deben dar las aberturas de muro / cumbrera
+  // aberturas: iteración en Δh (las franjas dependen del área)
+  const fu = s.fu / 100, phiI = s.phiI / 100, phiS = (s.phiS || 100) / 100, phiC = (s.phiC || 100) / 100;
+  const frC = s.sal === 'cumbrera' ? 1 : s.sal === 'muro' ? 0 : s.fr / 100;
+  const geo = (AiEf, AsEf) => {
+    const hi = AiEf / phiI / (r.nInf * s.L * fu);
+    const hs = (1 - frC) * AsEf / phiS / (r.nSup * s.L * fu);
+    const Lc = frC * AsEf / phiC / (s.w || 1);
+    const zi = s.z0 + hi / 2;
+    const zsM = r.hUp - hs / 2, zsC = r.zC;
+    const zs = frC * zsC + (1 - frC) * zsM;
+    return { hi, hs, Lc, zi, zs, dh: zs - zi };
+  };
+  let g = geo(0, 0), AiEf = 0, AsEf = 0, Aes = 0, vlim = false;
+  r.vmax = 1.0;                                                    // DS 594 Art. 35
+  for (let k = 0; k < 60 && r.Qab > 0; k++) {
+    if (!(g.dh > 0)) break;
+    Aes = r.Qab / (VN_CD * Math.sqrt(2 * VN_G * g.dh * s.dT / (Ti + 273.15)));
+    AiEf = Aes * Math.sqrt(1 + 1 / (s.rel * s.rel));
+    AsEf = s.rel * AiEf;
+    const AiV = r.Q / r.vmax;                                      // velocidad en aberturas inferiores ≤ 1 m/s
+    vlim = AiEf < AiV && AiV > Aes;
+    if (vlim) { AiEf = AiV; AsEf = 1 / Math.sqrt(1 / (Aes * Aes) - 1 / (AiEf * AiEf)); }
+    const g2 = geo(AiEf, AsEf);
+    if (Math.abs(g2.dh - g.dh) < 1e-6) { g = g2; break; }
+    g = g2;
+  }
+  Object.assign(r, { Aes, AiEf, AsEf, vlim, frC, g });
+  r.AiBr = AiEf / phiI; r.AsMBr = (1 - frC) * AsEf / phiS; r.AsCBr = frC * AsEf / phiC;
+  r.vi = AiEf > 0 ? r.Q / AiEf : 0;
+  // verificaciones geométricas
+  r.checks = [];
+  const chk = (nom, ok, txt) => { r.checks.push({ nom, ok, txt }); if (!ok) r.fallas.push(nom); };
+  if (r.Qab > 0) {
+    chk('Δh positivo', g.dh > 0, `Δh = ${vnN(g.dh, 2)} m`);
+    chk('Franja inferior cabe en el muro bajo', s.z0 + g.hi <= s.ha + 1e-9, `z₀ + h_inf = ${vnN(s.z0 + g.hi, 2)} m ≤ h alero = ${vnN(s.ha, 2)} m`);
+    if (frC < 1) chk('Franjas inferior y superior no se traslapan', s.z0 + g.hi <= r.hUp - g.hs + 1e-9, `z₀ + h_inf = ${vnN(s.z0 + g.hi, 2)} m ≤ ${vnN(r.hUp - g.hs, 2)} m (borde inferior de la franja superior)`);
+    if (frC > 0) chk('Cumbrera ventilada cabe en el largo de la nave', g.Lc <= s.L + 1e-9, `L_c = ${vnN(g.Lc, 1)} m ≤ L = ${vnN(s.L, 1)} m`);
+  }
+  r.cumpleGeo = !r.fallas.length;
+  // capacidad máxima geométrica si no cabe: mitad del muro para cada franja y cumbrera en todo el largo
+  if (!r.cumpleGeo || !(g.dh > 0)) {
+    const hiM = s.techo === '2a' ? Math.max(0, (s.ha - s.z0) / 2) : Math.max(0, s.ha - s.z0) / 2;
+    const AiMx = hiM * r.nInf * s.L * fu * phiI;
+    const hsM = Math.max(0, (r.hUp - s.z0) / 2);
+    const AsMxM = frC < 1 ? hsM * r.nSup * s.L * fu * phiS : 0;
+    const AsMxC = frC > 0 ? s.L * (s.w || 0) * phiC : 0;
+    const AsMx = AsMxM + AsMxC;
+    const zs = AsMx > 0 ? (AsMxM * (r.hUp - hsM / 2) + AsMxC * r.zC) / AsMx : 0;
+    const dh = zs - (s.z0 + hiM / 2);
+    const Am = (AiMx > 0 && AsMx > 0) ? 1 / Math.sqrt(1 / (AiMx * AiMx) + 1 / (AsMx * AsMx)) : 0;
+    r.Qmax = r.Qfr + vnQchim(Am, dh, Ti, s.Te);
+    r.Qmec = Math.max(0, r.Q - r.Qmax);
+    r.maxTxt = `franja inferior de ${vnN(hiM, 2)} m, ${frC < 1 ? `franja superior de ${vnN(hsM, 2)} m` : ''}${frC > 0 && frC < 1 ? ' y ' : ''}${frC > 0 ? `cumbrera de ${vnN(s.w, 2)} m en ${vnN(s.L, 1)} m` : ''}`;
+  } else { r.Qmax = NaN; r.Qmec = 0; }
+  // mecánica (DS 594 Art. 34: con renovación mecánica, el mayor entre 20 m³/h·persona y 6 cambios/h)
+  r.Qmec6 = 6 * r.V / 3600;
+  if (r.Qmec > 0) {
+    r.QmecDis = Math.max(r.Qmec, 0);
+    if (isFinite(s.qExt) && s.qExt > 0) r.nExt = Math.ceil(r.QmecDis * 3600 / s.qExt);
+    r.AreposMin = r.Q / r.vmax;
+  }
+  // viento (verificación informativa, ASHRAE cap. 16 ec. 37: Q = Cv·A·U)
+  if (isFinite(s.U) && s.U > 0) { r.Qv = s.Cv * (r.AiEf > 0 ? r.AiEf : NaN) * s.U; }
+  // avisos
+  r.clase = VN_CLASE[s.clase];
+  if (Ti > r.clase.tgbh) r.avisos.push(`T interior ${vnN(Ti, 1)} °C sobre el límite TGBH de trabajo continuo con carga ${r.clase.nom.split(' (')[0].toLowerCase()} (${vnN(r.clase.tgbh, 1)} °C). El TGBH real (DS 594 Art. 96) depende de la humedad y del calor radiante: medir en terreno.`);
+  if (s.N > 0 && r.Vtrab < 10) r.fallas.push('Volumen por trabajador');
+  if (s.cont) r.avisos.push('Hay contaminantes del proceso: el DS 594 Art. 33 exige captarlos en su origen con extracción localizada. La ventilación general no reemplaza esa captación.');
+  return r;
+}
+
+/* Caso de control: 2 aguas cerrado, L = 40 m, B = 20 m, h alero 6 m, h cumbrera 8 m, z0 = 0,5 m, Te = 30 °C, ΔT = 5 °C,
+   N = 0, sin otras cargas que 50 kW de proceso, techo con I = 0 (sin sol), altitud 0, salida solo por cumbrera w = 1 m,
+   relación 1, 100 % libre, 100 % largo útil. */
+const VN_VER = { tipo: 'cerrado', techo: '2a', L: 40, B: 20, ha: 6, hc: 8, z0: 0.5, alt: 0, N: 0, clase: 'liviana', M: 375, Peq: 0, fuEq: 1, Ppr: 50, Wil: 0,
+  color: 'clara', I: 0, ais: false, e: NaN, lam: NaN, Te: 30, dT: 5, fu: 100, phiI: 100, phiS: 100, phiC: 100, rel: 1, sal: 'cumbrera', w: 1, fr: NaN, U: NaN, Cv: 0.5, qExt: NaN, cont: false };
+
+function svgVentilacion(s, r, opt) {
+  const W = 580, Hs = 360, m = 46, mL = 96, mR = 70, mB = 64;
+  const ok = r && r.ok && isFinite(s.B) && isFinite(s.ha) && isFinite(s.hc);
+  const B = ok ? s.B : 20, ha = ok ? s.ha : 6, hc = ok ? Math.max(s.hc, s.ha) : 8;
+  const sc = Math.min((W - mL - mR) / B, (Hs - m - mB) / hc);
+  const X = x => mL + x * sc, Y = z => Hs - mB - z * sc;
+  const dos = s.techo !== '1a';
+  const hiz = dos ? ha : ha, hde = dos ? ha : hc;
+  let g = '';
+  g += `<line x1="${X(-1)}" y1="${Y(0)}" x2="${X(B + 1)}" y2="${Y(0)}" stroke="#555" stroke-width="1.2"/>`;
+  g += `<line x1="${X(0)}" y1="${Y(0)}" x2="${X(0)}" y2="${Y(hiz)}" stroke="#111" stroke-width="2.4"/>`;
+  g += `<line x1="${X(B)}" y1="${Y(0)}" x2="${X(B)}" y2="${Y(hde)}" stroke="#111" stroke-width="2.4"/>`;
+  g += dos ? `<polyline points="${X(0)},${Y(ha)} ${X(B / 2)},${Y(hc)} ${X(B)},${Y(ha)}" fill="none" stroke="#111" stroke-width="2.4"/>`
+           : `<line x1="${X(0)}" y1="${Y(ha)}" x2="${X(B)}" y2="${Y(hc)}" stroke="#111" stroke-width="2.4"/>`;
+  const gg = r && r.g, z0 = isFinite(s.z0) ? s.z0 : 0;
+  const fr = (x, z1, z2, col) => `<rect x="${x - 4}" y="${Y(z2)}" width="8" height="${Math.max(2, Y(z1) - Y(z2))}" fill="${col}" stroke="none"/>`;
+  const flecha = (x1, y1, x2, y2, col) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="2" marker-end="url(#vnA_${col.slice(1)})"/>`;
+  if (ok && gg && r.Qab > 0) {
+    const hi = Math.min(gg.hi, ha), hs = Math.min(gg.hs, hde);
+    g += fr(X(0), z0, z0 + hi, '#0060c1') + fr(X(B), z0, z0 + hi, '#0060c1');
+    g += flecha(X(-1.5) - 10, Y(z0 + hi / 2), X(0) - 6, Y(z0 + hi / 2), '#0060c1') + flecha(X(B + 1.5) + 10, Y(z0 + hi / 2), X(B) + 6, Y(z0 + hi / 2), '#0060c1');
+    if (r.frC < 1) {
+      if (dos) g += fr(X(0), ha - hs, ha, '#c0392b');
+      g += fr(X(B), hde - hs, hde, '#c0392b');
+      if (dos) g += flecha(X(0) - 6, Y(ha - hs / 2), X(-1.5) - 10, Y(ha - hs / 2), '#c0392b');
+      g += flecha(X(B) + 6, Y(hde - hs / 2), X(B + 1.5) + 10, Y(hde - hs / 2), '#c0392b');
+    }
+    if (r.frC > 0) {
+      const xc = dos ? B / 2 : B;
+      g += `<rect x="${X(xc) - 10}" y="${Y(hc) - 9}" width="20" height="9" fill="#c0392b"/>`;
+      g += flecha(X(xc), Y(hc) - 10, X(xc), Y(hc) - 34, '#c0392b');
+    }
+    // Δh
+    const xd = X(B * 0.72);
+    g += `<line x1="${xd}" y1="${Y(gg.zi)}" x2="${xd}" y2="${Y(gg.zs)}" stroke="#15803d" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+    g += `<text x="${xd + 5}" y="${(Y(gg.zi) + Y(gg.zs)) / 2}" font-size="12" fill="#15803d">Δh = ${vnN(gg.dh, 2)} m</text>`;
+    g += `<text x="${X(0) + 8}" y="${Y(z0 + hi / 2) + 4}" font-size="11" fill="#0060c1">A_inf (h = ${vnN(gg.hi, 2)} m)</text>`;
+    if (r.frC < 1) g += `<text x="${X(B) - 8}" y="${Y(hde - hs / 2) + (dos ? 4 : 20)}" font-size="11" fill="#c0392b" text-anchor="end">A_sup (h = ${vnN(gg.hs, 2)} m)</text>`;
+    if (r.frC > 0) g += `<text x="${X(dos ? B / 2 : B) + (dos ? 14 : -14)}" y="${Y(hc) - 20}" font-size="11" fill="#c0392b" text-anchor="${dos ? 'start' : 'end'}">cumbrera L_c = ${vnN(gg.Lc, 1)} m</text>`;
+  }
+  // cotas
+  g += `<text x="${X(0) - 8}" y="${Y(ha / 2)}" font-size="11" text-anchor="end">h alero ${ok ? vnN(s.ha, 2) : ''}</text>`;
+  g += `<text x="${X(B / 2)}" y="${Y(0) + 16}" font-size="11" text-anchor="middle">B = ${ok ? vnN(s.B, 2) : ''} m</text>`;
+  g += `<text x="${X(dos ? B / 2 : B)}" y="${Y(hc) - (r && r.frC > 0 ? 40 : 8)}" font-size="11" text-anchor="middle">h cumbrera ${ok ? vnN(s.hc, 2) : ''}</text>`;
+  if (s.tipo === 'dosmuros') g += `<text x="${X(B / 2)}" y="${Y(ha * 0.45)}" font-size="11" text-anchor="middle" fill="#555">frentes abiertos</text>`;
+  const mk = c => `<marker id="vnA_${c}" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#${c}"/></marker>`;
+  return `<svg id="${(opt && opt.id) || 'vn_esq'}" viewBox="0 0 ${W} ${Hs}" width="100%" style="max-width:${W}px;font-family:'IBM Plex Sans',sans-serif"><defs>${mk('0060c1')}${mk('c0392b')}</defs>${g}
+    <text x="${W - 8}" y="${Hs - 22}" font-size="11" fill="#0060c1" text-anchor="end">▮ entrada de aire (aberturas inferiores)</text><text x="${W - 8}" y="${Hs - 7}" font-size="11" fill="#c0392b" text-anchor="end">▮ salida de aire (superiores / cumbrera)</text></svg>`;
+}
+
+function renderVentilacion(container) {
+  const N = vnN;
+  const fld = (id, lab, val, extra) => `<div class="field" id="${id}_f"><label>${lab}</label><input type="text" inputmode="decimal" id="${id}" value="${val == null ? '' : val}" ${extra || ''}></div>`;
+  const sel = (id, lab, ops) => `<div class="field" id="${id}_f"><label>${lab}</label><select id="${id}">${ops.map(o => `<option value="${o[0]}">${o[1]}</option>`).join('')}</select></div>`;
+  container.innerHTML = `
+    <div class="calc-head">
+      <h1>Ventilación Natural de Naves y Galpones</h1>
+      <div class="sub">Superficie de aberturas inferiores y superiores de los muros laterales y de la cumbrera para evacuar el calor interior por efecto chimenea, en calma (sin viento, caso desfavorable). Caudal de diseño = mayor entre el que evacua el calor con el ΔT admisible y el mínimo del DS 594. Si las aberturas no caben, se indica el caudal que debe aportar la extracción mecánica.</div>
+    </div>
+    <div class="panel" data-resumen="force"><h3>Resultado</h3><div id="vn_top"></div></div>
+    <div class="panel">
+      <h3>1 · Geometría de la nave</h3>
+      <div class="field-grid">
+        ${sel('vn_tipo', 'Tipo de edificio', [['cerrado', 'Galpón cerrado (cuatro muros)'], ['dosmuros', 'Dos muros laterales con techo (frentes abiertos)']])}
+        ${sel('vn_techo', 'Techo', [['2a', 'A dos aguas (cumbrera al centro)'], ['1a', 'A una agua (muro alto y muro bajo)']])}
+        ${fld('vn_L', 'L — largo de la nave (muros laterales) [m]')}
+        ${fld('vn_B', 'B — ancho de la nave (luz) [m]')}
+        ${fld('vn_ha', 'h alero — altura del muro lateral (muro bajo si es una agua) [m]')}
+        ${fld('vn_hc', 'h cumbrera — altura de la cumbrera (muro alto si es una agua) [m]')}
+        ${fld('vn_alt', 'Altitud del lugar sobre el nivel del mar [m]', '0')}
+      </div>
+      <h3 style="margin-top:.8rem">2 · Ocupación</h3>
+      <div class="field-grid">
+        ${fld('vn_N', 'N — trabajadores en el turno más numeroso [–]')}
+        ${sel('vn_clase', 'Carga de trabajo (DS 594 Art. 96)', Object.entries(VN_CLASE).map(([k, v]) => [k, v.nom]))}
+        ${fld('vn_M', 'M — calor metabólico por persona [kcal/h]')}
+        <div class="field"><label>Contaminantes del proceso (humos, gases, polvo)</label><select id="vn_cont"><option value="no">No</option><option value="si">Sí</option></select></div>
+      </div>
+      <p class="note">M se propone con el límite superior de la categoría del DS 594 Art. 96 (375 o 450 kcal/h). Para trabajo pesado no hay límite superior: calcular M con la tabla de costo energético del Art. 98. Todo el calor metabólico se cuenta como calor sensible al aire (cota superior).</p>
+      <h3 style="margin-top:.8rem">3 · Cargas térmicas interiores</h3>
+      <div class="field-grid">
+        ${fld('vn_Peq', 'P equipos — potencia eléctrica absorbida por motores y equipos dentro de la nave [kW]')}
+        ${fld('vn_fuEq', 'Factor de uso simultáneo de los equipos [–]', '1')}
+        ${fld('vn_Ppr', 'P procesos — calor sensible de hornos, secadores, etc. [kW]')}
+        ${fld('vn_Wil', 'Iluminación [W/m² de planta]')}
+        ${sel('vn_color', 'Color exterior de la cubierta', [['clara', 'Clara (α/ho = 0,026 m²K/W)'], ['oscura', 'Oscura (α/ho = 0,053 m²K/W)']])}
+        ${fld('vn_I', 'I — irradiancia solar total sobre la cubierta [W/m²]', '1000')}
+        ${sel('vn_ais', 'Aislación térmica de la cubierta', [['no', 'Sin aislación (plancha sola)'], ['si', 'Con aislación']])}
+        ${fld('vn_e', 'e — espesor de la aislación [mm]')}
+        ${fld('vn_lam', 'λ — conductividad de la aislación, de su ficha técnica [W/(m·K)]')}
+      </div>
+      <p class="note">I = 1.000 W/m² es solo un valor de partida (es la irradiancia de referencia de los ensayos de paneles solares, IEC 60904-3). Reemplácelo por el máximo de verano del lugar, tomado del Explorador Solar del Ministerio de Energía. Los muros no se cargan con sol: casi todo su aporte entra por la cubierta, y además tienen aberturas.</p>
+      <h3 style="margin-top:.8rem">4 · Temperaturas</h3>
+      <div class="field-grid">
+        ${fld('vn_Te', 'T exterior de diseño (máxima de verano del lugar) [°C]')}
+        ${fld('vn_dT', 'ΔT — aumento admisible de la temperatura interior sobre la exterior [°C]')}
+      </div>
+      <p class="note">T exterior: dato de la Dirección Meteorológica de Chile (anuario climatológico) o de ASHRAE Fundamentals 2025, cap. 14. ΔT es un criterio del proyectista, no está normado: un ΔT menor exige más caudal y más aberturas. La planilla supone el aire interior mezclado a T<sub>i</sub> = T<sub>e</sub> + ΔT.</p>
+      <h3 style="margin-top:.8rem">5 · Aberturas</h3>
+      <div class="field-grid">
+        ${sel('vn_sal', 'Salida del aire', [['muro', 'Parte alta de los muros laterales'], ['cumbrera', 'Cumbrera ventilada (o aireador en el punto alto)'], ['ambos', 'Parte alta de los muros + cumbrera']])}
+        ${fld('vn_z0', 'z₀ — altura del borde inferior de las aberturas inferiores sobre el piso [m]')}
+        ${fld('vn_fu', 'Largo de muro disponible para aberturas (descontando pilares, portones, etc.) [% de L]', '100')}
+        ${fld('vn_rel', 'Relación entre áreas efectivas A_sup/A_inf [–]', '1')}
+        ${fld('vn_phiI', 'Área libre de la persiana o celosía inferior, de su ficha [%]', '100')}
+        ${fld('vn_phiS', 'Área libre de la persiana o celosía superior, de su ficha [%]', '100')}
+        ${fld('vn_w', 'w — ancho libre de la garganta de la cumbrera [m]')}
+        ${fld('vn_phiC', 'Área libre del aireador de cumbrera, de su ficha [%]', '100')}
+        ${fld('vn_fr', 'Parte del área de salida que va por la cumbrera [%]', '50')}
+      </div>
+      <p class="note">Q = C<sub>d</sub>·A*·√(2·g·Δh·ΔT/T<sub>i</sub>) con C<sub>d</sub> = 0,65 y 1/A*² = 1/A<sub>inf</sub>² + 1/A<sub>sup</sub>² (ASHRAE Fundamentals 2025 cap. 16; CIBSE AM10; BS 5925). Δh es la distancia vertical entre el centro de las aberturas inferiores y el de las superiores. Las aberturas inferiores van en los dos muros largos. Con techo a dos aguas, las superiores también van en ambos muros; a una agua, solo en el muro alto.</p>
+      <h3 style="margin-top:.8rem">6 · Viento y extracción mecánica (opcional)</h3>
+      <div class="field-grid">
+        ${fld('vn_U', 'U — velocidad del viento para la verificación [m/s]')}
+        ${sel('vn_Cv', 'Dirección del viento respecto de las aberturas (C<sub>v</sub>)', [['0.5', 'Perpendicular, C_v = 0,50'], ['0.25', 'Diagonal, C_v = 0,25']])}
+        ${fld('vn_qExt', 'Caudal de un extractor en su punto de operación, del catálogo [m³/h]')}
+      </div>
+    </div>
+    <div class="panel"><h3>Esquema — corte transversal</h3><div id="vn_esqBox"></div></div>
+    <div class="panel" data-resumen="force"><h3>7 · Cargas térmicas y caudal de ventilación</h3><div id="vn_cal"></div></div>
+    <div class="panel" data-resumen="force"><h3>8 · Aberturas requeridas</h3><div id="vn_ab"></div></div>
+    <div class="panel" data-resumen="force"><h3>9 · Verificaciones</h3><div id="vn_chk"></div></div>
+    <div class="panel"><h3>10 · Viento y extracción mecánica</h3><div id="vn_mec"></div></div>
+    <div class="panel"><h3>11 · Verificación de la planilla (caso de control)</h3><div id="vn_ver"></div></div>
+    <div class="panel"><h3>12 · Fuentes</h3><div id="vn_fu_txt"></div></div>
+    <div id="printSheetCompleto"></div><div id="printSheetResumen"></div>`;
+
+  const $ = id => document.getElementById(id);
+  const num = id => { const t = String($(id).value || '').trim().replace(/\s/g, '').replace(',', '.'); return t === '' ? NaN : (isFinite(+t) ? +t : NaN); };
+  $('vn_clase').addEventListener('change', () => { const c = VN_CLASE[$('vn_clase').value]; $('vn_M').value = isFinite(c.M) ? String(c.M) : ''; });
+  $('vn_M').value = '375';
+
+  function leer() {
+    return { tipo: $('vn_tipo').value, techo: $('vn_techo').value, L: num('vn_L'), B: num('vn_B'), ha: num('vn_ha'), hc: num('vn_hc'), alt: num('vn_alt'),
+      N: num('vn_N'), clase: $('vn_clase').value, M: num('vn_M'), cont: $('vn_cont').value === 'si',
+      Peq: num('vn_Peq'), fuEq: num('vn_fuEq'), Ppr: num('vn_Ppr'), Wil: num('vn_Wil'), color: $('vn_color').value, I: num('vn_I'),
+      ais: $('vn_ais').value === 'si', e: num('vn_e'), lam: num('vn_lam'), Te: num('vn_Te'), dT: num('vn_dT'),
+      sal: $('vn_sal').value, z0: num('vn_z0'), fu: num('vn_fu'), rel: num('vn_rel'), phiI: num('vn_phiI'), phiS: num('vn_phiS'), w: num('vn_w'), phiC: num('vn_phiC'), fr: num('vn_fr'),
+      U: num('vn_U'), Cv: parseFloat($('vn_Cv').value), qExt: num('vn_qExt') };
+  }
+  const m3h = q => N(q * 3600, 0);
+  function recalc() {
+    const s = leer();
+    const vis = { vn_e: s.ais, vn_lam: s.ais, vn_phiS: s.sal !== 'cumbrera', vn_w: s.sal !== 'muro', vn_phiC: s.sal !== 'muro', vn_fr: s.sal === 'ambos' };
+    Object.entries(vis).forEach(([k, v]) => { $(k + '_f').style.display = v ? '' : 'none'; });
+    const r = calcVentilacion(s);
+    window.VN_LAST = { s, r };
+    $('vn_esqBox').innerHTML = svgVentilacion(s, r);
+    if (!r.ok) {
+      const p = [];
+      if (r.falta.length) p.push(`<span class="chip warn">FALTA ${esc(r.falta.join(', '))}</span>`);
+      if (r.invalido.length) p.push(`<span class="chip bad">DATO NO VÁLIDO</span> ${esc(r.invalido.join('; '))}`);
+      $('vn_top').innerHTML = `<div style="line-height:1.9">${p.join('<br>')}</div><p class="note">Las salidas quedan en blanco hasta completar los datos.</p>`;
+      ['vn_cal', 'vn_ab', 'vn_chk', 'vn_mec'].forEach(k => { $(k).innerHTML = '<p class="note">Sin resultado: ver el motivo en «Resultado».</p>'; });
+      vnPrint(s, r); vnVer(); vnFuentes(); return;
+    }
+    const g = r.g, fallo = !r.cumpleGeo || r.fallas.length;
+    const est = fallo ? '<span class="chip bad">NO CUMPLE</span>' : '<span class="chip ok">CUMPLE</span>';
+    const salNom = { muro: 'parte alta de los muros', cumbrera: 'cumbrera', ambos: 'parte alta de los muros + cumbrera' }[s.sal];
+    $('vn_top').innerHTML = `<table class="results">
+      <tr><th>Magnitud</th><th>Valor</th></tr>
+      <tr><td>Caudal de diseño Q (manda: ${r.manda === 'calor' ? 'evacuación de calor' : 'mínimo por persona DS 594'})</td><td class="num"><b>${m3h(r.Q)} m³/h</b> (${N(r.ach, 1)} renovaciones/h)</td></tr>
+      ${r.Qfr > 0 ? `<tr><td>Aporte de los frentes abiertos</td><td class="num">${m3h(r.Qfr)} m³/h</td></tr>` : ''}
+      ${r.Qab > 0 ? `<tr><td><b>Aberturas inferiores</b>: área bruta en los dos muros largos</td><td class="num"><b>${N(r.AiBr, 2)} m²</b>, franja de ${N(g.hi, 2)} m desde z₀ = ${N(s.z0, 2)} m</td></tr>
+      ${r.frC < 1 ? `<tr><td><b>Aberturas superiores</b>: área bruta en ${r.nSup === 2 ? 'los dos muros largos' : 'el muro alto'}</td><td class="num"><b>${N(r.AsMBr, 2)} m²</b>, franja de ${N(g.hs, 2)} m bajo el borde superior</td></tr>` : ''}
+      ${r.frC > 0 ? `<tr><td><b>Cumbrera ventilada</b>: área bruta</td><td class="num"><b>${N(r.AsCBr, 2)} m²</b>, L<sub>c</sub> = ${N(g.Lc, 1)} m con w = ${N(s.w, 2)} m</td></tr>` : ''}`
+      : '<tr><td colspan="2">Los frentes abiertos bastan: no se requieren aberturas en los muros ni en la cumbrera.</td></tr>'}
+      <tr><td>Estado</td><td>${est}${r.Qmec > 0 ? ` — se requiere extracción mecánica de ${m3h(r.Qmec)} m³/h (ver §10)` : ''}</td></tr></table>
+      ${r.avisos.map(a => `<p class="note"><span class="chip warn">AVISO</span> ${esc(a)}</p>`).join('')}
+      <p class="note">Salida por ${salNom}. Ventilación natural en calma: el viento normalmente aumenta el caudal, pero no se cuenta en el dimensionamiento.</p>`;
+    $('vn_cal').innerHTML = `<table class="results">
+      <tr><th>Concepto</th><th>Expresión</th><th>Valor</th></tr>
+      <tr><td>Área de planta</td><td>L·B</td><td class="num">${N(r.Aplanta, 1)} m²</td></tr>
+      <tr><td>Volumen interior</td><td>L·(B·h alero + B·f/2)</td><td class="num">${N(r.V, 0)} m³</td></tr>
+      <tr><td>Área de cubierta</td><td>${s.techo === '2a' ? 'L·2·√((B/2)² + f²)' : 'L·√(B² + f²)'}, f = h cumbrera − h alero</td><td class="num">${N(r.Atecho, 1)} m²</td></tr>
+      <tr><td>Presión atmosférica</td><td>101.325·(1 − 2,25577·10⁻⁵·z)<sup>5,2559</sup></td><td class="num">${N(r.p / 1000, 2)} kPa</td></tr>
+      <tr><td>Densidad del aire exterior</td><td>ρ = p/(287,055·T<sub>e</sub>)</td><td class="num">${N(r.rho, 3)} kg/m³</td></tr>
+      <tr><td>Calor de personas</td><td>N·M·1,163</td><td class="num">${N(r.Hp / 1000, 2)} kW</td></tr>
+      <tr><td>Calor de equipos</td><td>P equipos · factor de uso</td><td class="num">${N(r.He / 1000, 2)} kW</td></tr>
+      <tr><td>Calor de procesos</td><td>P procesos</td><td class="num">${N(r.Hpr / 1000, 2)} kW</td></tr>
+      <tr><td>Calor de iluminación</td><td>W/m² · área de planta</td><td class="num">${N(r.Hil / 1000, 2)} kW</td></tr>
+      <tr><td>Transmitancia de la cubierta</td><td>U = 1/(R<sub>si</sub> + R<sub>se</sub>${s.ais ? ' + e/λ' : ''}), R<sub>si</sub> = 0,17; R<sub>se</sub> = 0,04</td><td class="num">${N(r.U, 2)} W/(m²·K)</td></tr>
+      <tr><td>Temperatura sol-aire de la cubierta</td><td>T<sub>e</sub> + (α/h<sub>o</sub>)·I − εΔR/h<sub>o</sub> (= 3,9 °C)</td><td class="num">${N(r.Tsol, 1)} °C</td></tr>
+      <tr><td>Calor a través de la cubierta</td><td>U·A<sub>cubierta</sub>·(T<sub>sol-aire</sub> − T<sub>i</sub>)</td><td class="num">${N(r.Ht / 1000, 2)} kW</td></tr>
+      <tr><td><b>Calor total a evacuar H</b></td><td></td><td class="num"><b>${N(r.H / 1000, 2)} kW</b></td></tr>
+      <tr><td>T interior</td><td>T<sub>i</sub> = T<sub>e</sub> + ΔT</td><td class="num">${N(r.Ti, 1)} °C</td></tr>
+      <tr><td>Caudal para evacuar el calor</td><td>Q<sub>calor</sub> = H/(ρ·c<sub>p</sub>·ΔT), c<sub>p</sub> = 1.006 J/(kg·K)</td><td class="num">${m3h(r.Qcal)} m³/h</td></tr>
+      <tr><td>Mínimo por persona (DS 594 Art. 34)</td><td>20 m³/h · N</td><td class="num">${m3h(r.Qper)} m³/h</td></tr>
+      <tr><td><b>Caudal de diseño</b></td><td>Q = máx(Q<sub>calor</sub>; Q<sub>personas</sub>)</td><td class="num"><b>${m3h(r.Q)} m³/h = ${N(r.Q, 2)} m³/s</b></td></tr>
+      <tr><td>Renovaciones por hora resultantes</td><td>Q/V</td><td class="num">${N(r.ach, 1)} 1/h</td></tr></table>`;
+    $('vn_ab').innerHTML = r.Qab > 0 ? `<table class="results">
+      <tr><th>Concepto</th><th>Expresión</th><th>Valor</th></tr>
+      ${r.Qfr > 0 ? `<tr><td>Caudal por los dos frentes abiertos</td><td>2·(C<sub>d</sub>/3)·B·h alero·√(g·h alero·ΔT/T<sub>i</sub>)</td><td class="num">${m3h(r.Qfr)} m³/h</td></tr>
+        <tr><td>Caudal que deben dar las aberturas</td><td>Q − Q<sub>frentes</sub></td><td class="num">${m3h(r.Qab)} m³/h</td></tr>` : ''}
+      <tr><td>Altura de chimenea</td><td>Δh = z<sub>sup</sub> − z<sub>inf</sub> = ${N(g.zs, 2)} − ${N(g.zi, 2)}</td><td class="num">${N(g.dh, 2)} m</td></tr>
+      <tr><td>Área efectiva combinada</td><td>A* = Q/(C<sub>d</sub>·√(2·g·Δh·ΔT/T<sub>i</sub>)), C<sub>d</sub> = 0,65</td><td class="num">${N(r.Aes, 2)} m²</td></tr>
+      <tr><td>Área efectiva inferior</td><td>${r.vlim ? 'A<sub>inf</sub> = Q/1,0 m/s (manda la velocidad, DS 594 Art. 35)' : 'A<sub>inf</sub> = A*·√(1 + 1/r²), r = ' + N(s.rel, 2)}</td><td class="num">${N(r.AiEf, 2)} m²</td></tr>
+      <tr><td>Área efectiva superior</td><td>${r.vlim ? '1/A<sub>sup</sub>² = 1/A*² − 1/A<sub>inf</sub>²' : 'A<sub>sup</sub> = r·A<sub>inf</sub>'}</td><td class="num">${N(r.AsEf, 2)} m²</td></tr>
+      <tr><td><b>Área bruta inferior</b></td><td>A<sub>inf</sub>/área libre (${N(s.phiI, 0)} %)</td><td class="num"><b>${N(r.AiBr, 2)} m²</b></td></tr>
+      <tr><td>Altura de la franja inferior</td><td>área bruta/(2 muros · L · ${N(s.fu, 0)} %)</td><td class="num">${N(g.hi, 2)} m (de ${N(s.z0, 2)} a ${N(s.z0 + g.hi, 2)} m)</td></tr>
+      ${r.frC < 1 ? `<tr><td><b>Área bruta superior en muros</b></td><td>${r.frC > 0 ? N(100 - s.fr, 0) + ' % de A<sub>sup</sub>' : 'A<sub>sup</sub>'}/área libre (${N(s.phiS, 0)} %)</td><td class="num"><b>${N(r.AsMBr, 2)} m²</b></td></tr>
+      <tr><td>Altura de la franja superior</td><td>área bruta/(${r.nSup} muro${r.nSup > 1 ? 's' : ''} · L · ${N(s.fu, 0)} %)</td><td class="num">${N(g.hs, 2)} m (de ${N(r.hUp - g.hs, 2)} a ${N(r.hUp, 2)} m)</td></tr>` : ''}
+      ${r.frC > 0 ? `<tr><td><b>Área bruta de cumbrera</b></td><td>${r.frC < 1 ? N(s.fr, 0) + ' % de A<sub>sup</sub>' : 'A<sub>sup</sub>'}/área libre (${N(s.phiC, 0)} %)</td><td class="num"><b>${N(r.AsCBr, 2)} m²</b></td></tr>
+      <tr><td>Largo de cumbrera ventilada</td><td>L<sub>c</sub> = área bruta/w, w = ${N(s.w, 2)} m</td><td class="num">${N(g.Lc, 1)} m</td></tr>` : ''}</table>
+      <p class="note">El área efectiva es el área libre por donde pasa el aire; el área bruta es el vano que hay que dejar en el muro o en la cubierta para la persiana o celosía elegida.${s.sal === 'ambos' ? ' Con salida por muros y cumbrera, z<sub>sup</sub> es el promedio de ambas cotas ponderado por el área.' : ''}</p>`
+      : '<p class="note">Los frentes abiertos dan el caudal de diseño.</p>';
+    const fila = (n, ok, t) => `<tr><td>${esc(n)}</td><td>${t}</td><td>${ok ? '<span class="chip ok">CUMPLE</span>' : '<span class="chip bad">NO CUMPLE</span>'}</td></tr>`;
+    $('vn_chk').innerHTML = `<table class="results"><tr><th>Verificación</th><th>Detalle</th><th>Estado</th></tr>
+      ${s.N > 0 ? fila('Volumen por trabajador ≥ 10 m³ (DS 594 Art. 34)', r.Vtrab >= 10, `V/N = ${N(r.Vtrab, 0)} m³`) : ''}
+      ${r.Qab > 0 ? fila('Velocidad en las aberturas inferiores ≤ 1 m/s (DS 594 Art. 35)', r.vi <= r.vmax + 1e-9, `v = Q/A<sub>inf</sub> = ${N(r.vi, 2)} m/s`) : ''}
+      ${r.checks.map(c => fila(c.nom, c.ok, c.txt)).join('')}
+      <tr><td>T interior respecto del límite TGBH (DS 594 Art. 96), referencia</td><td>T<sub>i</sub> = ${N(r.Ti, 1)} °C; límite TGBH en trabajo continuo, carga ${esc(r.clase.nom.split(' (')[0].toLowerCase())} = ${N(r.clase.tgbh, 1)} °C</td><td>${r.Ti <= r.clase.tgbh ? '<span class="chip ok">BAJO EL LÍMITE</span>' : '<span class="chip warn">MEDIR TGBH</span>'}</td></tr></table>
+      <p class="note">El TGBH combina la temperatura húmeda y la de globo (TGBH = 0,7·TBH + 0,3·TG bajo techo). No es la temperatura del aire, así que la comparación solo orienta. El cumplimiento se acredita midiendo en terreno.</p>`;
+    const qv = isFinite(r.Qv) ? `<tr><td>Caudal por viento sobre las aberturas inferiores (ASHRAE cap. 16, ec. 37)</td><td>Q<sub>v</sub> = C<sub>v</sub>·A<sub>inf</sub>·U = ${N(s.Cv, 2)}·${N(r.AiEf, 2)}·${N(s.U, 1)}</td><td class="num">${m3h(r.Qv)} m³/h (${N(r.Qv / r.Q * 100, 0)} % de Q)</td></tr>` : '<tr><td colspan="3">Ingrese U para ver el caudal por viento (solo informativo).</td></tr>';
+    const mec = r.Qmec > 0 ? `<tr><td>Capacidad natural máxima que cabe en la nave (${esc(r.maxTxt)})</td><td>efecto chimenea con esas aberturas</td><td class="num">${m3h(r.Qmax)} m³/h</td></tr>
+      <tr><td><b>Caudal de extracción mecánica requerido</b></td><td>Q − Q<sub>natural máx</sub></td><td class="num"><b>${m3h(r.Qmec)} m³/h</b></td></tr>
+      <tr><td>Referencia DS 594 Art. 34 con renovación mecánica: 6 cambios/h</td><td>6·V</td><td class="num">${m3h(r.Qmec6)} m³/h</td></tr>
+      ${isFinite(r.nExt) ? `<tr><td>N° de extractores</td><td>Q<sub>mec</sub>/q<sub>extractor</sub>, redondeado hacia arriba</td><td class="num">${r.nExt}</td></tr>` : '<tr><td colspan="3">Ingrese el caudal de un extractor para calcular cuántos se necesitan.</td></tr>'}
+      <tr><td>Aire de reposición: área efectiva inferior mínima (v ≤ 1 m/s)</td><td>Q/1,0</td><td class="num">${N(r.AreposMin, 2)} m²</td></tr>`
+      : '<tr><td colspan="3">La ventilación natural basta: no se requiere extracción mecánica.</td></tr>';
+    $('vn_mec').innerHTML = `<table class="results"><tr><th>Concepto</th><th>Expresión</th><th>Valor</th></tr>${qv}${mec}</table>
+      <p class="note">El DS 594 Art. 34 pide 6 cambios/h como mínimo cuando la renovación es mecánica. Si toda la nave se ventila mecánicamente, el caudal total debe ser el mayor entre Q y 6·V. El diseño de ductos se hará en la segunda etapa de la planilla.</p>`;
+    vnPrint(s, r); vnVer(); vnFuentes();
+  }
+  function vnVer() {
+    const q = calcVentilacion(VN_VER);
+    const esp = { Q: 50000 / (101325 / (287.055 * 303.15) * 1006 * 5) * 3600 };
+    const okQ = q.ok && Math.abs(q.Q * 3600 - esp.Q) / esp.Q < 0.005;
+    $('vn_ver').innerHTML = `<table class="results"><tr><th>Caso de control</th><th>Esperado (a mano)</th><th>Planilla</th><th>Estado</th></tr>
+      <tr><td>Galpón 40 × 20 m, h alero 6 m, cumbrera 8 m; 50 kW de proceso; T<sub>e</sub> = 30 °C, ΔT = 5 °C; nivel del mar; salida solo por cumbrera</td>
+      <td class="num">Q = 50.000/(1,1644·1.006·5)·3.600 ≈ ${N(esp.Q, 0)} m³/h</td><td class="num">${q.ok ? m3h(q.Q) : '—'} m³/h</td><td>${okQ ? '<span class="chip ok">OK</span>' : '<span class="chip bad">REVISAR</span>'}</td></tr></table>
+      <p class="note">ρ = 101.325/(287,055·303,15) = 1,1644 kg/m³. Control de la fórmula de caudal, no es un caso de diseño.</p>`;
+  }
+  function vnFuentes() {
+    $('vn_fu_txt').innerHTML = `<table class="results"><tr><th>Fuente</th><th>Qué se usa</th></tr>
+      <tr><td>DS 594 MINSAL (texto actualizado; DS 40/2025 agregó el Art. 98 bis)</td><td>Art. 33 captación en el origen; Art. 34 10 m³ por trabajador, 20 m³/h·persona y 6 cambios/h con renovación mecánica; Art. 35 aire de reposición y v ≤ 1 m/s; Art. 96 categorías de carga de trabajo y límites TGBH</td></tr>
+      <tr><td>ASHRAE Handbook — Fundamentals 2025, cap. 16</td><td>Efecto chimenea con C<sub>d</sub> = 0,65; viento Q = C<sub>v</sub>·A·U con C<sub>v</sub> 0,5–0,6 perpendicular y 0,25–0,35 diagonal; plano neutro a media altura de una abertura única</td></tr>
+      <tr><td>ASHRAE Handbook — Fundamentals 2025, cap. 18 y cap. 1</td><td>Temperatura sol-aire (α/h<sub>o</sub> = 0,15 y 0,30 h·ft²·°F/Btu; εΔR/h<sub>o</sub> = 7 °F en superficies horizontales); presión atmosférica según la altitud</td></tr>
+      <tr><td>CIBSE AM10, 2ª ed. (2026); BS 5925:1991</td><td>Aberturas en serie: 1/A*² = 1/A<sub>inf</sub>² + 1/A<sub>sup</sub>²</td></tr>
+      <tr><td>ISO 6946:2017</td><td>Resistencias superficiales R<sub>si</sub> = 0,17 y R<sub>se</sub> = 0,04 m²K/W (flujo descendente)</td></tr></table>`;
+  }
+  function vnPrint(s, r) {
+    const row = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-input" colspan="3">${v}</td></tr>`;
+    const tr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-num" colspan="3">${v}</td></tr>`;
+    const tipoN = s.tipo === 'cerrado' ? 'Galpón cerrado' : 'Dos muros con techo (frentes abiertos)';
+    const salN = { muro: 'Parte alta de los muros', cumbrera: 'Cumbrera ventilada', ambos: 'Muros + cumbrera (' + N(s.fr, 0) + ' % por cumbrera)' }[s.sal];
+    const datos = `<div class="xlsx-title-bar">DATOS — VENTILACIÓN NATURAL DE LA NAVE</div><table class="xlsx-table"><tbody>
+      ${row('Tipo de edificio ; techo', tipoN + ' ; ' + (s.techo === '2a' ? 'a dos aguas' : 'a una agua'))}
+      ${row('L ; B [m]', N(s.L, 2) + ' ; ' + N(s.B, 2))}${row('h alero ; h cumbrera [m]', N(s.ha, 2) + ' ; ' + N(s.hc, 2))}${row('Altitud [m]', N(s.alt, 0))}
+      ${row('N° de trabajadores [–] ; carga de trabajo', N(s.N, 0) + ' ; ' + esc(VN_CLASE[s.clase].nom))}${row('M por persona [kcal/h]', N(s.M, 0))}
+      ${row('Equipos [kW] × factor de uso [–]', N(isFinite(s.Peq) ? s.Peq : 0, 1) + ' × ' + N(isFinite(s.fuEq) ? s.fuEq : 1, 2))}${row('Procesos [kW]', N(isFinite(s.Ppr) ? s.Ppr : 0, 1))}${row('Iluminación [W/m²]', N(isFinite(s.Wil) ? s.Wil : 0, 1))}
+      ${row('Cubierta: color ; I [W/m²] ; aislación', (s.color === 'clara' ? 'clara' : 'oscura') + ' ; ' + N(s.I, 0) + ' ; ' + (s.ais ? N(s.e, 0) + ' mm, λ = ' + N(s.lam, 3) + ' W/(m·K)' : 'sin aislación'))}
+      ${row('T exterior [°C] ; ΔT [°C]', N(s.Te, 1) + ' ; ' + N(s.dT, 1))}
+      ${row('Salida del aire', salN)}${row('z₀ [m] ; largo útil [%] ; A_sup/A_inf [–]', N(s.z0, 2) + ' ; ' + N(s.fu, 0) + ' ; ' + N(s.rel, 2))}
+      ${row('Área libre inferior ; superior ; cumbrera [%]', N(s.phiI, 0) + ' ; ' + (s.sal !== 'cumbrera' ? N(s.phiS, 0) : '—') + ' ; ' + (s.sal !== 'muro' ? N(s.phiC, 0) + ' (w = ' + N(s.w, 2) + ' m)' : '—'))}</tbody></table>`;
+    const fig = `<div style="text-align:center;margin:.4rem 0">${svgVentilacion(s, r, { id: 'vnPrintFig' })}</div>`;
+    let res;
+    if (!r.ok) res = `<div class="xlsx-section">Resultado</div><table class="xlsx-table"><tbody>${tr('Sin resultado', esc([...(r.falta.length ? ['falta ' + r.falta.join(', ')] : []), ...r.invalido].join('; ')))}</tbody></table>`;
+    else {
+      const g = r.g;
+      res = `<div class="xlsx-section">Cargas térmicas y caudal</div><table class="xlsx-table"><tbody>
+        ${tr('Volumen V [m³] ; área de cubierta [m²]', N(r.V, 0) + ' ; ' + N(r.Atecho, 1))}${tr('ρ aire exterior [kg/m³]', N(r.rho, 3))}
+        ${tr('Personas ; equipos ; procesos ; iluminación [kW]', [r.Hp, r.He, r.Hpr, r.Hil].map(x => N(x / 1000, 2)).join(' ; '))}
+        ${tr('Cubierta: U [W/(m²·K)] ; T sol-aire [°C] ; calor [kW]', N(r.U, 2) + ' ; ' + N(r.Tsol, 1) + ' ; ' + N(r.Ht / 1000, 2))}
+        ${tr('<b>H total [kW]</b>', '<b>' + N(r.H / 1000, 2) + '</b>')}${tr('T interior T<sub>i</sub> = T<sub>e</sub> + ΔT [°C]', N(r.Ti, 1))}
+        ${tr('Q<sub>calor</sub> = H/(ρ·c<sub>p</sub>·ΔT) [m³/h]', m3h(r.Qcal))}${tr('Q<sub>personas</sub> = 20·N (DS 594 Art. 34) [m³/h]', m3h(r.Qper))}
+        ${tr('<b>Q de diseño [m³/h] ; renovaciones/h</b>', '<b>' + m3h(r.Q) + '</b> ; ' + N(r.ach, 1))}</tbody></table>
+        <div class="xlsx-section">Aberturas (efecto chimenea, C<sub>d</sub> = 0,65)</div><table class="xlsx-table"><tbody>
+        ${r.Qfr > 0 ? tr('Caudal por frentes abiertos [m³/h]', m3h(r.Qfr)) : ''}
+        ${r.Qab > 0 ? tr('Δh [m] ; A* [m²]', N(g.dh, 2) + ' ; ' + N(r.Aes, 2)) + tr('A<sub>inf</sub> ; A<sub>sup</sub> efectivas [m²]', N(r.AiEf, 2) + ' ; ' + N(r.AsEf, 2))
+          + tr('<b>Inferior: área bruta [m²] ; franja [m]</b>', '<b>' + N(r.AiBr, 2) + '</b> ; ' + N(g.hi, 2) + ' (desde ' + N(s.z0, 2) + ' m)')
+          + (r.frC < 1 ? tr('<b>Superior en muros: área bruta [m²] ; franja [m]</b>', '<b>' + N(r.AsMBr, 2) + '</b> ; ' + N(g.hs, 2)) : '')
+          + (r.frC > 0 ? tr('<b>Cumbrera: área bruta [m²] ; L<sub>c</sub> [m]</b>', '<b>' + N(r.AsCBr, 2) + '</b> ; ' + N(g.Lc, 1) + ' (w = ' + N(s.w, 2) + ' m)') : '')
+          + tr('Velocidad en aberturas inferiores [m/s] (≤ 1,0)', N(r.vi, 2)) : tr('Aberturas', 'Los frentes abiertos bastan')}
+        ${r.checks.map(c => tr(esc(c.nom), c.txt + ' → ' + (c.ok ? 'CUMPLE' : 'NO CUMPLE'))).join('')}
+        ${r.Qmec > 0 ? tr('<b>Extracción mecánica requerida [m³/h]</b>', '<b>' + m3h(r.Qmec) + '</b>' + (isFinite(r.nExt) ? ' (' + r.nExt + ' extractores)' : '')) : ''}</tbody></table>
+        ${r.avisos.map(a => `<p style="font-size:8pt">${esc(a)}</p>`).join('')}`;
+    }
+    const fu = `<div class="xlsx-section">Fuentes</div><table class="xlsx-table"><tbody>
+      ${tr('DS 594 MINSAL', 'Art. 33, 34, 35 y 96')}${tr('ASHRAE Handbook — Fundamentals 2025', 'cap. 16 (chimenea, viento), cap. 18 (sol-aire), cap. 1 (presión)')}
+      ${tr('CIBSE AM10 2ª ed. (2026); BS 5925:1991', 'aberturas en serie')}${tr('ISO 6946:2017', 'R<sub>si</sub>, R<sub>se</sub>')}</tbody></table>`;
+    xlsxSetPrintSheets(datos, fig + res + fu, fig + res);
+  }
+  container.querySelectorAll('input,select').forEach(el => { el.addEventListener('input', recalc); el.addEventListener('change', recalc); });
+  recalc();
+}
+
+/* Rediseño: aberturas que no caben y verificaciones; propuestas sin valores comerciales inventados */
+window.REDISENO_DIAG = window.REDISENO_DIAG || {};
+window.REDISENO_DIAG['ventilacion'] = function () {
+  const L = window.VN_LAST; if (!L) return [];
+  const { s, r } = L, out = [];
+  if (r.falta && r.falta.length) out.push({ el: 'Datos', falla: 'Faltan datos.', falta: `Ingresar: ${r.falta.join(', ')}.` });
+  (r.invalido || []).forEach(t => out.push({ el: 'Datos', falla: t + '.', falta: 'Corregir el valor ingresado.' }));
+  if (!r.ok) return out;
+  (r.checks || []).filter(c => !c.ok).forEach(c => {
+    let p = '';
+    if (/inferior cabe|traslapan/.test(c.nom)) p = s.sal === 'muro' ? 'Sacar parte de la salida por la cumbrera (opción «muros + cumbrera» o «cumbrera»), bajar z₀, usar persianas con mayor % de área libre según ficha, o aumentar ΔT si el proceso lo admite.' : 'Bajar z₀, usar persianas inferiores con mayor % de área libre según ficha, aumentar el largo útil de muro o aumentar ΔT si el proceso lo admite.';
+    else if (/Cumbrera/.test(c.nom)) p = `Aumentar el ancho de garganta w (L_c debe ser ≤ ${vnN(s.L, 1)} m), usar un aireador con más % de área libre según ficha, o repartir la salida con la parte alta de los muros.`;
+    else p = 'Revisar la geometría ingresada.';
+    out.push({ el: 'Aberturas', falla: `${c.nom}: ${c.txt.replace(/<[^>]+>/g, '')}.`, falta: p + (r.Qmec > 0 ? ` Si no es factible, extracción mecánica de ${vnN(r.Qmec * 3600, 0)} m³/h (§10).` : '') });
+  });
+  if (s.N > 0 && r.Vtrab < 10) out.push({ el: 'Ocupación', falla: `Volumen por trabajador ${vnN(r.Vtrab, 1)} m³ < 10 m³ (DS 594 Art. 34).`, falta: 'Reducir el número de trabajadores por turno o aumentar el volumen del recinto.' });
+  return out;
+};
+
+const CALC_RENDERERS = { ventilacion: renderVentilacion, fuerzasCorrea: renderFuerzasCorrea, impactoCaida: renderImpactoCaida, empujeVentilador: renderEmpujeVentilador, soCalzado: renderSoCalzado, arriostramientos: renderArriostramientos, informes: renderInformes, murosTrafo: renderMurosTrafo, memorias: renderMemorias, eett: renderEETT, vigaFundTorsion: renderVigaFundTorsion, costaneras: renderCostaneras, perfilesH: renderPerfilesH, flexionAtiesadores: renderFlexionAtiesadores,
   estanqueAcero: renderEstanqueAcero, fundacionEquipoDinamico: renderFundacionEquipoDinamico,
   muroBerlines: renderMuroBerlines, costanerasMadera: renderCostanerasMadera,
   soldaduras: renderSoldaduras, placasBase: renderPlacasBase, anclajesHilti: renderAnclajesHilti,
@@ -68703,7 +69179,7 @@ const CAT_SVG = {
  <path d="M8 44l-5 9h10z M56 44l-5 9h10z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
  <path d="M50 56h12" stroke="currentColor" stroke-width="2.2"/>`
 };
-const CAT_EMO = {'Documentos':'📄','Conexiones':'🔩','Hidráulica y pavimentación':'💧','Estudios contra el fuego':'🔥','Protección contra caídas':'🦺'};
+const CAT_EMO = {'Documentos':'📄','Ventilación':'🌬️','Conexiones':'🔩','Hidráulica y pavimentación':'💧','Estudios contra el fuego':'🔥','Protección contra caídas':'🦺'};
 const MENU_ABIERTAS_KEY = 'mesa_menu_abiertas';
 function menuAbiertas(){ try { return JSON.parse(localStorage.getItem(MENU_ABIERTAS_KEY)) || []; } catch (e) { return []; } }
 function menuGuardarAbiertas(){
