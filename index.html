@@ -35356,7 +35356,7 @@ function printEsquemasHtml() {
   const excl = '#printSheetCompleto, #printSheetResumen, #printSheetInforme, .calc-head';
   const bloques = [];
   Array.from(mv.querySelectorAll('.panel')).forEach(panel => {
-    if (panel.closest(excl) || panel.offsetParent === null) return;
+    if (panel.closest(excl) || panel.offsetParent === null || panel.dataset.printEsq === 'no') return;   // la planilla ya pone sus figuras en la memoria
     const figs = Array.from(panel.querySelectorAll('svg, img.ah-foto')).filter(el => {
       if (el.tagName.toLowerCase() === 'svg' && el.parentElement && el.parentElement.closest('svg')) return false;
       const bb = el.getBoundingClientRect();
@@ -68888,6 +68888,70 @@ function svgVentilacion(s, r, opt) {
     <text x="${W - 8}" y="${Hs - 22}" font-size="11" fill="#0060c1" text-anchor="end">▮ entrada de aire (aberturas inferiores)</text><text x="${W - 8}" y="${Hs - 7}" font-size="11" fill="#c0392b" text-anchor="end">▮ salida de aire (superiores / cumbrera)</text></svg>`;
 }
 
+
+/* Elevación de un muro lateral con sus franjas de aberturas, y planta de cubierta con la cumbrera ventilada */
+function vnVanos(s, L, frac) {   // tramos [x0, x1] de aberturas a lo largo del muro (por vano entre marcos si hay separación)
+  const n = (isFinite(s.sep) && s.sep > 0) ? Math.max(1, Math.round(L / s.sep)) : 1, b = L / n, out = [];
+  for (let i = 0; i < n; i++) { const c = (i + 0.5) * b, a = b * Math.min(1, frac); out.push([c - a / 2, c + a / 2]); }
+  return { n, b, out };
+}
+function svgVnElevacion(s, r, muro, opt) {
+  // muro: 'lat' (ambos iguales), 'bajo' o 'alto' (techo a una agua)
+  const W = 680, H = 230, mL = 50, mR = 70, mT = 30, mB = 46;
+  const L = s.L, hw = muro === 'alto' ? s.hc : s.ha, g = r.g;
+  const sx = (W - mL - mR) / L, sz0 = (H - mT - mB) / Math.max(hw, 1), szR = sx, k = Math.max(1, sz0 / szR);
+  const sz = Math.min(sz0, szR * Math.max(1, Math.round(k)));
+  const ex = sz / sx;
+  const X = x => mL + x * sx, Y = z => H - mB - z * sz;
+  const conSup = r.frC < 1 && (muro === 'lat' || muro === 'alto');
+  const v = vnVanos(s, L, s.fu / 100);
+  let gtx = `<rect x="${X(0)}" y="${Y(hw)}" width="${L * sx}" height="${hw * sz}" fill="#f4f4f4" stroke="#111" stroke-width="1.6"/>`;
+  gtx += `<line x1="${X(0) - 15}" y1="${Y(0)}" x2="${X(L) + 15}" y2="${Y(0)}" stroke="#555" stroke-width="1.2"/>`;
+  if (v.n > 1) for (let i = 0; i <= v.n; i++) gtx += `<line x1="${X(i * v.b)}" y1="${Y(0)}" x2="${X(i * v.b)}" y2="${Y(hw)}" stroke="#888" stroke-width="1" stroke-dasharray="3 2"/>`;
+  const hi = Math.min(g.hi, hw), hs = Math.min(g.hs, hw);
+  v.out.forEach(([a, b]) => {
+    gtx += `<rect x="${X(a)}" y="${Y(s.z0 + hi)}" width="${(b - a) * sx}" height="${Math.max(1.5, hi * sz)}" fill="#cfe2f7" stroke="#0060c1" stroke-width="1.2"/>`;
+    if (conSup) gtx += `<rect x="${X(a)}" y="${Y(hw)}" width="${(b - a) * sx}" height="${Math.max(1.5, hs * sz)}" fill="#f7d4cf" stroke="#c0392b" stroke-width="1.2"/>`;
+  });
+  // cotas
+  const cx = X(L) + 10, cota = (z1, z2, t, col) => `<line x1="${cx}" y1="${Y(z1)}" x2="${cx}" y2="${Y(z2)}" stroke="${col}" stroke-width="1"/><line x1="${cx - 3}" y1="${Y(z1)}" x2="${cx + 3}" y2="${Y(z1)}" stroke="${col}"/><line x1="${cx - 3}" y1="${Y(z2)}" x2="${cx + 3}" y2="${Y(z2)}" stroke="${col}"/><text x="${cx + 6}" y="${(Y(z1) + Y(z2)) / 2 + 4}" font-size="10" fill="${col}">${t}</text>`;
+  if (s.z0 > 0) gtx += cota(0, s.z0, 'z₀ ' + vnN(s.z0, 2), '#333');
+  gtx += cota(s.z0, s.z0 + hi, vnN(g.hi, 2), '#0060c1');
+  if (conSup) gtx += cota(hw - hs, hw, vnN(g.hs, 2), '#c0392b');
+  gtx += `<text x="${X(0) - 6}" y="${Y(hw) + 4}" font-size="10" text-anchor="end">${vnN(hw, 2)}</text>`;
+  gtx += `<text x="${X(L / 2)}" y="${Y(0) + 15}" font-size="11" text-anchor="middle">L = ${vnN(L, 2)} m${v.n > 1 ? ` · ${v.n} vanos de ${vnN(v.b, 2)} m, abertura de ${vnN(v.b * s.fu / 100, 2)} m por vano` : `, abertura continua de ${vnN(L * s.fu / 100, 2)} m`}</text>`;
+  const tit = muro === 'lat' ? 'Elevación muros laterales (ambos iguales)' : muro === 'bajo' ? 'Elevación muro bajo' : 'Elevación muro alto';
+  gtx += `<text x="${mL}" y="16" font-size="12" font-weight="700">${tit}</text>`;
+  gtx += `<text x="${W - 4}" y="${H - 8}" font-size="9" fill="#666" text-anchor="end">cotas en m${ex > 1.05 ? ` · escala vertical ×${vnN(ex, 1)}` : ''}</text>`;
+  return `<svg ${opt && opt.id ? `id="${opt.id}"` : ''} viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:'IBM Plex Sans',Arial,sans-serif">${gtx}</svg>`;
+}
+function svgVnCubierta(s, r, opt) {
+  const W = 680, H = 250, mL = 50, mR = 70, mT = 30, mB = 46;
+  const L = s.L, B = s.B, g = r.g;
+  const sc = Math.min((W - mL - mR) / L, (H - mT - mB) / B);
+  const X = x => mL + x * sc, Y = y => mT + y * sc;
+  const yR = s.techo === '2a' ? B / 2 : B;
+  let gtx = `<rect x="${X(0)}" y="${Y(0)}" width="${L * sc}" height="${B * sc}" fill="#f4f4f4" stroke="#111" stroke-width="1.6"/>`;
+  gtx += `<line x1="${X(0)}" y1="${Y(yR)}" x2="${X(L)}" y2="${Y(yR)}" stroke="#111" stroke-width="1" stroke-dasharray="8 3 2 3"/>`;
+  const v = vnVanos(s, L, 1);
+  if (v.n > 1) for (let i = 0; i <= v.n; i++) gtx += `<line x1="${X(i * v.b)}" y1="${Y(0)}" x2="${X(i * v.b)}" y2="${Y(B)}" stroke="#888" stroke-width="1" stroke-dasharray="3 2"/>`;
+  if (r.frC > 0 && g.Lc > 0) {
+    const porVano = Math.min(v.b, g.Lc / v.n), hw = Math.max(4, s.w * sc);
+    v.out.forEach(([a, b]) => { const c = (a + b) / 2; gtx += `<rect x="${X(c - porVano / 2)}" y="${Y(yR) - (s.techo === '2a' ? hw / 2 : hw)}" width="${porVano * sc}" height="${hw}" fill="#f7d4cf" stroke="#c0392b" stroke-width="1.2"/>`; });
+    gtx += `<text x="${X(L / 2)}" y="${Y(yR) - hw - 6}" font-size="10" fill="#c0392b" text-anchor="middle">cumbrera ventilada: L_c = ${vnN(g.Lc, 1)} m${v.n > 1 ? ` (${vnN(porVano, 2)} m por vano)` : ''}, w = ${vnN(s.w, 2)} m</text>`;
+  } else gtx += `<text x="${X(L / 2)}" y="${Y(yR) - 6}" font-size="10" fill="#555" text-anchor="middle">sin cumbrera ventilada</text>`;
+  gtx += `<text x="${X(L / 2)}" y="${Y(B) + 15}" font-size="11" text-anchor="middle">L = ${vnN(L, 2)} m</text>`;
+  gtx += `<text x="${X(L) + 8}" y="${Y(B / 2) + 4}" font-size="11">B = ${vnN(B, 2)} m</text>`;
+  gtx += `<text x="${mL}" y="16" font-size="12" font-weight="700">Planta de cubierta</text>`;
+  gtx += `<text x="${W - 4}" y="${H - 8}" font-size="9" fill="#666" text-anchor="end">cotas en m · ${s.techo === '2a' ? 'cumbrera al centro' : 'punto alto en el muro alto'}</text>`;
+  return `<svg ${opt && opt.id ? `id="${opt.id}"` : ''} viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:'IBM Plex Sans',Arial,sans-serif">${gtx}</svg>`;
+}
+function vnElevacionesHtml(s, r) {
+  if (!r.ok || !(r.Qab > 0) || !r.g) return '<p class="note">Sin aberturas que dibujar.</p>';
+  const muros = s.techo === '2a' ? ['lat'] : ['bajo', 'alto'];
+  return muros.map(m => `<div style="margin:.3rem 0">${svgVnElevacion(s, r, m)}</div>`).join('') + (r.frC > 0 ? `<div style="margin:.3rem 0">${svgVnCubierta(s, r)}</div>` : '');
+}
+
 function renderVentilacion(container) {
   const N = vnN;
   const fld = (id, lab, val, extra) => `<div class="field" id="${id}_f"><label>${lab}</label><input type="text" inputmode="decimal" id="${id}" value="${val == null ? '' : val}" ${extra || ''}></div>`;
@@ -68903,7 +68967,8 @@ function renderVentilacion(container) {
     </div>
     <div class="panel" data-resumen="force"><h3>Resultado</h3><div id="vn_top"></div></div>
     <div class="panel vn-solo-web"><button type="button" class="print-btn alt" id="vn_ejemplo">📋 Cargar ejemplo</button>
-      <span class="note" style="margin-left:.6rem">Galpón de 60 × 25 m, alero 7 m, cumbrera 9,5 m, a 500 m de altitud; 30 personas caminando; 60 kW de máquinas con factor 0,6; cubierta clara con 50 mm de aislación (λ = 0,040, ejemplo); T exterior 27 °C (supuesta) y ΔT = 3 °C sugerido por TGBH. Reemplaza los datos actuales.</span></div>
+      <label style="margin-left:.8rem;font-size:.82rem"><input type="checkbox" id="vn_anexo"> Agregar la planilla de datos como anexo de la memoria</label><br>
+      <span class="note">Galpón de 60 × 25 m, alero 7 m, cumbrera 9,5 m, a 500 m de altitud; 30 personas caminando; 60 kW de máquinas con factor 0,6; cubierta clara con 50 mm de aislación (λ = 0,040, ejemplo); T exterior 27 °C (supuesta) y ΔT = 3 °C sugerido por TGBH. Reemplaza los datos actuales.</span></div>
     <div class="panel">
       <h3>1 · Geometría de la nave</h3>
       <div class="field-grid">
@@ -68948,6 +69013,7 @@ function renderVentilacion(container) {
         ${fld('vn_z0', 'z₀ — altura del borde inferior de las aberturas inferiores sobre el piso [m]')}
         ${fld('vn_fu', 'Largo de muro disponible para aberturas (descontando pilares, portones, etc.) [% de L]', '100')}
         ${fld('vn_rel', 'Relación entre áreas efectivas A_sup/A_inf [–]', '1')}
+        ${fld('vn_sep', 'Separación entre marcos, para repartir las aberturas por vano (opcional) [m]')}
         ${fldS('vn_phiI', 'Área libre de la persiana o celosía inferior, de su ficha [%]', '100')}
         ${fldS('vn_phiS', 'Área libre de la persiana o celosía superior, de su ficha [%]', '100')}
         ${fld('vn_w', 'w — ancho libre de la garganta de la cumbrera [m]')}
@@ -68962,7 +69028,8 @@ function renderVentilacion(container) {
         ${fldS('vn_qExt', 'Caudal de un extractor en su punto de operación, del catálogo [m³/h]')}
       </div>
     </div>
-    <div class="panel"><h3>Esquema — corte transversal</h3><div id="vn_esqBox"></div></div>
+    <div class="panel" data-print-esq="no"><h3>Esquema — corte transversal</h3><div id="vn_esqBox"></div></div>
+    <div class="panel" data-print-esq="no"><h3>Elevaciones y planta de cubierta — aberturas diseñadas</h3><div id="vn_elevBox"></div></div>
     <div class="panel" data-resumen="force"><h3>7 · Cargas térmicas y caudal de ventilación</h3><div id="vn_cal"></div></div>
     <div class="panel" data-resumen="force"><h3>8 · Aberturas requeridas</h3><div id="vn_ab"></div></div>
     <div class="panel" data-resumen="force"><h3>9 · Verificaciones</h3><div id="vn_chk"></div></div>
@@ -68991,7 +69058,7 @@ function renderVentilacion(container) {
       Peq: num('vn_Peq'), fuEq: num('vn_fuEq'), Ppr: num('vn_Ppr'), Wil: num('vn_Wil'), color: $('vn_color').value, I: num('vn_I'),
       ais: $('vn_ais').value === 'si', e: num('vn_e'), lam: num('vn_lam'), Te: num('vn_Te'), dT: num('vn_dT'),
       sal: $('vn_sal').value, z0: num('vn_z0'), fu: num('vn_fu'), rel: num('vn_rel'), phiI: num('vn_phiI'), phiS: num('vn_phiS'), w: num('vn_w'), phiC: num('vn_phiC'), fr: num('vn_fr'),
-      U: num('vn_U'), Cv: parseFloat($('vn_Cv').value), qExt: num('vn_qExt') };
+      U: num('vn_U'), Cv: parseFloat($('vn_Cv').value), qExt: num('vn_qExt'), sep: num('vn_sep'), anexo: $('vn_anexo').checked };
   }
   const m3h = q => N(q * 3600, 0);
   function recalc() {
@@ -69006,6 +69073,7 @@ function renderVentilacion(container) {
         : `<span class="chip warn">Con T exterior ${N(s.Te, 1)} °C ya se alcanza el límite TGBH de ${N(c.tgbh, 1)} °C: la ventilación natural no puede bajar del exterior. ΔT queda a criterio del proyectista y conviene medir TGBH.</span>`;
       const bu = $('vn_dTusar'); if (bu) bu.onclick = () => { $('vn_dT').value = String(Math.floor(dTs * 10) / 10).replace('.', ','); recalc(); }; }
     $('vn_esqBox').innerHTML = svgVentilacion(s, r);
+    $('vn_elevBox').innerHTML = r.ok ? vnElevacionesHtml(s, r) : '<p class="note">Sin resultado.</p>';
     if (!r.ok) {
       const p = [];
       if (r.falta.length) p.push(`<span class="chip warn">FALTA ${esc(r.falta.join(', '))}</span>`);
@@ -69107,7 +69175,7 @@ function renderVentilacion(container) {
     const tr = (l, v) => `<tr><td class="xv-label">${l}</td><td class="xv-num" colspan="3">${v}</td></tr>`;
     const tipoN = s.tipo === 'cerrado' ? 'Galpón cerrado' : 'Dos muros con techo (frentes abiertos)';
     const salN = { muro: 'Parte alta de los muros', cumbrera: 'Cumbrera ventilada', ambos: 'Muros + cumbrera (' + N(s.fr, 0) + ' % por cumbrera)' }[s.sal];
-    const datos = `<div class="xlsx-title-bar">DATOS — VENTILACIÓN NATURAL DE LA NAVE</div><table class="xlsx-table"><tbody>
+    const datos = `<div class="xlsx-title-bar" style="margin-top:14px">ANEXO A — PLANILLA DE DATOS DE ENTRADA</div><table class="xlsx-table"><tbody>
       ${row('Tipo de edificio ; techo', tipoN + ' ; ' + (s.techo === '2a' ? 'a dos aguas' : 'a una agua'))}
       ${row('L ; B [m]', N(s.L, 2) + ' ; ' + N(s.B, 2))}${row('h alero ; h cumbrera [m]', N(s.ha, 2) + ' ; ' + N(s.hc, 2))}${row('Altitud [m]', N(s.alt, 0))}
       ${row('N° de trabajadores [–] ; carga de trabajo', N(s.N, 0) + ' ; ' + esc(VN_CLASE[s.clase].nom))}${row('M por persona [kcal/h]', N(s.M, 0))}
@@ -69124,7 +69192,22 @@ function renderVentilacion(container) {
       const t3 = (l, e, v) => `<tr><td class="xv-label">${l}</td><td style="font-size:8pt">${e}</td><td class="xv-num" colspan="2">${v}</td></tr>`;
       const hd = `<tr><td class="xv-label"><b>Concepto</b></td><td><b>Expresión</b></td><td class="xv-num" colspan="2"><b>Valor</b></td></tr>`;
       const fila = (n, ok, t) => t3(esc(n), t, ok ? 'CUMPLE' : 'NO CUMPLE');
-      res = `<div class="xlsx-section">Cargas térmicas y caudal de ventilación</div><table class="xlsx-table"><tbody>${hd}
+      const p9 = t => `<p style="font-size:9pt;line-height:1.35;margin:4px 0 6px;text-align:justify">${t}</p>`;
+      const salTx = { muro: 'la parte alta de los muros laterales', cumbrera: 'una cumbrera ventilada', ambos: 'la parte alta de los muros laterales y una cumbrera ventilada' }[s.sal];
+      const intro = `<div class="xlsx-section">1. Objetivo y bases de cálculo</div>`
+        + p9(`Se dimensionan las aberturas de ventilación natural de la nave para evacuar el calor interior y renovar el aire de la zona de trabajo. El aire entra por aberturas en la parte baja de los muros laterales y sale por ${salTx}. El diseño considera solo el efecto chimenea en calma, sin viento, que es la condición desfavorable; el viento se informa como verificación.`)
+        + p9('Bases: DS 594 MINSAL (Art. 33, 34, 35, 96 y 98); ASHRAE Handbook — Fundamentals 2025, cap. 16 (ventilación natural) y cap. 18 (temperatura sol-aire); CIBSE AM10, 2ª ed. (2026) y BS 5925:1991 (aberturas en serie); ISO 6946:2017 (resistencias superficiales).')
+        + `<div class="xlsx-section">2. Descripción de la nave y datos principales</div>`
+        + p9(`${s.tipo === 'cerrado' ? 'Galpón cerrado' : 'Edificio de dos muros laterales con techo y frentes abiertos'}, techo ${s.techo === '2a' ? 'a dos aguas' : 'a una agua'}, de ${N(s.L, 2)} m de largo y ${N(s.B, 2)} m de ancho, con ${s.techo === '2a' ? 'altura de alero ' + N(s.ha, 2) + ' m y cumbrera a ' + N(s.hc, 2) + ' m' : 'muro bajo de ' + N(s.ha, 2) + ' m y muro alto de ' + N(s.hc, 2) + ' m'}, a ${N(s.alt, 0)} m de altitud. Trabajan ${N(s.N, 0)} personas por turno (carga de trabajo ${esc(VN_CLASE[s.clase].nom.split(' (')[0].toLowerCase())}, M = ${N(s.M, 0)} kcal/h). Temperatura exterior de diseño ${N(s.Te, 1)} °C y aumento admisible ΔT = ${N(s.dT, 1)} °C, con temperatura interior ${N(r.Ti, 1)} °C. Cubierta ${s.color}${s.ais ? ' con aislación de ' + N(s.e, 0) + ' mm (λ = ' + N(s.lam, 3) + ' W/(m·K))' : ' sin aislación'}, irradiancia ${N(s.I, 0)} W/m².`);
+      const figs = `<div class="xlsx-section">5. Corte, elevaciones y planta de cubierta con las aberturas diseñadas</div>`
+        + `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVentilacion(s, r, { id: 'vnPrintFig' })}</div>`
+        + (r.Qab > 0 ? (s.techo === '2a' ? ['lat'] : ['bajo', 'alto']).map(m => `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnElevacion(s, r, m)}</div>`).join('')
+          + (r.frC > 0 ? `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnCubierta(s, r)}</div>` : '') : '');
+      const okTot = r.cumpleGeo && !r.fallas.length;
+      const concl = `<div style="break-inside:avoid;page-break-inside:avoid"><div class="xlsx-section">8. Conclusión</div>` + p9(okTot
+        ? `La ventilación natural resuelve el caudal de diseño de ${m3h(r.Q)} m³/h (${N(r.ach, 1)} renovaciones por hora).${r.Qab > 0 ? ` Se requieren aberturas inferiores con ${N(r.AiBr, 2)} m² de vano en los muros laterales (franja de ${N(r.g.hi, 2)} m desde ${N(s.z0, 2)} m)${r.frC < 1 ? `, aberturas superiores con ${N(r.AsMBr, 2)} m² (franja de ${N(r.g.hs, 2)} m bajo el alero)` : ''}${r.frC > 0 ? ` y una cumbrera ventilada de ${N(r.g.Lc, 1)} m de largo con garganta de ${N(s.w, 2)} m` : ''}.` : ' Los frentes abiertos bastan.'} Se cumplen el volumen por trabajador y la velocidad máxima de 1 m/s del DS 594.`
+        : `Las aberturas necesarias no caben en la nave con los datos adoptados. La capacidad natural máxima es de ${m3h(r.Qmax)} m³/h y se requiere extracción mecánica de ${m3h(r.Qmec)} m³/h${isFinite(r.nExt) ? ` (${r.nExt} extractores)` : ''}, o bien modificar las aberturas según lo indicado en las verificaciones.`) + '</div>';
+      res = intro + `<div class="xlsx-section">3. Cargas térmicas y caudal de ventilación</div><table class="xlsx-table"><tbody>${hd}
         ${t3('Área de planta [m²]', 'L·B', N(r.Aplanta, 1))}
         ${t3('Volumen interior V [m³]', 'L·(B·h alero + B·f/2)', N(r.V, 0))}
         ${t3('Área de cubierta [m²]', (s.techo === '2a' ? 'L·2·√((B/2)² + f²)' : 'L·√(B² + f²)') + ', f = h cumbrera − h alero', N(r.Atecho, 1))}
@@ -69143,7 +69226,7 @@ function renderVentilacion(container) {
         ${t3('Q<sub>personas</sub> [m³/h]', '20 m³/h · N (DS 594 Art. 34)', m3h(r.Qper))}
         ${t3('<b>Q de diseño [m³/h]</b>', 'máx(Q<sub>calor</sub>; Q<sub>personas</sub>)', '<b>' + m3h(r.Q) + '</b>')}
         ${t3('Renovaciones por hora [1/h]', 'Q/V', N(r.ach, 1))}</tbody></table>
-        <div class="xlsx-section">Aberturas por efecto chimenea</div><table class="xlsx-table"><tbody>${hd}
+        <div class="xlsx-section">4. Aberturas por efecto chimenea</div><table class="xlsx-table"><tbody>${hd}
         ${r.Qfr > 0 ? t3('Caudal por los dos frentes abiertos [m³/h]', '2·(C<sub>d</sub>/3)·B·h alero·√(g·h alero·ΔT/T<sub>i</sub>)', m3h(r.Qfr)) + t3('Caudal que deben dar las aberturas [m³/h]', 'Q − Q<sub>frentes</sub>', m3h(r.Qab)) : ''}
         ${r.Qab > 0 ? t3('Altura de chimenea Δh [m]', 'z<sub>sup</sub> − z<sub>inf</sub> = ' + N(g.zs, 2) + ' − ' + N(g.zi, 2), N(g.dh, 2))
           + t3('Área efectiva combinada A* [m²]', 'Q/(C<sub>d</sub>·√(2·g·Δh·ΔT/T<sub>i</sub>)), C<sub>d</sub> = 0,65', N(r.Aes, 2))
@@ -69156,22 +69239,24 @@ function renderVentilacion(container) {
           + (r.frC > 0 ? t3('<b>Área bruta de cumbrera [m²]</b>', (r.frC < 1 ? N(s.fr, 0) + ' % de A<sub>sup</sub>' : 'A<sub>sup</sub>') + '/área libre (' + N(s.phiC, 0) + ' %)', '<b>' + N(r.AsCBr, 2) + '</b>')
             + t3('Largo de cumbrera ventilada L<sub>c</sub> [m]', 'área bruta/w, w = ' + N(s.w, 2) + ' m', N(g.Lc, 1)) : '')
           : t3('Aberturas', 'los frentes abiertos dan el caudal', '—')}</tbody></table>
-        <div class="xlsx-section">Verificaciones</div><table class="xlsx-table"><tbody>
+        ${figs}
+        <div class="xlsx-section">6. Verificaciones</div><table class="xlsx-table"><tbody>
         ${s.N > 0 ? fila('Volumen por trabajador ≥ 10 m³ (DS 594 Art. 34)', r.Vtrab >= 10, 'V/N = ' + N(r.Vtrab, 0) + ' m³') : ''}
         ${r.Qab > 0 ? fila('Velocidad en aberturas inferiores ≤ 1 m/s (DS 594 Art. 35)', r.vi <= r.vmax + 1e-9, 'v = Q/A<sub>inf</sub> = ' + N(r.vi, 2) + ' m/s') : ''}
         ${r.checks.map(c => fila(c.nom, c.ok, c.txt)).join('')}
         ${t3('T interior y límite TGBH (DS 594 Art. 96), referencia', 'T<sub>i</sub> = ' + N(r.Ti, 1) + ' °C; límite ' + N(r.clase.tgbh, 1) + ' °C', r.Ti <= r.clase.tgbh ? 'bajo el límite' : 'medir TGBH')}</tbody></table>
-        <div class="xlsx-section">Viento y extracción mecánica</div><table class="xlsx-table"><tbody>
+        <div class="xlsx-section">7. Viento y extracción mecánica</div><table class="xlsx-table"><tbody>
         ${isFinite(r.Qv) ? t3('Caudal por viento [m³/h] (informativo)', 'C<sub>v</sub>·A<sub>inf</sub>·U = ' + N(s.Cv, 2) + '·' + N(r.AiEf, 2) + '·' + N(s.U, 1), m3h(r.Qv)) : ''}
         ${r.Qmec > 0 ? t3('Capacidad natural máxima [m³/h]', esc(r.maxTxt), m3h(r.Qmax)) + t3('<b>Extracción mecánica requerida [m³/h]</b>', 'Q − Q<sub>natural máx</sub>', '<b>' + m3h(r.Qmec) + '</b>')
           + t3('Referencia 6 cambios/h [m³/h] (DS 594 Art. 34)', '6·V', m3h(r.Qmec6)) + (isFinite(r.nExt) ? t3('N° de extractores', 'Q<sub>mec</sub>/q<sub>extractor</sub> = ' + m3h(r.QmecDis) + '/' + N(s.qExt, 0), String(r.nExt)) : '')
           : t3('Extracción mecánica', 'la ventilación natural basta', '—')}</tbody></table>
-        ${r.avisos.map(a => `<p style="font-size:8pt">${esc(a)}</p>`).join('')}`;
+        ${r.avisos.map(a => `<p style="font-size:8pt">${esc(a)}</p>`).join('')}${concl}`;
     }
     const fu = `<div class="xlsx-section">Fuentes</div><table class="xlsx-table"><tbody>
       ${tr('DS 594 MINSAL', 'Art. 33, 34, 35, 96 y 98')}${tr('ASHRAE Handbook — Fundamentals 2025', 'cap. 16 (chimenea, viento), cap. 18 (sol-aire), cap. 1 (presión)')}
       ${tr('CIBSE AM10 2ª ed. (2026); BS 5925:1991', 'aberturas en serie')}${tr('ISO 6946:2017', 'R<sub>si</sub>, R<sub>se</sub>')}${tr('ASHRAE 90.1-2019', 'iluminación (si se usó el valor sugerido)')}</tbody></table>`;
-    xlsxSetPrintSheets(datos, fig + res + fu, fig + res);
+    const fuN = fu.replace('<div class="xlsx-section">Fuentes</div>', '<div class="xlsx-section">9. Fuentes</div>');
+    xlsxSetPrintSheets('', (r.ok ? res : fig + res) + fuN + (s.anexo ? datos : ''), r.ok ? res : fig + res);
   }
   container.querySelectorAll('input,select').forEach(el => { el.addEventListener('input', recalc); el.addEventListener('change', recalc); });
   recalc();
