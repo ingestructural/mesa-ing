@@ -70767,28 +70767,50 @@ async function impConEspera(btn, txt, fn) {
    (antes aparecía sobre la planilla nueva con la memoria de la anterior). */
 const VERMEM = {ruta:null, t:0, nombre:''};
 const VERMEM_HOJA_PROPIA = { ventilacion: () => { const c = document.getElementById('vn_anexo'); return !!(c && c.checked); } };   // valor: ¿agregar la planilla completa como anexo?
-// Memoria con portada e índice (formato del Constructor) a partir de la hoja de impresión propia de la planilla:
-// cada «N. Título» pasa a capítulo del índice; un «ANEXO …» (barra de título) va en hoja nueva como anexo.
-function memHojaPropiaBloques(sheet) {
+// Memoria con portada e índice (formato ING del Constructor) a partir de la hoja de impresión propia de la planilla:
+// bloques nativos (párrafos Arial 12, tablas mp-t con leyenda «Tabla N:», figuras «Figura N:»); se detiene en el «ANEXO …» propio.
+async function memHojaPropiaBloques(sheet) {
   const raiz = sheet && (sheet.querySelector('.xlsx-sheet') || sheet); if (!raiz) return [];
-  const B = []; let act = null, anexo = false;
-  const cerrar = () => { if (act && act.html.trim()) B.push({t:'hoja', html:'<div class="xlsx-sheet">' + act.html + '</div>'}); act = null; };
-  Array.from(raiz.children).forEach(ch => {
-    const tx = (ch.textContent || '').trim();
-    if (anexo) return;
-    if (ch.classList.contains('xlsx-title-bar') && /^ANEXO/i.test(tx)) { cerrar(); anexo = true; return; }   // el anexo propio no va: el anexo es la planilla completa
-    if (!anexo && ch.classList.contains('xlsx-section') && /^\d+\.\s/.test(tx)) { cerrar(); B.push({t:'h1', text:tx.replace(/^\d+\.\s*/, '').toUpperCase()}); act = {html:''}; return; }
-    if (ch.querySelector && ch.querySelector('.xlsx-section') && /^\d+\.\s/.test((ch.querySelector('.xlsx-section').textContent || '').trim()) && !anexo) {   // bloque envuelto (conclusión)
-      const sec = ch.querySelector('.xlsx-section'), t2 = sec.textContent.trim(); cerrar(); B.push({t:'h1', text:t2.replace(/^\d+\.\s*/, '').toUpperCase()});
-      const cl = ch.cloneNode(true); cl.querySelector('.xlsx-section').remove(); act = {html:cl.outerHTML}; return;
-    }
-    if (!act) act = {html:''};
-    act.html += ch.outerHTML;
-  });
-  cerrar();
-  let n1 = 0; B.forEach(b => { if (b.t === 'h1') b.num = `${++n1}.`; });
-  return B;
-}   // «Ver memoria PDF» = su memoria propia; la planilla va como anexo solo si el usuario lo marca
+  const txt = el => { const c = el.cloneNode(true); c.querySelectorAll('sub').forEach(x => x.replaceWith('_' + x.textContent)); c.querySelectorAll('sup').forEach(x => x.replaceWith('^' + x.textContent));
+    c.querySelectorAll('br').forEach(x => x.replaceWith(' ')); return c.textContent.replace(/\s+/g, ' ').trim(); };
+  const B = []; let n1 = 0, nT = 0, nF = 0, cap1 = '', fin = false;
+  const esSub = el => el.tagName === 'DIV' && /^\d+\.\d+\s/.test((el.textContent || '').trim()) && !el.querySelector('table,svg') && (el.style.fontWeight === '700' || el.style.fontWeight === 'bold');
+  const tabla = t => {
+    let filas = Array.from(t.querySelectorAll('tr')).map(tr => Array.from(tr.children).map(td => txt(td)));
+    if (!filas.length) return;
+    const tr0 = t.querySelector('tr'), negrita = tr0 && Array.from(tr0.children).every(td => td.querySelector('b') && txt(td) === txt(td.querySelector('b')));
+    let head = null; if (negrita) { head = filas[0]; filas = filas.slice(1); }
+    const nc = Math.max(...filas.map(f => f.length), head ? head.length : 0);
+    filas = filas.map(f => f.concat(Array(nc - f.length).fill('')));
+    if (!head) head = /fuentes/i.test(cap1) && nc === 2 ? ['Fuente', 'Uso en el cálculo'] : /cumplimiento|verificaci/i.test(cap1) && nc === 3 ? ['Verificación', 'Detalle', 'Estado']
+      : nc === 2 ? ['Concepto', 'Valor'] : nc === 3 ? ['Concepto', 'Detalle', 'Valor'] : Array(nc).fill('');
+    const widths = nc === 2 ? [5200, 4720] : nc === 3 ? [3500, 4220, 2200] : Array(nc).fill(Math.round(9920 / nc));
+    const align = nc === 2 ? ['l', 'l'] : nc === 3 ? ['l', 'l', 'c'] : Array(nc).fill('l');
+    B.push({t:'table', cap:`Tabla ${++nT}: ${cap1 || 'Cálculo'}`, head, rows:filas, widths, align});
+  };
+  const figs = [];
+  const visitar = el => {
+    if (fin || !el || el.nodeType !== 1) return;
+    const tx = (el.textContent || '').trim();
+    if (el.classList.contains('xlsx-title-bar')) { if (/^ANEXO/i.test(tx)) fin = true; return; }
+    if (el.classList.contains('xlsx-section')) { if (/^\d+\.\s/.test(tx)) { cap1 = tx.replace(/^\d+\.\s*/, ''); B.push({t:'h1', num:`${++n1}.`, text:cap1.toUpperCase()}); } else { cap1 = tx; B.push({t:'pb2', text:tx}); } return; }
+    if (esSub(el)) { const m = tx.match(/^(\d+\.\d+)\s+(.*)$/); cap1 = m[2]; B.push({t:'h2', num:m[1], text:m[2]}); return; }
+    if (el.tagName === 'TABLE') { tabla(el); return; }
+    if (el.tagName.toLowerCase() === 'svg') { const k = B.length; B.push({t:'_fig'}); figs.push([k, el]); return; }
+    if (el.tagName === 'P') { const t = txt(el); if (t) B.push({t:'p', text:t}); return; }
+    if (el.querySelector('table,svg,.xlsx-section,p,div')) { Array.from(el.children).forEach(visitar); return; }
+    const t = txt(el); if (t) B.push({t:'p', text:t});
+  };
+  Array.from(raiz.children).forEach(visitar);
+  for (const [k, sv] of figs) {   // SVG → PNG; el título dibujado pasa a la leyenda «Figura N:»
+    const c = sv.cloneNode(true), t0 = Array.from(c.querySelectorAll('text')).find(x => x.getAttribute('font-weight') === '700' && +x.getAttribute('y') <= 20);
+    const tit = t0 ? t0.textContent.trim() : 'Corte transversal de la nave con las aberturas'; if (t0) t0.remove();
+    const png = await mvsSvgPng(c.outerHTML);
+    B[k] = png ? {t:'fig', src:png.src, w:png.w, h:png.h, ancho:100, cap:`Figura ${++nF}: ${tit}`} : {t:'p', text:''};
+  }
+  return B.filter(b => !(b.t === 'p' && !b.text) && b.t !== '_fig');
+}
+
 (function(){
   const orig = window.mcmVerPdf;
   window.mcmVerPdf = function(blob, nombre) {
@@ -70807,7 +70829,7 @@ async function verMemoriaPdf(btn) {
     fsToast('Generando la memoria de «' + (VERMEM.nombre || 'esta planilla') + '»… tarda unos segundos.');
     const cap = await mvsCapturaObj(true); if (!cap) return;
     await impConEspera(btn, 'Generando PDF…', async () => {
-      const {P, Pt} = impProyecto(cap), B = memHojaPropiaBloques(document.getElementById('printSheetCompleto'));
+      const {P, Pt} = impProyecto(cap), B = await memHojaPropiaBloques(document.getElementById('printSheetCompleto'));
       if (VERMEM_HOJA_PROPIA[(location.hash || '').replace('#', '')]() && cap.hoja) B.push({t:'pb'}, {t:'ha', text:'ANEXO A — PLANILLA DE CÁLCULO (IMPRESIÓN COMPLETA)'},
         {t:'p', text:`Impresión completa de la planilla «${cap.nombre}» de la Mesa de Cálculo de ING Estructural, con los datos de entrada, el desarrollo del cálculo y los esquemas.`}, {t:'hoja', html:cap.hoja});
       const R = await mpgPaginar({proy:Pt}, B, {indicePortada:true});
