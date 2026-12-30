@@ -70766,7 +70766,29 @@ async function impConEspera(btn, txt, fn) {
    El PDF tarda varios segundos. Si mientras tanto se abre otra planilla, el visor NO se muestra
    (antes aparecía sobre la planilla nueva con la memoria de la anterior). */
 const VERMEM = {ruta:null, t:0, nombre:''};
-const VERMEM_HOJA_PROPIA = { ventilacion: true };   // «Ver memoria PDF» = su memoria propia; la planilla va como anexo solo si el usuario lo marca
+const VERMEM_HOJA_PROPIA = { ventilacion: () => { const c = document.getElementById('vn_anexo'); return !!(c && c.checked); } };   // valor: ¿agregar la planilla completa como anexo?
+// Memoria con portada e índice (formato del Constructor) a partir de la hoja de impresión propia de la planilla:
+// cada «N. Título» pasa a capítulo del índice; un «ANEXO …» (barra de título) va en hoja nueva como anexo.
+function memHojaPropiaBloques(sheet) {
+  const raiz = sheet && (sheet.querySelector('.xlsx-sheet') || sheet); if (!raiz) return [];
+  const B = []; let act = null, anexo = false;
+  const cerrar = () => { if (act && act.html.trim()) B.push({t:'hoja', html:'<div class="xlsx-sheet">' + act.html + '</div>'}); act = null; };
+  Array.from(raiz.children).forEach(ch => {
+    const tx = (ch.textContent || '').trim();
+    if (anexo) return;
+    if (ch.classList.contains('xlsx-title-bar') && /^ANEXO/i.test(tx)) { cerrar(); anexo = true; return; }   // el anexo propio no va: el anexo es la planilla completa
+    if (!anexo && ch.classList.contains('xlsx-section') && /^\d+\.\s/.test(tx)) { cerrar(); B.push({t:'h1', text:tx.replace(/^\d+\.\s*/, '').toUpperCase()}); act = {html:''}; return; }
+    if (ch.querySelector && ch.querySelector('.xlsx-section') && /^\d+\.\s/.test((ch.querySelector('.xlsx-section').textContent || '').trim()) && !anexo) {   // bloque envuelto (conclusión)
+      const sec = ch.querySelector('.xlsx-section'), t2 = sec.textContent.trim(); cerrar(); B.push({t:'h1', text:t2.replace(/^\d+\.\s*/, '').toUpperCase()});
+      const cl = ch.cloneNode(true); cl.querySelector('.xlsx-section').remove(); act = {html:cl.outerHTML}; return;
+    }
+    if (!act) act = {html:''};
+    act.html += ch.outerHTML;
+  });
+  cerrar();
+  let n1 = 0; B.forEach(b => { if (b.t === 'h1') b.num = `${++n1}.`; });
+  return B;
+}   // «Ver memoria PDF» = su memoria propia; la planilla va como anexo solo si el usuario lo marca
 (function(){
   const orig = window.mcmVerPdf;
   window.mcmVerPdf = function(blob, nombre) {
@@ -70783,7 +70805,14 @@ async function verMemoriaPdf(btn) {
   if (VERMEM_HOJA_PROPIA[(location.hash || '').replace('#', '')]) {  // planillas cuya hoja de impresión ES la memoria (anexo optativo propio)
     if (typeof calcAvisoBloqueo === 'function' && calcAvisoBloqueo()) return;
     fsToast('Generando la memoria de «' + (VERMEM.nombre || 'esta planilla') + '»… tarda unos segundos.');
-    await impConEspera(btn, 'Generando PDF…', async () => { const o = await exportarPDF(false, true, true); mcmVerPdf(o.blob, o.nombre); });
+    const cap = await mvsCapturaObj(true); if (!cap) return;
+    await impConEspera(btn, 'Generando PDF…', async () => {
+      const {P, Pt} = impProyecto(cap), B = memHojaPropiaBloques(document.getElementById('printSheetCompleto'));
+      if (VERMEM_HOJA_PROPIA[(location.hash || '').replace('#', '')]() && cap.hoja) B.push({t:'pb'}, {t:'ha', text:'ANEXO A — PLANILLA DE CÁLCULO (IMPRESIÓN COMPLETA)'},
+        {t:'p', text:`Impresión completa de la planilla «${cap.nombre}» de la Mesa de Cálculo de ING Estructural, con los datos de entrada, el desarrollo del cálculo y los esquemas.`}, {t:'hoja', html:cap.hoja});
+      const R = await mpgPaginar({proy:Pt}, B, {indicePortada:true});
+      mcmVerPdf(await mpgAPdf(R.html), (nombreArchivoProyecto() || mvsNombreBase(cap, P)) + '.pdf');
+    });
     return;
   }
   fsToast('Generando la memoria de «' + (VERMEM.nombre || 'esta planilla') + '»… tarda unos segundos.');
