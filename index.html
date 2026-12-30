@@ -1444,7 +1444,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       el.replaceWith(sp);
     });
   }
-  async function exportarPDF(resumen, soloBlob){ // soloBlob: devuelve {blob, nombre} sin entregar (paquete de revisión)
+  async function exportarPDF(resumen, soloBlob, conFirma){ // soloBlob: devuelve {blob, nombre} sin entregar (paquete de revisión); conFirma: con la imagen de la firma
     if (!soloBlob && typeof calcAvisoBloqueo === 'function' && calcAvisoBloqueo()) return;
     var btn = document.getElementById('pdfBtn'), txt0 = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Generando…'; }
@@ -1486,7 +1486,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
         wrap.querySelectorAll('.calc-save-bar, button, .print-actions, details, datalist').forEach(function(n){ n.remove(); });
         cont.appendChild(wrap);
       }
-      cont.insertAdjacentHTML('beforeend', firmaIngHtml({sinImagen:!!soloBlob}));   // pie de firma (sin la imagen en el paquete de revisión externa)
+      cont.insertAdjacentHTML('beforeend', firmaIngHtml({sinImagen:!!soloBlob && !conFirma}));   // pie de firma (sin la imagen en el paquete de revisión externa)
       pdfResolverColores(cont);
       var nombre = nombreArchivoProyecto() ? nombreArchivoProyecto() + (resumen ? ' - Resumen' : '') + '.pdf'
         : (titulo.replace(/\s*—\s*/g, ' - ').replace(/[\\/:*?"<>|()]+/g, '').replace(/\s+/g, '_').slice(0, 70) || 'Mesa') + (resumen ? '_Resumen' : '') + '_' + new Date().toISOString().slice(0, 10) + '.pdf';
@@ -69094,6 +69094,9 @@ function svgVnPersiana(s, r, opt) {  // detalle en corte de la persiana lateral 
   const defs = `<defs><marker id="vnPerA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#0060c1"/></marker><marker id="vnPerC" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#111"/></marker></defs>`;
   return `<svg ${opt && opt.id ? `id="${opt.id}"` : ''} viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:'IBM Plex Sans',Arial,sans-serif">${defs}${g}</svg>`;
 }
+function vnFigFija(html) {   // en la hoja de impresión / PDF: SVG con ancho y alto fijos (html2canvas no respeta width 100 % + max-width)
+  return html.replace(/<svg([^>]*?)viewBox="0 0 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)" width="100%" style="max-width:\d+px;/g, (m, a, w, h) => `<svg${a}viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="max-width:100%;`);
+}
 function vnElevacionesHtml(s, r) {
   if (!r.ok || !(r.Qab > 0) || !r.g) return '<p class="note">Sin aberturas que dibujar.</p>';
   const muros = s.techo === '2a' ? ['lat'] : ['bajo', 'alto'];
@@ -69362,10 +69365,11 @@ function renderVentilacion(container) {
         + p9('Bases: DS 594 MINSAL (Art. 33, 34, 35, 96 y 98); ASHRAE Handbook — Fundamentals 2025, cap. 16 (ventilación natural) y cap. 18 (temperatura sol-aire); CIBSE AM10, 2ª ed. (2026) y BS 5925:1991 (aberturas en serie); ISO 6946:2017 (resistencias superficiales).')
         + `<div class="xlsx-section">2. Descripción de la nave y datos principales</div>`
         + p9(`${s.tipo === 'cerrado' ? 'Galpón cerrado' : 'Edificio de dos muros laterales con techo y frentes abiertos'}, techo ${s.techo === '2a' ? 'a dos aguas' : 'a una agua'}, de ${N(s.L, 2)} m de largo y ${N(s.B, 2)} m de ancho, con ${s.techo === '2a' ? 'altura de alero ' + N(s.ha, 2) + ' m y cumbrera a ' + N(s.hc, 2) + ' m' : 'muro bajo de ' + N(s.ha, 2) + ' m y muro alto de ' + N(s.hc, 2) + ' m'}, a ${N(s.alt, 0)} m de altitud. Trabajan ${N(s.N, 0)} personas por turno (carga de trabajo ${esc(VN_CLASE[s.clase].nom.split(' (')[0].toLowerCase())}, M = ${N(s.M, 0)} kcal/h). Temperatura exterior de diseño ${N(s.Te, 1)} °C y aumento admisible ΔT = ${N(s.dT, 1)} °C, con temperatura interior ${N(r.Ti, 1)} °C. Cubierta ${s.color}${s.ais ? ' con aislación de ' + N(s.e, 0) + ' mm (λ = ' + N(s.lam, 3) + ' W/(m·K))' : ' sin aislación'}, irradiancia ${N(s.I, 0)} W/m².`);
-      const figs = ``
+      let figs = ``
         + `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVentilacion(s, r, { id: 'vnPrintFig' })}</div>`
         + (r.Qab > 0 ? (s.techo === '2a' ? ['lat'] : ['bajo', 'alto']).map(m => `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnElevacion(s, r, m)}</div>`).join('')
           + (r.frC > 0 ? `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnCubierta(s, r)}</div><div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnLucarna(s, r)}</div>` + (r.pers ? `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnPersiana(s, r)}</div>` : '') : '') : '');
+      figs = vnFigFija(figs);
       const okTot = r.cumpleGeo && !r.fallas.length;
       const concl = `<div style="break-inside:avoid;page-break-inside:avoid"><div class="xlsx-section">7. Conclusión</div>` + p9(okTot
         ? `La ventilación natural resuelve el caudal de diseño de ${m3h(r.Q)} m³/h (${N(r.ach, 1)} renovaciones por hora).${r.Qab > 0 ? ` Se requieren aberturas inferiores con ${N(r.AiBr, 2)} m² de vano en los muros laterales (${s.modo === 'vanos' ? `${r.nT * s.nv} ventanas por muro de ${N(s.bv, 2)} × ${N(r.g.hi, 2)} m, ${s.nv > 1 ? s.nv : 'una'} por tramo entre marcos,` : `franja continua de ${N(r.Lu, 2)} × ${N(r.g.hi, 2)} m`} desde ${N(s.z0, 2)} m)${r.frC < 1 ? `, aberturas superiores con ${N(r.AsMBr, 2)} m² (${s.modo === 'vanos' ? `ventanas de ${N(s.bv, 2)} × ${N(r.g.hs, 2)} m` : `franja continua de ${N(r.Lu, 2)} × ${N(r.g.hs, 2)} m`} bajo el alero)` : ''}${r.frC > 0 ? ` y una cumbrera ventilada de ${N(r.g.Lc, 1)} m de largo con garganta de ${N(s.w, 2)} m` : ''}.` : ' Los frentes abiertos bastan.'} Se cumplen el volumen por trabajador y la velocidad máxima de 1 m/s del DS 594.`
@@ -70762,6 +70766,7 @@ async function impConEspera(btn, txt, fn) {
    El PDF tarda varios segundos. Si mientras tanto se abre otra planilla, el visor NO se muestra
    (antes aparecía sobre la planilla nueva con la memoria de la anterior). */
 const VERMEM = {ruta:null, t:0, nombre:''};
+const VERMEM_HOJA_PROPIA = { ventilacion: true };   // «Ver memoria PDF» = su memoria propia; la planilla va como anexo solo si el usuario lo marca
 (function(){
   const orig = window.mcmVerPdf;
   window.mcmVerPdf = function(blob, nombre) {
@@ -70775,6 +70780,12 @@ async function verMemoriaPdf(btn) {
   const h1 = document.querySelector('#mainView .calc-head h1');
   VERMEM.ruta = location.hash; VERMEM.t = Date.now(); VERMEM.nombre = h1 ? h1.textContent.trim() : '';
   if (window.__verPdfOpciones) { verPdfMenu(btn); return; }          // Asimilación: memoria y memoria detallada
+  if (VERMEM_HOJA_PROPIA[(location.hash || '').replace('#', '')]) {  // planillas cuya hoja de impresión ES la memoria (anexo optativo propio)
+    if (typeof calcAvisoBloqueo === 'function' && calcAvisoBloqueo()) return;
+    fsToast('Generando la memoria de «' + (VERMEM.nombre || 'esta planilla') + '»… tarda unos segundos.');
+    await impConEspera(btn, 'Generando PDF…', async () => { const o = await exportarPDF(false, true, true); mcmVerPdf(o.blob, o.nombre); });
+    return;
+  }
   fsToast('Generando la memoria de «' + (VERMEM.nombre || 'esta planilla') + '»… tarda unos segundos.');
   const inf = impInformePropio();
   if (inf && inf.tipo === 'mem') {                                   // informe propio (fuego, transformadores, puentes)
