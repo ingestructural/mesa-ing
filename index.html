@@ -68711,6 +68711,13 @@ function vnQchim(Aef, dh, Ti, Te) { return (Aef > 0 && dh > 0 && Ti > Te) ? VN_C
 /* Abertura vertical única grande (frontis abierto), plano neutro a media altura: Q = Cd/3·W·H·√(g·H·ΔT/Ti) */
 function vnQfrontis(W, H, Ti, Te) { return (W > 0 && H > 0 && Ti > Te) ? VN_CD / 3 * W * H * Math.sqrt(VN_G * H * (Ti - Te) / (Ti + 273.15)) : 0; }
 
+// Persianas fijas industriales de aluminio extruido (fichas Greenheck, submittal publicado; área libre para 48 × 48 in)
+const VN_PERSIANAS = {
+  esd635: { nom: 'Greenheck ESD-635 (aleta drenable)', prof: 0.152, ang: 35, paso: 0.102, esp: 2, libre: 58.8, vAgua: 6.35, hMin: 0.305, bMax: 3.048,
+    fuente: 'Greenheck ESD-635, submittal: profundidad 6 in (152 mm), aletas a 35° cada ≈ 4 in (102 mm), aluminio 6063-T5 de 2 mm, área libre 58,8 % (48 × 48 in), inicio de penetración de agua 1.250 fpm (6,35 m/s) de velocidad en área libre, tamaño mínimo 12 × 12 in, sección única máx. 120 in (3,05 m)' },
+  eac601: { nom: 'Greenheck EAC-601 (aleta drenable)', prof: 0.152, ang: 45, paso: 0.165, esp: 2, libre: 46.3, vAgua: 5.20, hMin: NaN, bMax: NaN,
+    fuente: 'Greenheck EAC-601, submittal: profundidad 6 in (152 mm), aletas a 45° cada ≈ 6,5 in (165 mm), aluminio 6063-T5 de 2 mm, área libre 46,3 % (48 × 48 in), inicio de penetración de agua 1.024 fpm (5,20 m/s)' }
+};
 function calcVentilacion(s) {
   const r = { falta: [], invalido: [], fallas: [], avisos: [] };
   const req = (k, nom, cond) => { if (!isFinite(s[k])) r.falta.push(nom); else if (cond && !cond(s[k])) r.invalido.push(nom + ' fuera de rango'); };
@@ -68798,6 +68805,13 @@ function calcVentilacion(s) {
   Object.assign(r, { Aes, AiEf, AsEf, vlim, frC, g });
   r.phiL = isFinite(s.phiL) ? s.phiL : 100;
   r.hLat = s.sal !== 'muro' ? s.w * phiC / (2 * r.phiL / 100) : 0;   // alto libre mínimo de cada costado de la lucarna
+  r.pers = VN_PERSIANAS[s.pers] || null;
+  if (r.pers && r.hLat > 0) {                                      // persiana elegida: n.º de aletas, alto adoptado y velocidad en área libre
+    const P = r.pers;
+    r.nAl = Math.max(Math.ceil(r.hLat / P.paso - 1e-9), isFinite(P.hMin) ? Math.ceil(P.hMin / P.paso - 1e-9) : 1);
+    r.hAd = r.nAl * P.paso;
+  }
+  if (r.pers && r.hAd > 0 && g.Lc > 0) r.vPers = r.Qab * frC / (2 * g.Lc * r.hAd * r.phiL / 100);
   r.AiBr = AiEf / phiI; r.AsMBr = (1 - frC) * AsEf / phiS; r.AsCBr = frC * AsEf / phiC;
   r.vi = AiEf > 0 ? r.Q / AiEf : 0;
   // verificaciones geométricas
@@ -68809,6 +68823,8 @@ function calcVentilacion(s) {
     chk('Franja inferior cabe en el muro bajo', s.z0 + g.hi <= s.ha + 1e-9, `z₀ + h_inf = ${vnN(s.z0 + g.hi, 2)} m ≤ h alero = ${vnN(s.ha, 2)} m`);
     if (frC < 1) chk('Franjas inferior y superior no se traslapan', s.z0 + g.hi <= r.hUp - g.hs + 1e-9, `z₀ + h_inf = ${vnN(s.z0 + g.hi, 2)} m ≤ ${vnN(r.hUp - g.hs, 2)} m (borde inferior de la franja superior)`);
     if (frC > 0) chk('Cumbrera ventilada cabe en el largo de la nave', g.Lc <= s.L + 1e-9, `L_c = ${vnN(g.Lc, 1)} m ≤ L = ${vnN(s.L, 1)} m`);
+    if (frC > 0 && isFinite(r.vPers)) chk('Velocidad en persiana lateral bajo el inicio de penetración de agua (ficha)', r.vPers <= r.pers.vAgua, `v = ${vnN(r.vPers, 2)} m/s ≤ ${vnN(r.pers.vAgua, 2)} m/s`);
+    if (frC > 0 && r.pers && isFinite(r.pers.bMax)) { const nT = vnTramos(s, s.L).n, tramoC = nT > 1 ? g.Lc / nT : g.Lc; if (tramoC > r.pers.bMax) r.avisos.push(`Cada tramo de persiana lateral de la lucarna mide ${vnN(tramoC, 2)} m, más que la sección única máxima de ${vnN(r.pers.bMax, 2)} m de la ficha: se arma en secciones con montantes intermedios.`); }
   }
   r.cumpleGeo = !r.fallas.length;
   // capacidad máxima geométrica si no cabe: mitad del muro para cada franja y cumbrera en todo el largo
@@ -69030,10 +69046,58 @@ function svgVnLucarna(s, r, opt) {   // corte transversal del aireador de cumbre
   const defs = `<defs><marker id="vnLucA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#0060c1"/></marker><marker id="vnLucF" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker><marker id="vnLucC" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#111"/></marker></defs>`;
   return `<svg ${opt && opt.id ? `id="${opt.id}"` : ''} viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:'IBM Plex Sans',Arial,sans-serif">${defs}${g}</svg>`;
 }
+function svgVnPersiana(s, r, opt) {  // detalle en corte de la persiana lateral de la lucarna (modelo de referencia)
+  const P = r.pers; if (!P || !(r.nAl > 0)) return '';
+  const W = 680, H = 345, k = 0.42, x0 = 230, nS = Math.min(r.nAl, 5), corta = r.nAl > nS;
+  const d = P.prof * 1000 * k, p = P.paso * 1000 * k, dy = Math.min(d * Math.tan(P.ang * Math.PI / 180), 1.6 * p);
+  const yTop = 60, yBot = yTop + 10 + (nS - 1) * p + dy + 8, xe = x0 + d;
+  let g = '';
+  // marco: dintel y alféizar (canales) y malla antipájaros en la cara interior
+  g += `<polyline points="${x0},${yTop + 8} ${x0},${yTop} ${xe},${yTop} ${xe},${yTop + 8}" fill="none" stroke="#111" stroke-width="2"/>`;
+  g += `<polyline points="${x0},${yBot - 8} ${x0},${yBot} ${xe},${yBot} ${xe},${yBot - 8}" fill="none" stroke="#111" stroke-width="2"/>`;
+  g += `<line x1="${x0 - 6}" y1="${yTop}" x2="${x0 - 6}" y2="${yBot}" stroke="#555" stroke-width="1" stroke-dasharray="2 2"/>`;
+  // aletas: bajan hacia el exterior para botar el agua; labio drenable en el borde exterior
+  for (let i = 0; i < nS; i++) {
+    const y = yTop + 10 + i * p, ya = y + dy;
+    if (ya > yBot - 2) break;
+    g += `<line x1="${x0}" y1="${y}" x2="${xe}" y2="${ya}" stroke="#c0392b" stroke-width="2.4"/>`;
+    g += `<polyline points="${xe - 7},${ya - 9} ${xe - 7},${ya - 3} ${xe},${ya}" fill="none" stroke="#c0392b" stroke-width="1"/>`;
+  }
+  if (corta) g += `<text x="${(x0 + xe) / 2}" y="${yBot + 16}" font-size="9.5" fill="#555" text-anchor="middle">se dibujan ${nS} de ${r.nAl} aletas</text>`;
+  // aire que sale: entre aletas, del interior de la lucarna al exterior
+  const ym = yTop + 10 + p * 1.5;
+  const sl = dy / d, ya0 = ym - 60 * sl, ya9 = ym + (d + 55) * sl;
+  g += `<line x1="${x0 - 60}" y1="${ya0}" x2="${xe + 55}" y2="${ya9}" stroke="#0060c1" stroke-width="1.4" marker-end="url(#vnPerA)"/>`;
+  g += `<text x="${x0 - 96}" y="${ya0 - 6}" font-size="10" fill="#0060c1">interior</text><text x="${xe + 58}" y="${ya9 + 14}" font-size="10" fill="#0060c1">exterior</text>`;
+  // cotas: profundidad, paso, ángulo, alto adoptado
+  const cH = (xa, xb, y, t) => `<line x1="${xa}" y1="${y}" x2="${xb}" y2="${y}" stroke="#111" stroke-width="0.8" marker-start="url(#vnPerC)" marker-end="url(#vnPerC)"/><line x1="${xa}" y1="${y - 5}" x2="${xa}" y2="${y + 5}" stroke="#111" stroke-width="0.6"/><line x1="${xb}" y1="${y - 5}" x2="${xb}" y2="${y + 5}" stroke="#111" stroke-width="0.6"/><text x="${(xa + xb) / 2}" y="${y - 5}" font-size="10.5" font-weight="700" text-anchor="middle">${t}</text>`;
+  const cV = (x, ya, yb, t, an) => `<line x1="${x}" y1="${ya}" x2="${x}" y2="${yb}" stroke="#111" stroke-width="0.8" marker-start="url(#vnPerC)" marker-end="url(#vnPerC)"/><text x="${x + (an === 'end' ? -6 : 6)}" y="${(ya + yb) / 2 + 4}" font-size="10.5" font-weight="700" text-anchor="${an}">${t}</text>`;
+  g += cH(x0, xe, yTop - 14, `${vnN(P.prof * 1000, 0)} mm`);
+  g += cV(xe + 22, yTop + 10, yTop + 10 + p, `paso ${vnN(P.paso * 1000, 0)} mm`, 'start');
+  g += cV(x0 - 110, yTop, yBot, `h = ${r.nAl} × ${vnN(P.paso * 1000, 0)} = ${vnN(r.hAd, 2)} m`, 'end');
+  const ya1 = yTop + 10 + p * (nS - 1);
+  g += `<line x1="${x0}" y1="${ya1}" x2="${x0 + d * 0.75}" y2="${ya1}" stroke="#555" stroke-width="0.6" stroke-dasharray="3 2"/>`;
+  g += `<path d="M${x0 + d * 0.6},${ya1} A${d * 0.6},${d * 0.6} 0 0 1 ${x0 + d * 0.6 * Math.cos(P.ang * Math.PI / 180)},${ya1 + d * 0.6 * Math.sin(P.ang * Math.PI / 180)}" fill="none" stroke="#111" stroke-width="0.8"/>`;
+  g += `<text x="${x0 + d * 0.66}" y="${ya1 + 18}" font-size="10.5" font-weight="700">${vnN(P.ang, 0)}°</text>`;
+  // notas
+  const nx = 440, nota = (px, py, ny, t) => `<line x1="${px}" y1="${py}" x2="${nx - 6}" y2="${ny}" stroke="#555" stroke-width="0.6"/><circle cx="${px}" cy="${py}" r="1.8" fill="#555"/><text x="${nx}" y="${ny + 4}" font-size="10">${t}</text>`;
+  g += nota(xe - 4, yTop, 50, 'marco (dintel) de aluminio extruido');
+  g += nota((x0 + xe) / 2, yTop + 10 + dy / 2, 80, `aleta fija drenable a ${vnN(P.ang, 0)}°, aluminio ${vnN(P.esp, 0)} mm`);
+  g += nota(xe - 6, yTop + 10 + dy - 5, 110, 'labio de drenaje de la aleta');
+  g += nota(x0 - 6, yTop + 2.5 * p, 140, 'malla antipájaros, cara interior');
+  g += nota(xe - 4, yBot, 170, 'alféizar con descarga de agua al exterior');
+  g += `<text x="${nx}" y="210" font-size="9.5" fill="#333">${esc(P.nom)} o equivalente</text>`;
+  g += `<text x="${nx}" y="226" font-size="9.5" fill="#333">área libre ${vnN(P.libre, 1)} % (ficha, 1,22 × 1,22 m)</text>`;
+  if (isFinite(r.vPers)) g += `<text x="${nx}" y="242" font-size="9.5" fill="#333">v área libre = ${vnN(r.vPers, 2)} m/s ≤ ${vnN(P.vAgua, 2)} m/s (agua)</text>`;
+  g += `<text x="50" y="16" font-size="12" font-weight="700">Detalle de la persiana lateral de la lucarna (corte)</text>`;
+  g += `<text x="${W - 4}" y="${H - 6}" font-size="9" fill="#666" text-anchor="end">esquemático · dimensiones del modelo de referencia según ficha del fabricante · la otra cara es simétrica</text>`;
+  const defs = `<defs><marker id="vnPerA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#0060c1"/></marker><marker id="vnPerC" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#111"/></marker></defs>`;
+  return `<svg ${opt && opt.id ? `id="${opt.id}"` : ''} viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px;font-family:'IBM Plex Sans',Arial,sans-serif">${defs}${g}</svg>`;
+}
 function vnElevacionesHtml(s, r) {
   if (!r.ok || !(r.Qab > 0) || !r.g) return '<p class="note">Sin aberturas que dibujar.</p>';
   const muros = s.techo === '2a' ? ['lat'] : ['bajo', 'alto'];
-  return muros.map(m => `<div style="margin:.3rem 0">${svgVnElevacion(s, r, m)}</div>`).join('') + (r.frC > 0 ? `<div style="margin:.3rem 0">${svgVnCubierta(s, r)}</div><div style="margin:.3rem 0">${svgVnLucarna(s, r)}</div>` : '');
+  return muros.map(m => `<div style="margin:.3rem 0">${svgVnElevacion(s, r, m)}</div>`).join('') + (r.frC > 0 ? `<div style="margin:.3rem 0">${svgVnCubierta(s, r)}</div><div style="margin:.3rem 0">${svgVnLucarna(s, r)}</div>` + (r.pers ? `<div style="margin:.3rem 0">${svgVnPersiana(s, r)}</div>` : '') : '');
 }
 
 function renderVentilacion(container) {
@@ -69105,6 +69169,7 @@ function renderVentilacion(container) {
         ${fldS('vn_phiS', 'Área libre de la persiana o celosía superior, de su ficha [%]', '100')}
         ${fld('vn_w', 'w — ancho libre de la garganta de la cumbrera [m]')}
         ${fldS('vn_phiC', 'Área libre del aireador de cumbrera, de su ficha [%]', '100')}
+        ${sel('vn_pers', 'Persiana lateral de la lucarna (modelo de referencia)', [['', 'Otra / no definida (ingresar % de área libre)'], ...Object.entries(VN_PERSIANAS).map(([k, P]) => [k, P.nom])])}
         ${fldS('vn_phiL', 'Área libre de las persianas laterales de la lucarna, de su ficha [%]', '100')}
         ${fldS('vn_fr', 'Parte del área de salida que va por la cumbrera [%]', '50')}
       </div>
@@ -69136,9 +69201,10 @@ function renderVentilacion(container) {
   $('vn_ejemplo').addEventListener('click', () => {
     const v = { vn_tipo: 'cerrado', vn_techo: '2a', vn_L: '60', vn_B: '25', vn_ha: '7', vn_hc: '9,5', vn_alt: '500', vn_N: '30', vn_clase: 'liviana', vn_M: '270', vn_cont: 'no',
       vn_Peq: '60', vn_fuEq: '0,6', vn_Ppr: '0', vn_Wil: '8,8', vn_color: 'clara', vn_I: '1000', vn_ais: 'si', vn_e: '50', vn_lam: '0,040', vn_Te: '27', vn_dT: '3',
-      vn_sal: 'ambos', vn_z0: '0,5', vn_fu: '80', vn_rel: '1', vn_phiI: '50', vn_phiS: '50', vn_w: '0,6', vn_phiC: '100', vn_phiL: '50', vn_fr: '50', vn_U: '2', vn_Cv: '0.5', vn_qExt: '13000', vn_modo: 'continua', vn_sep: '', vn_bv: '', vn_nv: '1' };
+      vn_sal: 'ambos', vn_z0: '0,5', vn_fu: '80', vn_rel: '1', vn_phiI: '50', vn_phiS: '50', vn_w: '0,6', vn_phiC: '100', vn_pers: 'esd635', vn_phiL: '58,8', vn_fr: '50', vn_U: '2', vn_Cv: '0.5', vn_qExt: '13000', vn_modo: 'continua', vn_sep: '', vn_bv: '', vn_nv: '1' };
     Object.entries(v).forEach(([k, x]) => { const e = $(k); if (e) e.value = x; }); recalc(); window.scrollTo({ top: 0, behavior: 'smooth' });
   });
+  $('vn_pers').addEventListener('change', () => { const P = VN_PERSIANAS[$('vn_pers').value]; if (P) { $('vn_phiL').value = String(P.libre).replace('.', ','); recalc(); } });
   $('vn_ejemplo2').addEventListener('click', () => {   // mismo galpón del ejemplo 1, con ventanas discretas: marcos a 6 m, una ventana de 4 m por tramo
     $('vn_ejemplo').click();
     Object.entries({ vn_modo: 'vanos', vn_sep: '6', vn_bv: '4', vn_nv: '1' }).forEach(([k, x]) => { $(k).value = x; }); recalc();
@@ -69149,13 +69215,13 @@ function renderVentilacion(container) {
       N: num('vn_N'), clase: $('vn_clase').value, M: num('vn_M'), cont: $('vn_cont').value === 'si',
       Peq: num('vn_Peq'), fuEq: num('vn_fuEq'), Ppr: num('vn_Ppr'), Wil: num('vn_Wil'), color: $('vn_color').value, I: num('vn_I'),
       ais: $('vn_ais').value === 'si', e: num('vn_e'), lam: num('vn_lam'), Te: num('vn_Te'), dT: num('vn_dT'),
-      sal: $('vn_sal').value, z0: num('vn_z0'), fu: num('vn_fu'), rel: num('vn_rel'), phiI: num('vn_phiI'), phiS: num('vn_phiS'), w: num('vn_w'), phiC: num('vn_phiC'), phiL: num('vn_phiL'), fr: num('vn_fr'),
+      sal: $('vn_sal').value, z0: num('vn_z0'), fu: num('vn_fu'), rel: num('vn_rel'), phiI: num('vn_phiI'), phiS: num('vn_phiS'), w: num('vn_w'), phiC: num('vn_phiC'), phiL: num('vn_phiL'), pers: $('vn_pers').value, fr: num('vn_fr'),
       U: num('vn_U'), Cv: parseFloat($('vn_Cv').value), qExt: num('vn_qExt'), sep: num('vn_sep'), modo: $('vn_modo').value, bv: num('vn_bv'), nv: num('vn_nv'), anexo: $('vn_anexo').checked };
   }
   const m3h = q => N(q * 3600, 0);
   function recalc() {
     const s = leer();
-    const vis = { vn_fu: s.modo !== 'vanos', vn_bv: s.modo === 'vanos', vn_nv: s.modo === 'vanos', vn_e: s.ais, vn_lam: s.ais, vn_phiS: s.sal !== 'cumbrera', vn_w: s.sal !== 'muro', vn_phiC: s.sal !== 'muro', vn_phiL: s.sal !== 'muro', vn_fr: s.sal === 'ambos' };
+    const vis = { vn_fu: s.modo !== 'vanos', vn_bv: s.modo === 'vanos', vn_nv: s.modo === 'vanos', vn_e: s.ais, vn_lam: s.ais, vn_phiS: s.sal !== 'cumbrera', vn_w: s.sal !== 'muro', vn_phiC: s.sal !== 'muro', vn_phiL: s.sal !== 'muro', vn_pers: s.sal !== 'muro', vn_fr: s.sal === 'ambos' };
     Object.entries(vis).forEach(([k, v]) => { $(k + '_f').style.display = v ? '' : 'none'; });
     const r = calcVentilacion(s);
     window.VN_LAST = { s, r };
@@ -69261,6 +69327,7 @@ function renderVentilacion(container) {
       <tr><td>ISO 6946:2017</td><td>Resistencias superficiales R<sub>si</sub> = 0,17 y R<sub>se</sub> = 0,04 m²K/W (flujo descendente)</td></tr>
       <tr><td>DS 594 Art. 98</td><td>Costo energético por actividad (valores sugeridos de M)</td></tr>
       <tr><td>ASHRAE 90.1-2019, Tablas 9.5.1 y 9.6.1</td><td>Densidad de potencia de iluminación sugerida</td></tr>
+      ${window.VN_LAST && VN_LAST.r.pers ? `<tr><td>Ficha del fabricante (persiana de referencia)</td><td>${esc(VN_LAST.r.pers.fuente)}</td></tr>` : ''}
       <tr><td>Soler &amp; Palau, catálogo HCTB/HCTT</td><td>Caudales máximos de extractores de techo sugeridos</td></tr></table>`;
   }
   function vnPrint(s, r) {
@@ -69296,7 +69363,7 @@ function renderVentilacion(container) {
       const figs = ``
         + `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVentilacion(s, r, { id: 'vnPrintFig' })}</div>`
         + (r.Qab > 0 ? (s.techo === '2a' ? ['lat'] : ['bajo', 'alto']).map(m => `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnElevacion(s, r, m)}</div>`).join('')
-          + (r.frC > 0 ? `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnCubierta(s, r)}</div><div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnLucarna(s, r)}</div>` : '') : '');
+          + (r.frC > 0 ? `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnCubierta(s, r)}</div><div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnLucarna(s, r)}</div>` + (r.pers ? `<div style="text-align:center;margin:.3rem 0;break-inside:avoid">${svgVnPersiana(s, r)}</div>` : '') : '') : '');
       const okTot = r.cumpleGeo && !r.fallas.length;
       const concl = `<div style="break-inside:avoid;page-break-inside:avoid"><div class="xlsx-section">7. Conclusión</div>` + p9(okTot
         ? `La ventilación natural resuelve el caudal de diseño de ${m3h(r.Q)} m³/h (${N(r.ach, 1)} renovaciones por hora).${r.Qab > 0 ? ` Se requieren aberturas inferiores con ${N(r.AiBr, 2)} m² de vano en los muros laterales (${s.modo === 'vanos' ? `${r.nT * s.nv} ventanas por muro de ${N(s.bv, 2)} × ${N(r.g.hi, 2)} m, ${s.nv > 1 ? s.nv : 'una'} por tramo entre marcos,` : `franja continua de ${N(r.Lu, 2)} × ${N(r.g.hi, 2)} m`} desde ${N(s.z0, 2)} m)${r.frC < 1 ? `, aberturas superiores con ${N(r.AsMBr, 2)} m² (${s.modo === 'vanos' ? `ventanas de ${N(s.bv, 2)} × ${N(r.g.hs, 2)} m` : `franja continua de ${N(r.Lu, 2)} × ${N(r.g.hs, 2)} m`} bajo el alero)` : ''}${r.frC > 0 ? ` y una cumbrera ventilada de ${N(r.g.Lc, 1)} m de largo con garganta de ${N(s.w, 2)} m` : ''}.` : ' Los frentes abiertos bastan.'} Se cumplen el volumen por trabajador y la velocidad máxima de 1 m/s del DS 594.`
@@ -69339,9 +69406,11 @@ function renderVentilacion(container) {
             + t3(s.modo === 'vanos' ? 'Alto de las ventanas superiores [m]' : 'Franja superior [m]', 'área bruta/(' + r.nSup + ' muro' + (r.nSup > 1 ? 's' : '') + ' · L<sub>u</sub>)', N(g.hs, 2) + ' (de ' + N(r.hUp - g.hs, 2) + ' a ' + N(r.hUp, 2) + ' m)') : '')
           + (r.frC > 0 ? t3('<b>Área bruta de cumbrera [m²]</b>', (r.frC < 1 ? N(s.fr, 0) + ' % de A<sub>sup</sub>' : 'A<sub>sup</sub>') + '/área libre (' + N(s.phiC, 0) + ' %)', '<b>' + N(r.AsCBr, 2) + '</b>')
             + t3('Largo de cumbrera ventilada L<sub>c</sub> [m]', 'área bruta/w, w = ' + N(s.w, 2) + ' m', N(g.Lc, 1))
-            + t3('Alto libre mínimo de cada persiana lateral de la lucarna h<sub>lat</sub> [m]', '2·h<sub>lat</sub>·' + N(r.phiL, 0) + ' % ≥ w·' + N(s.phiC, 0) + ' % → h<sub>lat</sub> = w·' + N(s.phiC, 0) + ' %/(2·' + N(r.phiL, 0) + ' %)', N(r.hLat, 2)) : '')
+            + t3('Alto libre mínimo de cada persiana lateral de la lucarna h<sub>lat</sub> [m]', '2·h<sub>lat</sub>·' + N(r.phiL, 0) + ' % ≥ w·' + N(s.phiC, 0) + ' % → h<sub>lat</sub> = w·' + N(s.phiC, 0) + ' %/(2·' + N(r.phiL, 0) + ' %)', N(r.hLat, 2))
+            + (r.pers && r.nAl > 0 ? t3('Persiana lateral adoptada', esc(r.pers.nom) + ' o equivalente: ' + N(r.pers.prof * 1000, 0) + ' mm de profundidad, aletas a ' + N(r.pers.ang, 0) + '° cada ' + N(r.pers.paso * 1000, 0) + ' mm', r.nAl + ' aletas; h = ' + N(r.hAd, 2) + ' m')
+              + (isFinite(r.vPers) ? t3('Velocidad en el área libre de la persiana [m/s]', 'Q<sub>cumbrera</sub>/(2·L<sub>c</sub>·h·' + N(r.phiL, 1) + ' %)', N(r.vPers, 2)) : '') : '') : '')
           : t3('Aberturas', 'los frentes abiertos dan el caudal', '—')}</tbody></table>
-        ${vnSub}6.2 Geometría y esquema de las aberturas diseñadas: corte, elevación de los muros laterales, planta de cubierta y corte de la lucarna</div>${figs}
+        ${vnSub}6.2 Geometría y esquema de las aberturas diseñadas: corte, elevación de los muros laterales, planta de cubierta, corte de la lucarna y detalle de la persiana lateral</div>${figs}
         ${vnSub}6.3 Verificaciones de cumplimiento</div><table class="xlsx-table"><tbody>
         ${s.N > 0 ? fila('Volumen por trabajador ≥ 10 m³ (DS 594 Art. 34)', r.Vtrab >= 10, 'V/N = ' + N(r.Vtrab, 0) + ' m³') : ''}
         ${r.Qab > 0 ? fila('Velocidad en aberturas inferiores ≤ 1 m/s (DS 594 Art. 35)', r.vi <= r.vmax + 1e-9, 'v = Q/A<sub>inf</sub> = ' + N(r.vi, 2) + ' m/s') : ''}
@@ -69351,7 +69420,7 @@ function renderVentilacion(container) {
     }
     const fu = `<div class="xlsx-section">Fuentes</div><table class="xlsx-table"><tbody>
       ${tr('DS 594 MINSAL', 'Art. 33, 34, 35, 96 y 98')}${tr('ASHRAE Handbook — Fundamentals 2025', 'cap. 16 (chimenea, viento), cap. 18 (sol-aire), cap. 1 (presión)')}
-      ${tr('CIBSE AM10 2ª ed. (2026); BS 5925:1991', 'aberturas en serie')}${tr('ISO 6946:2017', 'R<sub>si</sub>, R<sub>se</sub>')}${tr('ASHRAE 90.1-2019', 'iluminación (si se usó el valor sugerido)')}</tbody></table>`;
+      ${tr('CIBSE AM10 2ª ed. (2026); BS 5925:1991', 'aberturas en serie')}${tr('ISO 6946:2017', 'R<sub>si</sub>, R<sub>se</sub>')}${tr('ASHRAE 90.1-2019', 'iluminación (si se usó el valor sugerido)')}${r.ok && r.pers ? tr('Ficha del fabricante', esc(r.pers.fuente)) : ''}</tbody></table>`;
     const fuN = fu.replace('<div class="xlsx-section">Fuentes</div>', '<div class="xlsx-section">8. Fuentes</div>');
     xlsxSetPrintSheets('', (r.ok ? res : fig + res) + fuN + (s.anexo ? datos : ''), r.ok ? res : fig + res);
   }
