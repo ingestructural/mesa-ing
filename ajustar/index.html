@@ -1,0 +1,144 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ajustar Word · ING Estructural</title><link rel="icon" href="../icon-192.png"><!-- Ajustar: muestra un Word en hojas y permite subir, bajar o pasar de hoja cada bloque (30-12-2026). Mismo programa que la skill ajuste-hojas-ing --><style>
+body{margin:0;background:#E4E8EE;font-family:Arial,sans-serif}
+#top[hidden]{display:none}#top{position:sticky;top:0;z-index:9;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#1F3864;color:#fff;padding:8px 14px;font-size:14px}
+#top span{flex:1 1 260px}#top button,#bar button{font:600 13px Arial;border:1px solid #A9B8D0;background:#fff;color:#1F3864;border-radius:4px;padding:6px 10px;cursor:pointer}
+#top button:hover,#bar button:hover{border-color:#2E5395;background:#EAF0FA}
+#ini{max-width:640px;margin:48px auto;background:#fff;border-radius:10px;padding:28px;box-shadow:0 1px 6px rgba(0,0,0,.18);color:#1F3864}#ini h1{font-size:20px;margin:0 0 8px}#ini p{margin:0 0 14px;color:#333;font-size:15px;line-height:1.45}#ini label{display:block;border:2px dashed #2E5395;border-radius:8px;padding:28px 14px;text-align:center;cursor:pointer;font-weight:700}#ini label.sobre{background:#EAF0FA}
+#wrap{position:relative;overflow-x:auto;padding:16px 0}
+.hoja{position:relative;overflow:hidden;background:#fff;margin:0 auto 16px;box-shadow:0 1px 6px rgba(0,0,0,.25);box-sizing:border-box}
+.hoja>header,.hoja>footer{position:absolute}.hoja>.cu{position:absolute}
+#doc .docx,#doc .hoja{hyphens:manual}p[class*="docx-num-"]::before{display:inline-block;min-width:var(--sg,0);text-indent:0;tab-size:0;white-space:pre;background-size:contain!important;background-repeat:no-repeat!important}[data-k]:hover{outline:1px dashed #2E5395;outline-offset:2px}.brk{box-shadow:0 -3px 0 0 #D9480F}
+#bar{position:absolute;z-index:5;display:none;gap:4px;background:#fff;border:1px solid #A9B8D0;border-radius:6px;padding:3px;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1F3864;color:#fff;padding:8px 14px;border-radius:6px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
+@media print{#ini,#sty{display:none!important}body{background:#fff}#top,#bar,#toast{display:none!important}#wrap{padding:0;overflow:visible}.hoja{margin:0;box-shadow:none;break-after:page}.hoja:last-child{break-after:auto}.brk{box-shadow:none}[data-k]:hover{outline:none}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style></head><body>
+<div id="top" hidden><span id="msg">Abriendo el documento…</span><button id="reset" hidden>Restablecer diseño</button><button id="word">Guardar Word</button><button id="pdf">Guardar PDF</button><button id="otro">Abrir otro</button></div>
+<main id="ini"><h1>Ajustar un documento Word</h1><p>Muestra el Word en hojas y pone los botones «A hoja siguiente», «＋ espacio» y «− espacio» sobre cada bloque. Al terminar guarda el Word y el PDF ajustados. El archivo no sale de este equipo.</p><label id="zona">Elija el Word (.docx) o suéltelo aquí<input type="file" id="arch" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden></label><p id="err" role="alert" style="color:#B91C1C;margin:14px 0 0"></p></main>
+<div id="wrap"><div id="doc"></div><div id="bar"><button data-l="brk"></button><button data-l="mas" title="Baja el bloque y todo lo que sigue">＋ espacio</button><button data-l="menos" title="Sube el bloque y todo lo que sigue">− espacio</button></div></div>
+<div id="toast" role="status"></div><div id="sty"></div><style id="pag"></style>
+<script src="jszip.min.js"></script><script src="docx-preview.min.js"></script><script src="../norma/ajuste-ing.js"></script>
+<script>
+let NOM="", bin=null, CL="", mg=null, PT=[612,792]; const VEC={}, W="http://schemas.openxmlformats.org/wordprocessingml/2006/main", PASO=12, $=i=>document.getElementById(i);
+let LAY={}, B=[], G={}, CAB, PIE, act=null;
+const toast=t=>{ $("toast").textContent=t; $("toast").style.opacity=1; clearTimeout(toast.t); toast.t=setTimeout(()=>$("toast").style.opacity=0,1800); };
+const xml=s=>new DOMParser().parseFromString(s,"application/xml"), H=(e,n)=>e?[...e.children].filter(x=>x.localName===n):[], h1=(e,n)=>H(e,n)[0], at=(e,n)=>e&&e.getAttributeNS(W,n);
+const on=e=>!!e&&!["0","false","off"].includes(at(e,"val"));
+// bloques del cuerpo en el mismo orden en que se dibujan
+const bloques=b=>[...b.children].flatMap(e=>e.localName==="sdt"?bloques(h1(e,"sdtContent")):["p","tbl"].includes(e.localName)?[e]:[]);
+// los campos PAGE y NUMPAGES se cambian por marcas que cada hoja completa
+function marcas(d){
+  for(const f of [...d.getElementsByTagNameNS(W,"fldSimple")]){ const m=/\b(NUMPAGES|SECTIONPAGES|PAGE)\b/.exec(at(f,"instr")||""), t=f.getElementsByTagNameNS(W,"t")[0]; if(m&&t) t.textContent=m[1]==="PAGE"?"§P§":"§N§"; }
+  for(const p of d.getElementsByTagNameNS(W,"p")){ let g=null;
+    for(const r of [...p.getElementsByTagNameNS(W,"r")]){ const c=h1(r,"fldChar"), k=c&&at(c,"fldCharType");
+      if(k==="begin") g=[r]; else if(g) g.push(r);
+      if(k==="end"&&g){ const m=/\b(NUMPAGES|SECTIONPAGES|PAGE)\b/.exec(g.map(x=>h1(x,"instrText")?h1(x,"instrText").textContent:"").join(""));
+        if(m){ [...g[0].children].forEach(x=>x.localName!=="rPr"&&x.remove()); const t=d.createElementNS(W,"w:t"); t.textContent=m[1]==="PAGE"?"§P§":"§N§"; g[0].appendChild(t); g.slice(1).forEach(x=>x.remove()); } g=null; } } } }
+// un campo escrito completo dentro de un solo tramo se separa, para que se dibuje igual que en Word
+function separar(d){ for(const r of [...d.getElementsByTagNameNS(W,"r")]){ const tb=H(r,"t").some(t=>t.textContent.includes("\t")); if(!tb&&!(H(r,"fldChar").length&&r.children.length>2)) continue; const pr=h1(r,"rPr");
+  const nuevo=e=>{ const n=d.createElementNS(W,"w:r"); if(pr) n.appendChild(pr.cloneNode(true)); n.appendChild(e); r.before(n); };
+  for(const e of [...r.children]){ if(e===pr) continue; if(e.localName==="t"&&e.textContent.includes("\t")) e.textContent.split("\t").forEach((s,i)=>{ if(i) nuevo(d.createElementNS(W,"w:tab")); if(s){ const t=d.createElementNS(W,"w:t"); t.setAttribute("xml:space","preserve"); t.textContent=s; nuevo(t); } }); else nuevo(e); }
+  r.remove(); } }
+async function abrir(){
+  const z=await JSZip.loadAsync(bin); if(!z.file("word/document.xml")) throw new Error("el archivo no es un Word .docx");
+  { const s=xml(await z.file("word/document.xml").async("string")).getElementsByTagNameNS(W,"sectPr")[0], a=(e,n,d)=>{ const v=parseFloat(at(e,n)); return isFinite(v)?v:d; }, q=h1(s,"pgSz"), m=h1(s,"pgMar");
+    PT=[a(q,"w",12240)/20,a(q,"h",15840)/20]; mg={top:a(m,"top",1440),bottom:a(m,"bottom",1440),left:a(m,"left",1440),right:a(m,"right",1440),header:a(m,"header",720),footer:a(m,"footer",720)};
+    $("pag").textContent=`@page{size:${PT[0]}pt ${PT[1]}pt;margin:0}`; }
+  for(const n of Object.keys(z.files).filter(n=>/^word\/(header|footer|document)[^/]*\.xml$/.test(n))){ const d=xml(await z.file(n).async("string")); separar(d); if(!/document/.test(n)) marcas(d); z.file(n,new XMLSerializer().serializeToString(d)); }
+  // imágenes EMF/WMF: el navegador no las dibuja; la vista usa su copia PNG (el Word conserva la original)
+  if(Object.keys(VEC).length){ for(const n in VEC) z.file(n+".png",VEC[n],{base64:true}); for(const n of Object.keys(z.files).filter(n=>/^word\/_rels\/.*\.rels$/.test(n))){ let s=await z.file(n).async("string"); for(const v in VEC) s=s.replaceAll('"'+v.slice(5)+'"','"'+v.slice(5)+'.png"').replaceAll('"/'+v+'"','"/'+v+'.png"'); z.file(n,s); } }
+  const est={}, sx=z.file("word/styles.xml"); if(sx) for(const s of xml(await sx.async("string")).getElementsByTagNameNS(W,"style")) est[at(s,"styleId")]={p:h1(s,"pPr"),b:at(h1(s,"basedOn"),"val"),d:at(s,"type")==="paragraph"&&at(s,"default")==="1"};
+  const prop=(p,n)=>{ const pp=h1(p,"pPr"), d=h1(pp,n); if(d) return on(d); for(let s=at(h1(pp,"pStyle"),"val"),i=0;s&&est[s]&&i<12;s=est[s].b,i++){ const x=h1(est[s].p,n); if(x) return on(x); } return false; };
+  // ajustes solo de la vista: estilo por defecto explícito y viñetas de fuente Symbol/Wingdings
+  const def=Object.keys(est).find(k=>est[k].d);
+  if(def) for(const n of Object.keys(z.files).filter(n=>/^word\/(document|header[^/]*|footer[^/]*)\.xml$/.test(n))){ const d=xml(await z.file(n).async("string"));
+    for(const p of d.getElementsByTagNameNS(W,"p")){ let pp=h1(p,"pPr"); if(!pp){ pp=d.createElementNS(W,"w:pPr"); p.insertBefore(pp,p.firstChild); } if(!h1(pp,"pStyle")){ const s=d.createElementNS(W,"w:pStyle"); s.setAttributeNS(W,"w:val",def); pp.insertBefore(s,pp.firstChild); } }
+    z.file(n,new XMLSerializer().serializeToString(d)); }
+  const nx=z.file("word/numbering.xml"); if(nx){ const d=xml(await nx.async("string")); for(const l of d.getElementsByTagNameNS(W,"lvlText")){ const v=at(l,"val")||""; if(/[\uE000-\uF8FF]/.test(v)){ l.setAttributeNS(W,"w:val",v.replace(/\uF0A7/g,"▪").replace(/\uF0FC/g,"✓").replace(/\uF0D8/g,"➢").replace(/[\uE000-\uF8FF]/g,"•")); const rp=h1(l.parentNode,"rPr"), f=h1(rp,"rFonts"); if(f) f.remove(); } } z.file("word/numbering.xml",new XMLSerializer().serializeToString(d)); }
+  const X=bloques(xml(await z.file("word/document.xml").async("string")).getElementsByTagNameNS(W,"body")[0]);
+  const tmp=document.createElement("div"); tmp.style.cssText="position:absolute;left:-20000px;top:0"; document.body.appendChild(tmp);
+  await docx.renderAsync(await z.generateAsync({type:"arraybuffer"}),tmp,$("sty"),{inWrapper:false,breakPages:false,ignoreLastRenderedPageBreak:true,useBase64URL:true,experimental:true}); await new Promise(r=>setTimeout(r,800));
+  await document.fonts.ready; await Promise.all([...tmp.querySelectorAll("img")].map(i=>i.decode().catch(()=>{})));
+  // viñetas: el texto parte en la sangría, como en Word
+  tmp.querySelectorAll('p[class*="docx-num-"]').forEach(p=>{ const s=parseFloat(getComputedStyle(p).textIndent)||0; p.style.setProperty("--sg",Math.max(0,-s)+"px"); });
+  // viñeta escrita a mano (signo + tabulación): la tabulación llega justo a la sangría
+  tmp.querySelectorAll("article p").forEach(p=>{ const c=getComputedStyle(p), t=p.querySelector(".docx-tab-stop"); if(!t||!(parseFloat(c.textIndent)<0)) return; const a=p.getBoundingClientRect().left+parseFloat(c.paddingLeft)-t.getBoundingClientRect().left; if(a>1) t.style.cssText+=`;display:inline-block;word-spacing:0;text-indent:0;width:${a}px`; });
+  const S=[...tmp.querySelectorAll("section")], s=S[0], c=getComputedStyle(s);
+  const R=S.flatMap(q=>[...q.querySelector("article").children]);
+  G={w:parseFloat(c.width),h:parseFloat(c.minHeight)||PT[1]*96/72,l:c.paddingLeft,cls:s.className};
+  if(c.boxSizing!=="border-box") G.w+=parseFloat(c.paddingLeft)+parseFloat(c.paddingRight);
+  CAB=s.querySelector("header"); PIE=s.querySelector("footer");
+  // en encabezado y pie, la tabulación empuja lo que sigue hacia la derecha
+  for(const e of [CAB,PIE]) if(e) e.querySelectorAll(".docx-tab-stop").forEach(t=>{ const p=t.closest("p"), run=t.closest("p>span"); if(!p||!run) return; p.style.display="flex"; run.style.whiteSpace="pre"; if(run.firstElementChild===t){ const g=document.createElement("span"); g.style.flex="1"; run.before(g); } t.remove(); });
+  G.cw=G.w-(mg.left+mg.right)/15; G.top=mg.top/15; G.bot=mg.bottom/15; G.hd=mg.header/15; G.ft=mg.footer/15; G.l=mg.left/15;
+  G.ok=R.length===X.length; let salta=false;
+  R.forEach((el,i)=>{ const x=X[i], p=G.ok&&x.localName==="p", brs=p?[...x.getElementsByTagNameNS(W,"br")].filter(b=>at(b,"type")==="page"):[], txt=el.textContent.trim();
+    const sec=p&&h1(h1(x,"pPr"),"sectPr"), tSec=sec&&at(h1(sec,"type"),"val");
+    // un salto de página al inicio del párrafo mueve el párrafo; al final mueve lo que sigue
+    let antes=false; if(brs.length){ let t=""; for(const e of x.getElementsByTagNameNS(W,"*")){ if(e===brs[0]) break; if(e.localName==="t") t+=e.textContent; } antes=!!txt&&!t.trim(); }
+    const b={el,i,k:"b"+i,tabla:el.tagName==="TABLE"||!!(x&&x.localName==="tbl"),vacio:!txt&&!el.querySelector("img,svg,canvas"),keep:p&&prop(x,"keepNext"),F:salta||antes||(p&&prop(x,"pageBreakBefore"))};
+    b.mt=parseFloat(getComputedStyle(el).marginTop)||0; salta=(brs.length>0&&!antes)||(!!sec&&tSec!=="continuous"); el.dataset.k=b.k; B.push(b); });
+  tmp.remove();
+  if(!G.ok){ $("word").disabled=true; $("word").title="Este Word tiene elementos que no se pueden vincular con la vista: use Guardar PDF"; }
+  pintar(); $("msg").textContent=NOM+" · pase el mouse sobre un bloque para subirlo, bajarlo o pasarlo de hoja"; const mal=[...document.querySelectorAll(".cu img")].filter(i=>!i.naturalWidth).length; if(mal) $("msg").textContent="ATENCIÓN: "+mal+" imagen(es) del Word no se pueden mostrar. No emita el PDF desde esta hoja. · "+$("msg").textContent;
+}
+const salto=b=>{ const L=LAY[b.k]||{}; return L.brk===undefined?b.F:L.brk; };
+function nuevaHoja(){ const p=document.createElement("section"); p.className=G.cls+" hoja"; p.style.cssText=`width:${G.w}px;height:${G.h}px;min-height:0;padding:0`;
+  const pon=(e,css)=>{ if(!e) return null; const n=e.cloneNode(true); n.style.cssText=`position:absolute;margin:0;min-height:0;left:${G.l}px;width:${G.cw}px;`+css; p.appendChild(n); return n; };
+  const c=pon(CAB,`top:${G.hd}px`), f=pon(PIE,`bottom:${G.ft}px`), cu=document.createElement("article"); cu.className="cu"; p.appendChild(cu); $("doc").appendChild(p);
+  const t=Math.max(G.top,c?G.hd+c.offsetHeight:0), b=Math.max(G.bot,f?G.ft+f.offsetHeight:0);
+  cu.style.cssText=`left:${G.l}px;width:${G.cw}px;top:${t}px;display:flow-root;margin:0`; cu.max=G.h-t-b; return cu; }
+function pintar(){ const y=scrollY; $("bar").style.display="none"; $("doc").innerHTML=""; let cu=nuevaHoja(), primera=true;
+  const cabe=()=>cu.offsetHeight<=cu.max+.5, otra=()=>{ cu=nuevaHoja(); primera=false; };
+  const poner=b=>{ const L=LAY[b.k]||{}, el=b.el; el.classList.toggle("brk",L.brk===true); el.style.marginTop=(!cu.children.length&&!primera)?"0px":Math.max(0,b.mt+(L.esp||0)*PASO)+"px"; cu.appendChild(el); };
+  for(const b of B){
+    if(salto(b)&&cu.children.length) otra();
+    if(b.vacio&&!cu.children.length&&!primera&&!LAY[b.k]){ b.el.remove(); continue; }
+    poner(b); if(cabe()) continue;
+    // no cabe: pasa a la hoja siguiente junto con los títulos que lo anteceden
+    if(cu.children.length>1&&!b.vacio&&!(b.tabla&&b.el.offsetHeight>cu.max)){ const mov=[b]; let j=B.indexOf(b)-1; while(j>=0&&B[j].keep&&B[j].el.parentNode===cu&&cu.children.length>mov.length+1&&!salto(B[j+1])){ mov.unshift(B[j]); j--; } mov.forEach(x=>x.el.remove()); otra(); mov.forEach(poner); }
+    else if(b.vacio){ b.el.remove(); continue; }
+    if(!cabe()&&b.tabla) partir(b); }
+  // tabla más alta que una hoja: se reparte por filas y repite la cabecera
+  function partir(b){ const orig=b.el, t=orig.cloneNode(true); orig.remove(); const filas=[...t.rows], cab=filas[0]; let act=vacia(t); cu.appendChild(act);
+    filas.forEach((f,i)=>{ (act.tBodies[0]||act).appendChild(f); if(!cabe()&&act.rows.length>(i?2:1)){ f.remove(); otra(); act=vacia(t); (act.tBodies[0]||act).append(cab.cloneNode(true),f); cu.appendChild(act); } }); }
+  function vacia(t){ const n=t.cloneNode(true); [...n.rows].forEach(r=>r.remove()); return n; }
+  const P=[...$("doc").children], n=P.length;
+  P.forEach((p,i)=>p.querySelectorAll("header,footer").forEach(e=>{ const w=document.createTreeWalker(e,4); while(w.nextNode()) w.currentNode.data=w.currentNode.data.replace(/§P§/g,i+1).replace(/§N§/g,n); }));
+  // números de página del índice
+  $("doc").querySelectorAll('a[href^="#_Toc"]').forEach(a=>{ const d=document.getElementById(a.getAttribute("href").slice(1)), i=d?P.indexOf(d.closest(".hoja")):-1; if(i<0) return; const w=document.createTreeWalker(a,4); let u=null; while(w.nextNode()) if(/^\s*\d+\s*$/.test(w.currentNode.data)) u=w.currentNode; if(u) u.data=String(i+1); });
+  $("reset").hidden=!Object.keys(LAY).length; scrollTo(0,y); }
+$("doc").addEventListener("mouseover",e=>{ const el=e.target.closest("[data-k]"); if(!el) return; act=B.find(b=>b.k===el.dataset.k); const bar=$("bar"), w=$("wrap").getBoundingClientRect(), r=el.getBoundingClientRect();
+  bar.querySelector("[data-l=brk]").textContent=salto(act)?"⤒ Quitar salto":"⤓ A hoja siguiente"; bar.style.display="flex";
+  bar.style.top=(r.top-w.top-4)+"px"; bar.style.left=Math.max(4,r.right-w.left+$("wrap").scrollLeft-bar.offsetWidth)+"px"; });
+$("wrap").addEventListener("mouseleave",()=>$("bar").style.display="none");
+$("bar").addEventListener("click",e=>{ const t=e.target.closest("button"); if(!t||!act) return; const b=act, L=LAY[b.k]=LAY[b.k]||{}, l=t.dataset.l; let m;
+  if(l==="brk"){ const v=!salto(b); if(v===b.F) delete L.brk; else L.brk=v; m=v?"Pasa a la hoja siguiente":"Salto de hoja quitado"; }
+  else { const min=-Math.ceil(b.mt/PASO); L.esp=Math.max(min,Math.min(40,(L.esp||0)+(l==="mas"?1:-1))); m=L.esp===min&&l==="menos"?"Sin más espacio que quitar sobre el bloque":"Espacio: "+(L.esp>0?"+":"")+L.esp*9+" pt"; if(!L.esp) delete L.esp; }
+  if(!Object.keys(L).length) delete LAY[b.k]; try{ localStorage.setItem(CL,JSON.stringify(LAY)); }catch(_){} pintar(); toast(m); });
+$("reset").onclick=()=>{ LAY={}; try{ localStorage.removeItem(CL); }catch(_){} pintar(); toast("Distribución original restablecida"); };
+$("pdf").onclick=()=>print();
+// Word: los ajustes quedan como espacio anterior y salto de página nativos
+const ORD=["pStyle","keepNext","keepLines","pageBreakBefore","framePr","widowControl","numPr","suppressLineNumbers","pBdr","shd","tabs","suppressAutoHyphens","kinsoku","wordWrap","overflowPunct","topLinePunct","autoSpaceDE","autoSpaceDN","bidi","adjustRightInd","snapToGrid","spacing"];
+async function guardarWord(){ const z=await JSZip.loadAsync(bin), d=xml(await z.file("word/document.xml").async("string")), X=bloques(d.getElementsByTagNameNS(W,"body")[0]), N=n=>d.createElementNS(W,"w:"+n);
+  const pon=(p,n,a)=>{ let pp=h1(p,"pPr"); if(!pp){ pp=N("pPr"); p.insertBefore(pp,p.firstChild); } let e=h1(pp,n); if(!e){ e=N(n); const k=ORD.indexOf(n); pp.insertBefore(e,[...pp.children].find(c=>{ const j=ORD.indexOf(c.localName); return j<0||j>k; })||null); } for(const q in a) e.setAttributeNS(W,"w:"+q,a[q]); };
+  for(const b of B){ const L=LAY[b.k]; if(!L) continue; let x=X[b.i];
+    if(L.brk===false){ if(b.tabla||x.localName==="p") pon2(x,b); }
+    if(b.tabla){ if(L.brk===true||L.esp>0){ const p=N("p"); x.parentNode.insertBefore(p,x); pon(p,"spacing",{before:"0",after:"0",line:String(L.brk===true?20:L.esp*PASO*15),lineRule:"exact"}); if(L.brk===true) pon(p,"pageBreakBefore",{val:"1"}); } continue; }
+    if(L.brk===true) pon(x,"pageBreakBefore",{val:"1"});
+    if(L.brk===true||L.esp){ pon(x,"spacing",{before:String(L.brk===true?0:Math.max(0,Math.round((b.mt+L.esp*PASO)*15)))}); const s=h1(h1(x,"pPr"),"spacing"); s.removeAttributeNS(W,"beforeAutospacing"); s.removeAttributeNS(W,"beforeLines"); } }
+  function pon2(x,b){ if(x.localName==="p") pon(x,"pageBreakBefore",{val:"0"}); for(const y of [x,X[b.i-1]]) if(y&&y.localName==="p") for(const r of [...y.getElementsByTagNameNS(W,"br")]) if(at(r,"type")==="page") r.remove(); }
+  z.file("word/document.xml",'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'+new XMLSerializer().serializeToString(d.documentElement));
+  return z.generateAsync({type:"blob",compression:"DEFLATE",mimeType:"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}); }
+$("word").onclick=async()=>{ const a=document.createElement("a"); a.href=URL.createObjectURL(await guardarWord()); a.download=NOM+".docx"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),5000); toast("Word guardado con los ajustes"); };
+async function tomar(blob,nombre){ $("err").textContent="";
+  if(!/\.docx$/i.test(nombre)){ $("err").textContent="Elija un Word .docx. Si es .doc, ábralo en Word y guárdelo como .docx."; return; }
+  NOM=nombre.replace(/\.docx$/i,""); bin=new Uint8Array(await blob.arrayBuffer()); CL="ajuste-ing:"+NOM+":"+bin.length; document.title=NOM;
+  try{ LAY=JSON.parse(localStorage.getItem(CL))||{}; }catch(_){ LAY={}; }
+  $("ini").hidden=true; $("top").hidden=false;
+  try{ await abrir(); }catch(e){ console.error(e); $("top").hidden=true; $("ini").hidden=false; $("err").textContent="No se pudo abrir el documento: "+e.message; } }
+$("arch").onchange=e=>{ const f=e.target.files[0]; if(f) tomar(f,f.name); };
+$("otro").onclick=()=>{ location.href=location.pathname; };
+addEventListener("dragover",e=>{ e.preventDefault(); $("zona").classList.add("sobre"); }); addEventListener("dragleave",()=>$("zona").classList.remove("sobre"));
+addEventListener("drop",e=>{ e.preventDefault(); $("zona").classList.remove("sobre"); const f=e.dataTransfer.files[0]; if(f&&!$("ini").hidden) tomar(f,f.name); });
+if(location.hash.length>1&&window.AJUSTE_ING) AJUSTE_ING.recibir(location.hash.slice(1)).then(w=>{ if(w) tomar(w.blob,w.nombre); }).catch(()=>{});
+</script></body></html>

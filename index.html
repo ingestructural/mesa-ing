@@ -16,6 +16,8 @@
 <title>Mesa de Cálculo</title>
 <!-- norma de emisión PDF ING: fuente única en mesa-ing/norma/ing-norma.js; lo que sigue es el respaldo -->
 <script src="norma/ing-norma.js"></script>
+<!-- botones «A hoja siguiente», «＋ espacio» y «− espacio» sobre los bloques de cada documento (fuente única para todas las apps) -->
+<script src="norma/ajuste-ing.js"></script>
 <script>window.ING_NORMA=window.ING_NORMA||{empresa:'ING ESTRUCTURAL — Proyectos Civiles e Industriales',direccion:'Angol 47, of. 404, Concepción · +56 9 9884 7164',personal:'J. GERMÁN AGUILERA HAFNER — Ingeniero Civil',firma:['J. GERMÁN AGUILERA HAFNER','Ingeniero Civil','ING Estructural'],autor:'ING Estructural',papel:'letter'};</script>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap');
@@ -889,6 +891,8 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
   });
   window.addEventListener('afterprint', function(){ document.documentElement.classList.remove('hoja-ing'); });
   window.addEventListener('beforeprint', refreshCalcSheets);
+  // la hoja se vuelve a dibujar al imprimir: los ajustes de hoja se ponen de nuevo sobre ella
+  window.addEventListener('beforeprint', function(){ var c = document.documentElement.classList; if (c.contains('xlsx-print-active') && typeof plaAplicar === 'function') { try { plaAplicar(c.contains('print-resumen-mode')); } catch (e) {} } });
   window.addEventListener('beforeprint', insertPrintPageHeaders);
   window.addEventListener('afterprint', clearPrintPageHeaders);
 
@@ -1473,6 +1477,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
       if (sheet && sheet.innerHTML.trim()) {
         try { printInjectEsquemas(); } catch (e) {}
         var c = sheet.cloneNode(true); c.removeAttribute('id'); c.style.display = 'block';
+        if (window.AJUSTE_ING && typeof plaClave === 'function') AJUSTE_ING.aplicar(c, plaClave(!!resumen));
         cont.appendChild(c);
         pdfControlesATexto(c, sheet);
       } else {
@@ -1484,6 +1489,7 @@ if(ING_NORMA.hoja){ING_NORMA.hoja('normaPag','','size:letter;margin:7mm 7mm 15mm
           pdfControlesATexto(c2, p);
         });
         wrap.querySelectorAll('.calc-save-bar, button, .print-actions, details, datalist').forEach(function(n){ n.remove(); });
+        if (window.AJUSTE_ING && typeof plaClave === 'function') AJUSTE_ING.aplicar(wrap, plaClave(!!resumen));
         cont.appendChild(wrap);
       }
       cont.insertAdjacentHTML('beforeend', firmaIngHtml({sinImagen:!!soloBlob && !conFirma}));   // pie de firma (sin la imagen en el paquete de revisión externa)
@@ -2779,7 +2785,7 @@ function fsClosePanel(){
     });
     // ocultar los bloques de texto que quedaron vacíos
     document.querySelectorAll('#printSheetCompleto .xlsx-desc-row, #printSheetResumen .xlsx-desc-row, #printSheetCompleto p, #printSheetResumen p, #printSheetCompleto div, #printSheetResumen div, #printSheetInforme p, #printSheetInforme li, #mainView .panel .note, #mainView .panel .disclosure, #mainView .panel p').forEach(function(el){
-      if (el.querySelector('svg, img, table, input, select')) return;
+      if (el.querySelector('svg, img, table, input, select') || el.matches('.aj-esp, .aj-salto')) return;
       if (!el.textContent.replace(/[\s().,;:—–-]+/g, '')) { cambios.push({el:el, d:el.style.display}); el.style.display = 'none'; }
     });
   }
@@ -35399,13 +35405,34 @@ function printInjectEsquemas() {
   });
 }
 
+// Ajuste de la hoja impresa de la planilla: clave por planilla y proyecto; se aplica al imprimir y al generar el PDF
+function plaHoja(resumen) { return document.getElementById(resumen ? 'printSheetResumen' : 'printSheetCompleto'); }
+function plaClave(resumen) { return 'pla:' + (location.hash || '') + '|' + ((typeof PROYECTO_META !== 'undefined' && PROYECTO_META.proyecto) || '') + '|' + (resumen ? 'resumen' : 'completa'); }
+function plaAplicar(resumen) { const h = plaHoja(resumen); if (window.AJUSTE_ING && h) AJUSTE_ING.aplicar(h, plaClave(resumen)); }
+function plaQuitar(resumen) { const h = plaHoja(resumen); if (window.AJUSTE_ING && h) AJUSTE_ING.quitar(h); }
+function plaAjustar(resumen) {
+  if (typeof calcAvisoBloqueo === 'function' && calcAvisoBloqueo()) return;
+  const h = plaHoja(resumen), main = document.getElementById('mainView'), propia = !!(h && h.innerHTML.trim());
+  const h1 = main.querySelector('.calc-head h1'), nom = ((h1 && h1.textContent.trim()) || 'Planilla') + (resumen ? ' — resumen' : ' — planilla completa');
+  let html;
+  if (propia) { try { printInjectEsquemas(); } catch (e) {} html = h.innerHTML; }
+  else {   // planillas sin hoja de impresión: los mismos paneles que lleva «exportarPDF»
+    const w = document.createElement('div'), ps = [...main.querySelectorAll('.panel')];
+    ps.forEach(p => { if (p.offsetParent === null || p.closest('#printSheetCompleto, #printSheetResumen, #printSheetInforme') || (resumen && !panelBelongsInResumen(p) && p !== ps[ps.length - 1])) return; const c = p.cloneNode(true); w.appendChild(c); pdfControlesATexto(c, p); });
+    w.querySelectorAll('.calc-save-bar, button, .print-actions, details, datalist').forEach(n => n.remove()); html = w.innerHTML;
+  }
+  const pdf = impEsMovil() || !propia;
+  return AJUSTE_ING.flujo({nombre:nom, clave:plaClave(resumen), html, ancho:816, margen:'30px 27px', botones:[{t:pdf ? '⬇ Generar PDF' : '🖨 Imprimir / Guardar PDF', fn:() => pdf ? exportarPDF(!!resumen) : resumen ? printResumen() : printCompleto()}]});
+}
 function printXlsxStyle(resumen) {
   try { printInjectEsquemas(); } catch (e) {}
+  plaAplicar(resumen);
   document.documentElement.classList.add('xlsx-print-active');
   if (resumen) document.documentElement.classList.add('print-resumen-mode');
   function cleanup() {
     document.documentElement.classList.remove('xlsx-print-active');
     document.documentElement.classList.remove('print-resumen-mode');
+    plaQuitar(resumen);
     window.removeEventListener('afterprint', cleanup);
   }
   window.addEventListener('afterprint', cleanup);
@@ -46907,9 +46934,10 @@ function renderAsimilacionFuego(container) {
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Generando PDF…'; }
     try {
       const meta = metaInforme();
-      const blob = await afMemoriaPdf(afInformeHtml(ultimo.p, ultimo.res, meta, {detallada}));
+      const inf = afInformeHtml(ultimo.p, ultimo.res, meta, {detallada});
       const slug = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '');
-      mcmVerPdf(blob, `Memoria${detallada ? '_detallada' : ''}_Asimilacion_${slug(meta.num) || 'fuego'}_Rev${slug(meta.rev)}.pdf`);
+      const nomA = `Memoria${detallada ? '_detallada' : ''}_Asimilacion_${slug(meta.num) || 'fuego'}_Rev${slug(meta.rev)}.pdf`;
+      if (window.AJUSTE_ING) await memAjustar(inf, nomA); else mcmVerPdf(await afMemoriaPdf(inf), nomA);
     } catch (e) { fsToast('No se pudo generar el PDF: ' + ((e && e.message) || e)); }
     finally { if (btn) { btn.disabled = false; btn.textContent = t0; } }
   };
@@ -46922,6 +46950,7 @@ function renderAsimilacionFuego(container) {
     const pw = (typeof PROYECTO_POWER !== 'undefined' && PROYECTO_POWER) ? PROYECTO_POWER : {};
     const meta = {cliente:v('afi_cliente') || pw.mandante || '', ubic:v('afi_ubic'), edif:v('afi_edif'), destino:v('afi_destino'), tipo:v('afi_tipo'), num:v('afi_num') || pw.codigo || '',
       fecha:v('afi_fecha') || MCM_HOY(), rev:v('afi_rev') || '0', descRev:v('afi_descRev') || MCM_REVS[0], autor:v('afi_autor') || MCM_ING[0], desc:v('afi_desc')};
+    if (window.AJUSTE_ING) { memAjustar(afInformeHtml(ultimo.p, ultimo.res, meta, {detallada}), `Memoria${detallada ? '_detallada' : ''}_Asimilacion_${mcmSlug(meta.num) || 'fuego'}_Rev${mcmSlug(meta.rev)}`); return; }
     document.getElementById('printSheetInforme').innerHTML = afInformeHtml(ultimo.p, ultimo.res, meta, {detallada});
     document.documentElement.classList.add('informe-print-active');
     const limpiar = () => { document.documentElement.classList.remove('informe-print-active'); window.removeEventListener('afterprint', limpiar); };
@@ -48095,7 +48124,19 @@ function memFinalizar(html) {
   });
   return tmp.innerHTML;
 }
-function memImprimir(html) {
+// Informe propio de una planilla: se abre con los botones de ajuste y desde ahí se ve, guarda o imprime
+function memAjustar(html, nombre) {
+  if (typeof VERMEM !== 'undefined') VERMEM.ruta = null;
+  const T = document.createElement('div'); T.innerHTML = html;
+  const tit = [...T.querySelectorAll('.t1,.t2')].map(x => x.textContent.trim()).join(' — ') || ((T.querySelector('h1') || {}).textContent || '').trim();
+  nombre = String(nombre || window.__memNombreArchivo || ('Memoria_' + ((location.hash || '').replace('#', '') || 'planilla'))).replace(/\.pdf$/i, '');
+  const clave = 'inf:' + (location.hash || '') + '|' + ((typeof PROYECTO_META !== 'undefined' && PROYECTO_META.proyecto) || '') + '|' + tit, H = () => AJUSTE_ING.ajustado(html, clave);
+  const bot = [{t:'👁 Ver PDF', fn:async () => mcmVerPdf(await afMemoriaPdf(H()), nombre + '.pdf')}, {t:'⬇ Guardar PDF', fn:async () => mcmGuardarArchivo(nombre + '.pdf', await afMemoriaPdf(H()), 'application/pdf', 'Documento PDF', '.pdf')}];
+  if (!impEsMovil()) bot.push({t:'🖨 Imprimir', fn:() => { window.__memNombreArchivo = nombre; memImprimirYa(H()); }});
+  return AJUSTE_ING.flujo({nombre, clave, html, ancho:821, margen:'48px', botones:bot, nota:'Pase el mouse sobre un bloque. La línea naranja es un salto agregado y la gris uno del informe; los demás cortes se ven en «Ver PDF»'});
+}
+function memImprimir(html) { if (window.AJUSTE_ING) memAjustar(html); else memImprimirYa(html); }
+function memImprimirYa(html) {
   const cont = document.getElementById('printSheetInforme');
   if (!cont) return;
   cont.innerHTML = html;
@@ -53118,18 +53159,22 @@ async function mcmDocx(S, Bx, R) {
   if (DD.indicePortada) K.push(ixT, ixC); else K.push(new Paragraph({children:[new PageBreak()]}), ixT, ixC);
   }
   // el cuerpo parte en hoja nueva con pageBreakBefore (un párrafo de salto suelto puede caer a la hoja siguiente y dejar una en blanco)
-  const BB = firmaIngBloques(B0), pbb0 = !DD.sinPortada && BB.length && (BB[0].t === 'h1' || BB[0].t === 'ha');
+  // ajustes de hoja puestos por ING en la vista: quedan en el Word como salto de página o espacio nativos
+  const LAY = mpgAjustes(Pp), ajW = k => { const L = LAY[k] || {}, sp = (line, o) => K.push(new Paragraph(Object.assign({spacing:{before:0, after:0, line, lineRule:'exact'}, children:[]}, o)));
+    if (L.brk) sp(20, {pageBreakBefore:true}); else if (L.esp) sp(L.esp * 180, {keepNext:true}); };
+  const BB = mpgClavear(firmaIngBloques(B0).map(b => Object.assign({}, b))), pbb0 = !DD.sinPortada && BB.length && (BB[0].t === 'h1' || BB[0].t === 'ha');
   if (!pbb0 && !DD.sinPortada) K.push(new Paragraph({spacing:{before:0, after:0}, children:[new PageBreak()]}));
   const antesFirma = BB[BB.findIndex(b => b.t === 'firma') - 1];   // bloque que baja con la firma (nunca sola en una hoja)
   for (const b of BB) {
     const kn = b === antesFirma;
+    if (b !== BB[0] && b.ak) ajW(b.ak);
     if (b.t === 'firma') { K.push(...firmaIngDocx(d, FONT)); continue; }
     if (b.t === 'h1' || b.t === 'ha') K.push(new Paragraph({heading:HeadingLevel.HEADING_1, pageBreakBefore:pbb0 && b === BB[0], keepNext:true, spacing:{before:280, after:140}, children:[run((b.num ? b.num + ' ' : '') + b.text, {size:30, bold:true, color:NAVY})]}));
     else if (b.t === 'h2') K.push(new Paragraph({heading:HeadingLevel.HEADING_2, keepNext:true, spacing:{before:200, after:100}, children:[run(b.num + ' ' + b.text, {size:26, bold:true, color:BLUE})]}));
     else if (b.t === 'h3') K.push(new Paragraph({heading:HeadingLevel.HEADING_3, keepNext:true, spacing:{before:160, after:80}, children:[run(b.num + ' ' + b.text, {size:24, bold:true, color:BLUE})]}));
     else if (b.t === 'pb2') K.push(P(b.text, {bold:true, keepNext:true, before:120}));
     else if (b.t === 'p') K.push(P(b.text, {keepNext:kn}));
-    else if (b.t === 'ul') b.items.forEach((x, k) => K.push(P(x, {numbering:{reference:'vinetas', level:0}, after:60, keepNext:kn && k === b.items.length - 1})));
+    else if (b.t === 'ul') b.items.forEach((x, k) => { if (b.aki) ajW(b.aki[k]); K.push(P(x, {numbering:{reference:'vinetas', level:0}, after:60, keepNext:kn && k === b.items.length - 1})); });
     else if (b.t === 'table') { K.push(table(b.head, b.rows, b.widths, b.align, {kn})); K.push(cap(b.cap, kn)); }
     else if (b.t === 'fig' && b.src) {
       const z = mpgFigTam(b, b.maxH);
@@ -53138,7 +53183,7 @@ async function mcmDocx(S, Bx, R) {
     } else if (b.t === 'blank' || b.t === 'fig') {
       K.push(new Table({width:{size:W, type:WidthType.DXA}, columnWidths:[W], layout:TableLayoutType.FIXED, rows:[new TableRow({height:{value:Math.round((+b.hcm || 8) * 567), rule:HeightRule.EXACT}, children:[new TableCell({width:{size:W, type:WidthType.DXA}, verticalAlign:VerticalAlign.CENTER, borders:{top:{style:BorderStyle.DASHED, size:6, color:'8A8A8A'}, bottom:{style:BorderStyle.DASHED, size:6, color:'8A8A8A'}, left:{style:BorderStyle.DASHED, size:6, color:'8A8A8A'}, right:{style:BorderStyle.DASHED, size:6, color:'8A8A8A'}}, children:[new Paragraph({alignment:AlignmentType.CENTER, children:[run('Espacio para dibujo', {size:18, color:'9A9A9A'})]})]})]})]}));
       K.push(cap(b.cap));
-    } else if (b.t === 'pb') K.push(new Paragraph({children:[new PageBreak()]}));
+    } else if (b.t === 'pb' && (LAY[mpgAk(BB[BB.indexOf(b) + 1])] || {}).brk !== false) K.push(new Paragraph({children:[new PageBreak()]}));
   }
   const doc = new Document({creator:'ING Estructural', title:mcmV(Pp.titulo, 'Memoria de cálculo') + ' — ' + mcmV(Pp.proyecto, '') + (Pp.codigo ? ' (' + Pp.codigo + ')' : ''), subject:Pp.codigo || '', features:{updateFields:true},
     styles:{default:{document:{run:{font:FONT, size:24}}}, paragraphStyles:[
@@ -54633,12 +54678,12 @@ async function mvsEntregar(archivos) {
   }
   for (const a of archivos) await mcmGuardarArchivo(a.nombre, a.blob, a.blob.type || 'application/octet-stream', a.nombre.endsWith('.xlsx') ? 'Planilla Excel' : (a.nombre.endsWith('.pdf') ? 'PDF' : 'Documento Word'), a.nombre.slice(a.nombre.lastIndexOf('.')));
 }
-async function mvsPdf(C, P, B) {     // hoja ING (encabezado con logo, márgenes y pie de la memoria modelo); la planilla va como Anexo B
+function mvsDoc(C, P, B) {     // hoja ING (encabezado con logo, márgenes y pie de la memoria modelo); la planilla va como Anexo B
   const Bx = B.concat(C && C.hoja ? [{t:'pb'}, {t:'ha', text:'ANEXO B — PLANILLA DE CÁLCULO (IMPRESIÓN COMPLETA)'},
     {t:'p', text:`Impresión completa de la planilla «${C.nombre}» de la Mesa de Cálculo de ING Estructural, con los datos de entrada, el desarrollo del cálculo y los esquemas.`}, {t:'hoja', html:C.hoja}] : []);
-  const R = await mpgPaginar({proy:P}, Bx, {indicePortada:true});
-  return mpgAPdf(R.html);
+  return {D:{proy:P}, B:Bx, o:{indicePortada:true}};
 }
+async function mvsPdf(C, P, B) { const x = mvsDoc(C, P, B), R = await mpgPaginar(x.D, x.B, x.o); return mpgAPdf(R.html); }
 /* PDF (carta) de una hoja de memoria ya armada en HTML: lo usan la verificación individual y el archivo de la memoria general */
 async function mcmHojaAPdf(hojaHtml, liviano) {   // liviano: copia para Archivo ING (menos resolución, archivo más chico)
   const lib = await pdfCargarLib();
@@ -54724,7 +54769,7 @@ function renderMemoriaSimple(container) {
       if (b.dataset.act === 'word' || b.dataset.act === 'todo') out.push({nombre:base + '.docx', blob:await mcmDocx(Sx, B)});
       if (b.dataset.act === 'xlsx' || b.dataset.act === 'todo') out.push({nombre:mvsNombreXlsx(C, P), blob:mvsXlsx(C, P)});
       if (b.dataset.act === 'pdf') out.push({nombre:base + '.pdf', blob:await mvsPdf(C, Object.assign({}, P, {titulo:'MEMORIA DE CÁLCULO'}), B)});
-      if (b.dataset.act === 'verpdf') { mcmVerPdf(await mvsPdf(C, Object.assign({}, P, {titulo:'MEMORIA DE CÁLCULO'}), B), base + '.pdf'); return; }
+      if (b.dataset.act === 'verpdf') { await mcmAjustar(Object.assign(mvsDoc(C, Object.assign({}, P, {titulo:'MEMORIA DE CÁLCULO'}), B), {nombre:base, word:async () => mvsEntregar([{nombre:base + '.docx', blob:await mcmDocx(Sx, B)}])})); return; }
       await mvsEntregar(out);
       archMemoria(out, Object.assign({}, P, {titulo:'Memoria de cálculo — ' + C.nombre.replace(/\s*\(.*?\)\s*/g, ' ').trim()}), {clase:'verificacion', planilla:C.nombre});
     } catch (er) { fsToast('No se pudo generar: ' + ((er && er.message) || er)); }
@@ -55049,7 +55094,7 @@ function renderMemoriaConsolidada(container) {
   async function prev() {
     const t = ++tok, w = root.querySelector('#mcoPrev'); if (!w) return;
     if (!caps().length) { w.innerHTML = '<div class="note">La vista previa aparece cuando haya planillas armadas.</div>'; return; }
-    try { const R = await mpgPaginar(doc(), mcoBuild(K, P, caps())); if (t === tok) mpgMostrar(root.querySelector('#mcoPrev'), R.html); } catch (e) { console.error(e); }
+    try { const R = await mpgPaginar(doc(), mcoBuild(K, P, caps())); if (t === tok) mpgMostrar(root.querySelector('#mcoPrev'), R.html, R.clave, prev); } catch (e) { console.error(e); }
   }
   const prevLuego = () => { clearTimeout(tp); tp = setTimeout(prev, 400); };
   function draw() { const y = window.scrollY; root.innerHTML = html(); window.scrollTo(0, y); prev(); }
@@ -55259,11 +55304,27 @@ function mpgTablaPartes(b) {
 }
 const mpgCapHtml = cap => `<div class="mp-cap"><b>${esc(String(cap).replace(/:.*/, ':'))}</b> ${esc(String(cap).replace(/^[^:]*:\s*/, ''))}</div>`;
 
+/* Ajuste de hojas (norma/ajuste-ing.js): los botones de la vista guardan por bloque un salto de hoja o un espacio;
+   el paginador y el Word los aplican solos. La clave del documento no lleva la revisión: el ajuste sigue de una a otra. */
+function mpgClave(P) { P = P || {}; return 'mem:' + [P.codigo, P.proyecto, P.titulo, P.sub1, P.sub2].map(x => String(x || '').trim()).join('|'); }
+const mpgAjustes = P => window.AJUSTE_ING ? AJUSTE_ING.leer(mpgClave(P)) : {};
+// clave estable de cada bloque (su texto inicial): .ak, o .aki = una por viñeta
+function mpgClavear(B) {
+  if (!window.AJUSTE_ING) return B;
+  const c = AJUSTE_ING.clavear();
+  B.forEach(b => { if (b.t === 'pb') return;
+    if (b.t === 'ul') { b.aki = b.items.map(x => c(x)); return; }
+    b.ak = c(b.t === 'table' ? 'Tabla ' + (b.rows[0] || []).join(' ') : b.t === 'fig' || b.t === 'blank' ? String(b.cap || 'Figura').replace(/^Figura \d+/, 'Figura') : b.t === 'firma' ? 'Firma' : b.t === 'hoja' ? 'Hoja de la planilla' : b.t === 'raw' ? String(b.html).replace(/<[^>]*>/g, ' ') : b.text); });
+  return B;
+}
+const mpgAk = b => b && (b.ak || (b.aki && b.aki[0]));
+
 async function mpgPaginar(D, B0, o = {}) {
   mpgCss();
   const P = D.proy || {}, por = D.portada || {};
   const tam = x => (!x || !x.src || (x.w && x.h)) ? null : new Promise(r => { const im = new Image(); im.onload = () => { x.w = im.naturalWidth; x.h = im.naturalHeight; r(); }; im.onerror = r; im.src = x.src; });
-  const B = firmaIngBloques(B0).map(b => Object.assign({}, b));
+  const B = mpgClavear(firmaIngBloques(B0).map(b => Object.assign({}, b))), LAY = mpgAjustes(P);
+  let AK = null, AKS = false;   // bloque que se está poniendo, y si lo antecede un salto de hoja propio del documento
   const img = por.img && por.img.src ? Object.assign({}, por.img) : null, logo = por.logo && por.logo.src ? Object.assign({}, por.logo) : null;
   await Promise.all(B.filter(b => b.t === 'fig' && b.src).map(tam).concat([tam(img), tam(logo)]).filter(Boolean));
   const host = document.createElement('div'); host.className = 'mpg-doc';
@@ -55278,7 +55339,17 @@ async function mpgPaginar(D, B0, o = {}) {
   };
   const cabe = () => bd.scrollHeight <= bd.clientHeight + 1;
   const nodos = html => { const t = document.createElement('div'); t.innerHTML = html; return [...t.children]; };
-  const poner = (ns, kwn) => { ns.forEach(n => bd.appendChild(n)); grupos.push({ns, kwn}); };
+  const poner = (ns, kwn) => { ns.forEach(n => { bd.appendChild(n); if (AK && !n.dataset.ak) { n.dataset.ak = AK; if (AKS) n.dataset.aks = '1'; if ((LAY[AK] || {}).brk) n.classList.add('aj-brk'); } }); grupos.push({ns, kwn}); };
+  // salto o espacio que ING puso sobre el bloque; el espacio no se dibuja al inicio de una hoja
+  const ajustar = k => {
+    AK = null; const L = LAY[k] || {};
+    if (grupos.length && L.brk) nueva();
+    else if (grupos.length && L.esp) {
+      const d = document.createElement('div'); d.className = 'aj-esp'; d.style.height = L.esp * AJUSTE_ING.PASO + 'px';
+      poner([d], grupos[grupos.length - 1].kwn); if (!cabe()) sacar();
+    }
+    AK = k || null;
+  };
   const sacar = () => { const g = grupos.pop(); g.ns.forEach(n => n.remove()); return g; };
   // hoja nueva llevándose los títulos que quedaron al pie de la anterior
   const saltar = () => { const arr = []; while (grupos.length > 1 && grupos[grupos.length - 1].kwn) arr.unshift(sacar()); nueva(); arr.forEach(g => poner(g.ns, g.kwn)); };
@@ -55381,14 +55452,17 @@ async function mpgPaginar(D, B0, o = {}) {
   }
   const covW = covH && img ? Math.round(covH * img.w / img.h) : 0;
   // ---- cuerpo ----
+  let i0 = -1;
   for (const b of B) {
+    i0++; AKS = i0 > 0 && B[i0 - 1].t === 'pb';
+    if (b.t !== 'ul') ajustar(b.t === 'pb' ? null : b.ak);
     if (b.t === 'h1') colocar(tocEnt(b, `<h1 class="mp-h1">${esc(b.num + ' ' + b.text)}</h1>`), true);
     else if (b.t === 'ha') colocar(tocEnt(b, `<h1 class="mp-h1">${esc(b.text)}</h1>`), true);
     else if (b.t === 'h2') colocar(tocEnt(b, `<h2 class="mp-h2">${esc(b.num + ' ' + b.text)}</h2>`), true);
     else if (b.t === 'h3') colocar(`<h3 class="mp-h3">${esc(b.num + ' ' + b.text)}</h3>`, true);
     else if (b.t === 'pb2') colocar(`<p class="mp-p mp-cb">${esc(b.text)}</p>`, true);
     else if (b.t === 'p') parrafo(b.text);
-    else if (b.t === 'ul') b.items.forEach(x => colocar(`<ul class="mp-ul"><li>${mpgE(x)}</li></ul>`, false));
+    else if (b.t === 'ul') b.items.forEach((x, k) => { ajustar(b.aki && b.aki[k]); if (k) AKS = false; colocar(`<ul class="mp-ul"><li>${mpgE(x)}</li></ul>`, false); });
     else if (b.t === 'table') tabla(b);
     else if (b.t === 'fig' && b.src) { const z = mpgFigTam(b, b.maxH); colocar(`<div class="mpg-fw"><div class="mpg-fig"><img src="${b.src}" style="width:${z.w}px;height:${z.h}px" alt=""></div>${mpgCapHtml(b.cap)}</div>`, false); }
     else if (b.t === 'blank' || b.t === 'fig') colocar(`<div class="mpg-fw"><div class="mp-blank" style="height:${Math.round((+b.hcm || 8) * 37.8)}px">${b.t === 'blank' ? 'Espacio para dibujo' : 'Figura sin imagen'}</div>${mpgCapHtml(b.cap)}</div>`, false);
@@ -55396,10 +55470,11 @@ async function mpgPaginar(D, B0, o = {}) {
       poner(nodos(firmaIngHtml()), false);
       if (!cabe()) { sacar(); if (grupos.length) { grupos[grupos.length - 1].kwn = true; saltar(); } poner(nodos(firmaIngHtml()), false); }
     }
-    else if (b.t === 'pb') { if (grupos.length) nueva(); }
+    else if (b.t === 'pb') { if (grupos.length && (LAY[mpgAk(B[i0 + 1])] || {}).brk !== false) nueva(); }
     else if (b.t === 'raw') colocar(b.html, !!b.kwn);
     else if (b.t === 'hoja') await mpgHoja(b.html);
   }
+  AK = null;
   if (!grupos.length && pages.length > 1) { pages.pop().remove(); }
   // números de página del índice y pie
   host.querySelectorAll('[data-toc]').forEach(h => { const pg = h.closest('.mpg-page'); toc[+h.dataset.toc].page = pages.indexOf(pg) + 1; });
@@ -55407,15 +55482,35 @@ async function mpgPaginar(D, B0, o = {}) {
   pages.forEach((pg, i) => { pg.querySelector('.mpg-pg').textContent = `Página ${i + 1} de ${pages.length}`; });
   const html = pages.map(p => p.outerHTML).join('');
   host.remove();
-  return {html, toc, n:pages.length, cov:covH ? {w:covW, h:covH} : null};
+  return {html, toc, n:pages.length, clave:mpgClave(P), cov:covH ? {w:covW, h:covH} : null};
 }
 // vista previa: hojas reducidas al ancho del recuadro
-function mpgMostrar(wrap, html) {
+// clave y repintar: ponen los botones de ajuste sobre cada bloque de la vista
+function mpgMostrar(wrap, html, clave, repintar) {
   if (!wrap) return;
   mpgCss();
   wrap.classList.add('mpg-prev');
   const w = Math.max(240, (wrap.clientWidth || 840) - 22), z = Math.min(1, w / MPG.W);
+  const y = wrap.scrollTop;
   wrap.innerHTML = `<div class="mpg-doc mpg-z" style="zoom:${z.toFixed(3)}">${html}</div>`;
+  wrap.scrollTop = y;
+  if (window.AJUSTE_ING && clave && repintar) AJUSTE_ING.barra(wrap, clave, repintar);
+}
+/* Ventana «Ajustar hojas» de las memorias y EETT que no tienen vista previa en hojas.
+   x = {D, B, o, nombre (sin extensión), word:async () => entrega el Word, alImprimir} */
+async function mcmAjustar(x) {
+  if (typeof VERMEM !== 'undefined' && VERMEM.ruta !== null) {   // misma protección del visor: la memoria no aparece sobre otra planilla
+    const g = VERMEM.ruta; VERMEM.ruta = null;
+    if (Date.now() - VERMEM.t < 300000 && location.hash !== g) { fsToast('La memoria de «' + (VERMEM.nombre || 'la planilla anterior') + '» no se mostró porque cambiaste de planilla mientras se generaba. Vuelve a ella y repite «👁 Ver memoria PDF».'); return; }
+  }
+  let R = null; const paginar = () => mpgPaginar(x.D, x.B, x.o || {});
+  if (!window.AJUSTE_ING) { R = await paginar(); mcmVerPdf(await mpgAPdf(R.html), x.nombre + '.pdf'); return; }
+  const bot = [{t:'👁 Ver PDF', fn:async () => mcmVerPdf(await mpgAPdf(R.html), x.nombre + '.pdf')}, {t:'⬇ Guardar PDF', fn:async () => mcmGuardarArchivo(x.nombre + '.pdf', await mpgAPdf(R.html), 'application/pdf', 'Documento PDF', '.pdf')}];
+  if (!impEsMovil()) bot.push({t:'🖨 Imprimir', fn:() => mpgImprimir(R.html)});
+  if (x.word) bot.push({t:'📝 Guardar Word', fn:x.word});
+  await AJUSTE_ING.abrir({nombre:x.nombre, clave:mpgClave(x.D.proy), botones:bot, armar:async (E, vista) => {
+    R = await paginar(); const z = Math.min(1, ((vista.clientWidth || 840) - 18) / MPG.W);
+    E.innerHTML = `<div class="mpg-doc" style="zoom:${z.toFixed(3)}">${R.html}</div>`; }});
 }
 function mpgImprimir(html) {
   mpgCss();
@@ -55621,7 +55716,7 @@ function renderMemoriaExpress(container) {
       <input type="file" accept="image/*" multiple id="mexImgIn" hidden>`;
   }
   let tok = 0, tp = null;
-  async function prev() { const t = ++tok; try { const R = await mpgPaginar(doc(), mexBuild(E, P), {sinPortada:true}); if (t === tok) mpgMostrar(root.querySelector('#mexPrev'), R.html); } catch (e) { console.error(e); } }
+  async function prev() { const t = ++tok; try { const R = await mpgPaginar(doc(), mexBuild(E, P), {sinPortada:true}); if (t === tok) mpgMostrar(root.querySelector('#mexPrev'), R.html, R.clave, prev); } catch (e) { console.error(e); } }
   const prevLuego = () => { clearTimeout(tp); tp = setTimeout(prev, 350); };
   function draw() { const y = window.scrollY; root.innerHTML = html(); window.scrollTo(0, y); prev(); }
   draw();
@@ -56418,7 +56513,7 @@ function renderMemoriaRam(container) {
     try { r.start(); mrmRec = r; mrmRecK = k; const b = root.querySelector('[data-act="mic"][data-k="' + k + '"]'); if (b) { b.textContent = '⏹ Detener'; b.classList.add('on'); } } catch (e) { fsToast('No se pudo iniciar el dictado: ' + (e.message || e)); }
   }
   let tok = 0, tp = null;
-  async function prev() { if (!MR.modelos.length) return; const t = ++tok; try { const R = await mpgPaginar(doc(), mrmBuild(MR, P)); if (t === tok) mpgMostrar(root.querySelector('#mrmPrev'), R.html); } catch (e) { console.error(e); const w = root.querySelector('#mrmPrev'); if (w) w.innerHTML = '<div class="note">No se pudo armar la vista previa: ' + esc(e.message || e) + '</div>'; } }
+  async function prev() { if (!MR.modelos.length) return; const t = ++tok; try { const R = await mpgPaginar(doc(), mrmBuild(MR, P)); if (t === tok) mpgMostrar(root.querySelector('#mrmPrev'), R.html, R.clave, prev); } catch (e) { console.error(e); const w = root.querySelector('#mrmPrev'); if (w) w.innerHTML = '<div class="note">No se pudo armar la vista previa: ' + esc(e.message || e) + '</div>'; } }
   const prevLuego = () => { clearTimeout(tp); tp = setTimeout(prev, 400); };
   function draw() { const y = window.scrollY; root.innerHTML = html(); window.scrollTo(0, y); prev(); }
   draw();
@@ -56691,7 +56786,7 @@ function renderMemorias(container) {
       <div class="mem-prev-wrap" id="mcmPrevWrap"></div></div>`;
   }
   let tokP = 0;
-  async function prevPag() { const t = ++tokP; try { const R = await mpgPaginar(mcmDoc(S), mcmBuild(S)); if (t === tokP) mpgMostrar(document.getElementById('mcmPrevWrap'), R.html); } catch (e) { console.error(e); } }
+  async function prevPag() { const t = ++tokP; try { const R = await mpgPaginar(mcmDoc(S), mcmBuild(S)); if (t === tokP) mpgMostrar(document.getElementById('mcmPrevWrap'), R.html, R.clave, prevPag); } catch (e) { console.error(e); } }
   function draw() { const y = window.scrollY; root.innerHTML = html(); window.scrollTo(0, y); prevPag(); }
   document.documentElement.classList.add('mcm-on');
   const offRoute = () => { if (location.hash.replace('#', '') !== 'memorias') { document.documentElement.classList.remove('mcm-on'); window.removeEventListener('hashchange', offRoute); } };
@@ -57181,23 +57276,19 @@ function ettHtml(E, mats) {
     <div class="mp-pb"></div><h1 class="mp-h1">ÍNDICE</h1>${idx}<div class="mp-pb"></div>${body}${firmaIngHtml()}`;
 }
 function ettSheet(E, mats) { return `<div class="mem-sheet"><div class="mp-head"><img src="${mcmLogo()}" alt="ING Estructural"><div><b>ESPECIFICACIONES TÉCNICAS</b><br>${esc(ettSub(mats))}<br>${esc(ettV(E.proy.proyecto, ''))} · ${esc(E.proy.rev)}</div></div>${ettHtml(E, mats)}</div>`; }
-function ettImprimir(E, mats) {
-  let host = document.getElementById('mcmPrint'); if (host) host.remove();
-  host = document.createElement('div'); host.id = 'mcmPrint';
-  host.innerHTML = `<table style="width:100%;border-collapse:collapse"><thead><tr><td><div class="mem-sheet" style="padding:0"><div class="mp-head"><img src="${mcmLogo()}" alt="ING Estructural" style="width:76mm"><div><b>ESPECIFICACIONES TÉCNICAS</b><br>${esc(ettSub(mats))}<br>${esc(ettV(E.proy.proyecto, ''))} · ${esc(E.proy.rev)}</div></div></div></td></tr></thead><tbody><tr><td><div class="mem-sheet">${ettHtml(E, mats)}</div></td></tr></tbody></table>`;
-  document.body.appendChild(host); document.documentElement.classList.add('mem-print', 'hoja-ing');
-  const off = () => { document.documentElement.classList.remove('mem-print'); host.remove(); window.removeEventListener('afterprint', off); };
-  window.addEventListener('afterprint', off); setTimeout(() => window.print(), 60);
-}
 
 /* ---------- Word ---------- */
 // PDF de las EETT con la misma paginación de las memorias (portada, índice, encabezado, pie y firma) → visor «Ver PDF»
-async function ettPdf(E, mats) {
+function ettDoc(E, mats) {
   const Q = E.proy, rev = String(Q.rev || '').replace(/^\s*rev\.?\s*/i, '').trim();
   const P = {titulo:'ESPECIFICACIONES TÉCNICAS', sub1:ettSub(mats), proyecto:Q.proyecto, mandante:Q.mandante, ubicacion:Q.ubicacion, codigo:'',
     documento:'Especificaciones técnicas — ' + mpgOracion(ettSub(mats)) + (String(Q.doc || '').trim() ? ' (N° ' + Q.doc.trim() + ')' : ''), rev, fecha:Q.fecha, elaboro:Q.elaboro, reviso:Q.reviso};
-  const R = await mpgPaginar({proy:P, portada:{}}, ettBuild(E, mats));
-  return mpgAPdf(R.html);
+  return {proy:P, portada:{}};
+}
+// EETT en hojas, con los botones de ajuste, y desde ahí PDF, impresión o Word
+function ettAjustar(E, mats) {
+  const tag = mats.length === 1 ? mats[0].label.replace(/^Estructuras de /, '') : 'Estructuras', nombre = `EETT_${mcmSlug(tag)}_${mcmSlug(E.proy.proyecto) || 'proyecto'}_${mcmSlug(E.proy.rev)}`;
+  return mcmAjustar({D:ettDoc(E, mats), B:ettBuild(E, mats), nombre, word:async () => mcmGuardarArchivo(nombre + '.docx', await ettDocx(E, mats), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Documento de Word', '.docx')});
 }
 async function ettDocx(E, mats) {
   const d = await mcmLoadDocx();
@@ -57232,13 +57323,17 @@ async function ettDocx(E, mats) {
     table(['Campo', 'Detalle'], ettCover(E, mats), [3000, 6920], ['l','l']),
     new Paragraph({children:[new PageBreak()]}), new Paragraph({spacing:{after:200}, children:[run('ÍNDICE', {size:30, bold:true, color:NAVY})]}),
     new TableOfContents('Índice', {hyperlink:true, headingStyleRange:'1-2'}), new Paragraph({children:[new PageBreak()]})];
-  const EB = ettBuild(E, mats), ult = EB[EB.length - 1];   // el último bloque baja con la firma (nunca sola en una hoja)
+  // ajustes de hoja puestos por ING en la vista: quedan en el Word como salto de página o espacio nativos
+  const LAY = mpgAjustes(ettDoc(E, mats).proy), ajW = k => { const L = LAY[k] || {}, sp = (line, o) => K.push(new Paragraph(Object.assign({spacing:{before:0, after:0, line, lineRule:'exact'}, children:[]}, o)));
+    if (L.brk) sp(20, {pageBreakBefore:true}); else if (L.esp) sp(L.esp * 180, {keepNext:true}); };
+  const EB = mpgClavear(ettBuild(E, mats)), ult = EB[EB.length - 1];   // el último bloque baja con la firma (nunca sola en una hoja)
   for (const b of EB) { const kn = b === ult;
+    if (b !== EB[0] && b.ak) ajW(b.ak);
     if (b.t === 'h1') K.push(new Paragraph({heading:HeadingLevel.HEADING_1, keepNext:true, spacing:{before:280, after:140}, children:[run(b.num + ' ' + b.text, {size:30, bold:true, color:NAVY})]}));
     else if (b.t === 'h2') K.push(new Paragraph({heading:HeadingLevel.HEADING_2, keepNext:true, spacing:{before:200, after:100}, children:[run(b.num + ' ' + b.text, {size:26, bold:true, color:BLUE})]}));
     else if (b.t === 'h3') K.push(new Paragraph({heading:HeadingLevel.HEADING_3, keepNext:true, spacing:{before:160, after:80}, children:[run(b.num + ' ' + b.text, {size:24, bold:true, color:BLUE})]}));
     else if (b.t === 'p') K.push(P(b.text, {keepNext:kn}));
-    else if (b.t === 'ul') b.items.forEach((x, k) => K.push(P(x, {numbering:{reference:'vinetas', level:0}, after:60, keepNext:kn && k === b.items.length - 1})));
+    else if (b.t === 'ul') b.items.forEach((x, k) => { if (b.aki) ajW(b.aki[k]); K.push(P(x, {numbering:{reference:'vinetas', level:0}, after:60, keepNext:kn && k === b.items.length - 1})); });
     else if (b.t === 'table') { K.push(table(b.head, b.rows, b.widths, b.align, kn)); K.push(new Paragraph({spacing:{after:120}, keepNext:kn, children:[]})); }
   }
   K.push(...firmaIngDocx(d, FONT));   // pie de firma
@@ -57318,10 +57413,9 @@ function renderEETT(container) {
   });
   root.addEventListener('click', async e => { const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.mat) { E.mats[b.dataset.mat] = !E.mats[b.dataset.mat]; ettSave(E); draw(); return; }
-    if (b.dataset.pdf) { ettImprimir(E, matsDe(b.dataset.pdf)); return; }
+    if (b.dataset.pdf) { const mats = matsDe(b.dataset.pdf); if (!mats.length) return; try { await ettAjustar(E, mats); } catch (err) { fsToast('No se pudo preparar la impresión: ' + ((err && err.message) || err)); } return; }
     if (b.dataset.verpdf) { const mats = matsDe(b.dataset.verpdf); if (!mats.length) return; b.disabled = true; const t0 = b.textContent; b.textContent = '⏳ Generando…';
-      try { const tag = mats.length === 1 ? mats[0].label.replace(/^Estructuras de /, '') : 'Estructuras';
-        mcmVerPdf(await ettPdf(E, mats), `EETT_${mcmSlug(tag)}_${mcmSlug(E.proy.proyecto) || 'proyecto'}_${mcmSlug(E.proy.rev)}.pdf`); }
+      try { await ettAjustar(E, mats); }
       catch (err) { fsToast('No se pudo generar el PDF: ' + ((err && err.message) || err)); }
       b.disabled = false; b.textContent = t0; return; }
     if (b.dataset.word) { const mats = matsDe(b.dataset.word); if (!mats.length) return; b.disabled = true; const t0 = b.textContent; b.textContent = 'Generando Word…';
@@ -70832,8 +70926,7 @@ async function verMemoriaPdf(btn) {
       const {P, Pt} = impProyecto(cap), B = await memHojaPropiaBloques(document.getElementById('printSheetCompleto'));
       if (VERMEM_HOJA_PROPIA[(location.hash || '').replace('#', '')]() && cap.hoja) B.push({t:'pb'}, {t:'ha', text:'ANEXO A — PLANILLA DE CÁLCULO (IMPRESIÓN COMPLETA)'},
         {t:'p', text:`Impresión completa de la planilla «${cap.nombre}» de la Mesa de Cálculo de ING Estructural, con los datos de entrada, el desarrollo del cálculo y los esquemas.`}, {t:'hoja', html:cap.hoja});
-      const R = await mpgPaginar({proy:Pt}, B, {indicePortada:true});
-      mcmVerPdf(await mpgAPdf(R.html), (nombreArchivoProyecto() || mvsNombreBase(cap, P)) + '.pdf');
+      await mcmAjustar({D:{proy:Pt}, B, o:{indicePortada:true}, nombre:nombreArchivoProyecto() || mvsNombreBase(cap, P)});
     });
     return;
   }
@@ -70846,13 +70939,17 @@ async function verMemoriaPdf(btn) {
     if (!html) return;                                               // la planilla ya avisó por qué no hay memoria
     const nombre = (window.__memNombreArchivo || nombreArchivoProyecto()) ? (window.__memNombreArchivo || nombreArchivoProyecto()) + '.pdf' : 'Memoria_' + ((location.hash || '').replace('#', '') || 'planilla') + '.pdf';
     window.__memNombreArchivo = '';
+    if (window.AJUSTE_ING) {
+      if (VERMEM.ruta !== null && location.hash !== VERMEM.ruta) { VERMEM.ruta = null; return; }
+      await impConEspera(btn, 'Generando…', () => memAjustar(html, nombre)); return;
+    }
     await impConEspera(btn, 'Generando PDF…', async () => mcmVerPdf(await afMemoriaPdf(html), nombre));
     return;
   }
   const cap = await mvsCapturaObj(); if (!cap) return;               // resto: memoria resumida del Constructor (con la hoja como anexo)
   await impConEspera(btn, 'Generando PDF…', async () => {
     const {P, Pt} = impProyecto(cap), B = mvsBuild(cap, P);
-    mcmVerPdf(await mvsPdf(cap, Pt, B), (nombreArchivoProyecto() || mvsNombreBase(cap, P)) + '.pdf');
+    await mcmAjustar(Object.assign(mvsDoc(cap, Pt, B), {nombre:nombreArchivoProyecto() || mvsNombreBase(cap, P), word:() => impWord(null)}));
   });
 }
 
@@ -70878,6 +70975,7 @@ function impMenu(btn) {
   } else if (inf) items.push({t:'📑 Memoria de cálculo (informe)', fn:() => inf.btn.click()});
   items.push({t:'🖨 Planilla completa — PDF', fn:() => movil ? exportarPDF(false) : printCompleto()});
   items.push({t:'📄 Planilla resumen — PDF', fn:() => movil ? exportarPDF(true) : printResumen()});
+  if (window.AJUSTE_ING) items.push({t:'↕ Ajustar hojas — planilla completa', fn:() => plaAjustar(false)}, {t:'↕ Ajustar hojas — planilla resumen', fn:() => plaAjustar(true)});
   items.push({t:'📝 Memoria en Word (.docx)', fn:b => impWord(b)});
   items.push({t:'📦 Enviar al Constructor de Memorias', fn:() => mvsCapturar()});
   items.push({t:'📚 Agregar a la memoria consolidada', fn:() => mcoDesdePlanilla()});
